@@ -1,0 +1,36 @@
+flowchart TD
+    START["Ticket or local task"]
+    CLAIM["Claim - mailbox task record"]
+    ADMIT["Contract admission - budget depth worktree role"]
+    LAUNCH["Workflow launch - runId and parentRunId"]
+    WORK["Worker session in isolated worktree"]
+    EVID["Evidence - checks and candidate commit"]
+    REVIEW["Independent review bound to exact commit"]
+    GATE["GGA and CI gates"]
+    READY["Integration readiness - READY"]
+    DEVSTATE["Development - awaiting merge authorization"]
+    CLOSE["Closure - explicit publication decision"]
+    BLOCKED["BLOCKED or FAILED"]
+    OVERRIDE["Operator override record - one-shot expiring"]
+    REFUSE["Admission refused - no launch"]
+
+    START --> CLAIM
+    CLAIM --> ADMIT
+    ADMIT -->|"admission ok: typed budget and depth at most 2"| LAUNCH
+    ADMIT -->|"admission fails"| REFUSE
+    REFUSE --> OVERRIDE
+    OVERRIDE -->|"valid unexpired operator record"| ADMIT
+    LAUNCH --> WORK
+    WORK -->|"worker settles completed"| EVID
+    WORK -->|"worker fails or exits before settle"| BLOCKED
+    EVID -->|"checks pass and evidence_ref stored"| REVIEW
+    EVID -->|"checks fail or evidence unverified"| BLOCKED
+    REVIEW -->|"PASS bound to candidate and scope digest"| GATE
+    REVIEW -->|"FAIL or reviewer equals developer"| BLOCKED
+    GATE -->|"GGA PASS and CI green on candidate"| READY
+    GATE -->|"gate FAIL or new commit invalidates PASS"| BLOCKED
+    BLOCKED -->|"new report with fresh binding after re-admission"| ADMIT
+    BLOCKED -->|"no inline master implementation"| CLOSE_HOLD
+    CLOSE_HOLD["Hold - master never implements inline"]
+    READY --> DEVSTATE
+    DEVSTATE --> CLOSE

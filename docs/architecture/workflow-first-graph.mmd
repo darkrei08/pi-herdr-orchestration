@@ -1,0 +1,35 @@
+flowchart TD
+    OP["Operator"]
+    GH["GitHub Issues and PRs"]
+    MAST["Master orchestrator session"]
+    subgraph TRUSTED["Trusted record stores - worker cannot forge"]
+        PEW["PiWorkflow runtime and journal"]
+        MB["Mailbox supervisor closure gates"]
+        WT["Isolated worktree and branch - Git objects"]
+    end
+    DEV["Developer worker session"]
+    REV["Reviewer session separate from developer"]
+    GGA["GGA gate"]
+    CI["CI Validate and Publish"]
+    ENG["Engram semantic memory - never authoritative"]
+    PROJ["Beacon Taskbus and TUI read-only projections"]
+
+    OP -->|"ticket and Pain Header"| GH
+    GH -->|"issue number and acceptance criteria"| MAST
+    MAST -->|"launch template role budget"| PEW
+    PEW -->|"journal runId and parentRunId records"| DEV
+    PEW -->|"journal agent and session records"| REV
+    DEV -->|"commits candidate commit id"| WT
+    DEV -.->|"orch_report claims checks evidence refs"| MB
+    REV -.->|"review attestation claim bound to candidate"| MB
+    WT -->|"candidate commit tree hashes"| MB
+    PEW -->|"ownership and worktree records"| MB
+    MB -->|"verified evidence_binding record"| GGA
+    GGA -->|"provider receipt PASS or FAIL"| MB
+    MB -->|"READY or BLOCKED gate outcome"| MAST
+    MAST -->|"explicit publication decision"| CI
+    CI -->|"check runs on exact commit"| GH
+    DEV -.->|"memory notes only"| ENG
+    MAST -.-> ENG
+    PEW -.->|"projection of run state"| PROJ
+    MB -.->|"projection of task state"| PROJ
