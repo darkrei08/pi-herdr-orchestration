@@ -454,6 +454,7 @@ The report inspects:
 - Supporting CLIs: GitHub CLI (`gh`), Docker, and Docker Compose.
 - Installed skill suites: Engineering Excellence, Matt Pocock, and Gentle AI.
 - Context tooling: Wizard-AI, Serena, graphifyy, RTK, and sqz.
+- PiWorkflow engine, `@piewf/herdr` transport package, and project fully-inspectable Herdr settings are reported separately; missing transport evidence selects the documented fallback.
 - Active Pi compaction owner.
 
 ### Compaction & Overlap Rules
