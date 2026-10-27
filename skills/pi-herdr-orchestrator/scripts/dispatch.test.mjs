@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import { join } from "node:path";
@@ -31,4 +32,20 @@ test("repository initialization owns the project workflow settings contract", ()
   assert.match(init, /pi-extensible-workflows/);
   assert.match(init, /enableFullyInspectableMode/);
   assert.ok(existsSync(join(root, ".pi/pi-extensible-workflows/settings.json")));
+});
+
+test("capability report separates the workflow engine from Herdr transport", () => {
+  const script = join(root, "skills/pi-herdr-orchestrator/scripts/check-environment.mjs");
+  const result = spawnSync(process.execPath, [script, "--json"], { cwd: root, encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+
+  const report = JSON.parse(result.stdout);
+  const workflow = report.checks.find(({ id }) => id === "pi-extensible-workflows");
+  const herdrPackage = report.checks.find(({ id }) => id === "piewf-herdr");
+  const projectTransport = report.checks.find(({ id }) => id === "project-herdr-transport");
+
+  assert.ok(["installed", "missing"].includes(workflow?.status));
+  assert.ok(["installed", "missing"].includes(herdrPackage?.status));
+  assert.ok(["installed", "missing", "incompatible"].includes(projectTransport?.status));
+  assert.equal(projectTransport?.fully_inspectable, true);
 });

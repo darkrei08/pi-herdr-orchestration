@@ -180,6 +180,7 @@ checks.push(record("pi-codex-context", codexContext ? "installed" : "missing", {
 
 for (const [id, requiredFor] of [
   ["pi-extensible-workflows", ["workflow orchestration"]],
+  ["piewf-herdr", ["ordered Herdr workflow transport"]],
   ["gentle-pi", ["Gentle AI integration"]],
   ["gentle-engram", ["durable project memory"]],
   ["@sting8k/pi-vcc", ["optional Pi compaction"]],
@@ -192,6 +193,19 @@ for (const [id, requiredFor] of [
     required_for: requiredFor,
   }));
 }
+
+const projectWorkflowSettingsPath = join(process.cwd(), ".pi", "pi-extensible-workflows", "settings.json");
+const projectWorkflowSettings = readJson(projectWorkflowSettingsPath);
+const fullyInspectable = projectWorkflowSettings?.extensionSettings?.herdr?.enableFullyInspectableMode === true;
+checks.push(record(
+  "project-herdr-transport",
+  fullyInspectable ? "installed" : existsSync(projectWorkflowSettingsPath) ? "incompatible" : "missing",
+  {
+    path: existsSync(projectWorkflowSettingsPath) ? projectWorkflowSettingsPath : null,
+    fully_inspectable: fullyInspectable,
+    required_for: ["numbered, labeled workflow tabs"],
+  },
+));
 
 const settingsPath = join(home, ".pi", "agent", "settings.json");
 const piSettings = readJson(settingsPath);
