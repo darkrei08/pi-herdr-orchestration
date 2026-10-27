@@ -41,6 +41,8 @@ Act as the control session for the current repository. Respect the user's actual
 
 ## Runtime dispatch contract
 
+Read [nested-ownership.md](references/nested-ownership.md) before dispatching a workflow child. It defines the single native ownership tree, worktree boundary, lifecycle preservation and the exclusive direct-session fallback. Do not mix manual Herdr child creation with fully inspectable PiWorkflow transport.
+
 When PiWorkflow is available, make the runtime behavior explicit instead of relying on prose:
 
 ```javascript
@@ -60,10 +62,10 @@ return results;
 ```
 
 - Use a named `workflow` and `parallel("<operation>", { ... })` for independent work. Use `pipeline("<operation>", items, stages)` when every item must pass the same ordered stages. Never replace these with `Promise.all`/`map` agent fan-out or aliases: PiWorkflow needs direct call sites to preserve deterministic replay and admission order.
-- Give every agent a stable `label`, explicit `skills` selectors, only the required `extensions`, and a named isolated `worktree` for writes. Verify each requested skill and extension in the live capability report first; an unavailable required capability is `BLOCKED`, not silently omitted.
+- Give every agent a stable `label`, explicit `skills` selectors, and only the required `extensions`. Wrap each writing subworkflow in one `withWorktree(...)` scope; descendants inherit that scope. Verify each requested skill and extension in the live capability report first; an unavailable required capability is `BLOCKED`, not silently omitted.
 - The `parallel` object order is the dispatch order. In fully inspectable Herdr mode PiWorkflow assigns the corresponding `#1`, `#2`, ... index and `@piewf/herdr` creates labeled tabs inside the workflow workspace. These numbers are presentation order, not authority; assignment and mailbox evidence remain authoritative.
-- The trusted project settings written by repository initialization enable `extensionSettings.herdr.enableFullyInspectableMode`. This is the supported `pi-extensible-workflows` transport; this repository must not shell out to `pi` or reimplement Herdr pane creation.
-- If Pi is not running inside Herdr, or PiWorkflow/@piewf/herdr is unavailable, use the documented single-session or direct-worktree fallback and report `NOT APPLICABLE`/`BLOCKED`. Never claim panes, tabs, parallel sessions, or skill execution that did not occur.
+- The trusted project settings written by repository initialization enable `extensionSettings.herdr.enableFullyInspectableMode`. This is the supported `pi-extensible-workflows` transport; this repository must not shell out to `pi`, manually create workflow-owned Herdr panes, or reimplement Herdr pane creation. The Master starts one named workflow; descendants use the parent agent's native `agent` tool so the run ID and parent breadcrumbs remain attached.
+- If Pi is not running inside Herdr, or PiWorkflow/@piewf/herdr is unavailable, use the documented single-session or direct-worktree fallback exclusively for that assignment and report `NOT APPLICABLE`/`BLOCKED`. Never mix fallback panes with native workflow panes, or claim panes, tabs, parallel sessions, or skill execution that did not occur.
 - Route worker reports/questions through the mailbox first. Use `ORCH_MASTER` only as a distinct Herdr agent name for a best-effort wake-up; never pass the current Pi session id or the worker's own identity. If peer discovery is empty or ambiguous, skip the wake-up and let the master consume `orch_status`/`orch_reply` state.
 
 ## Control rules
@@ -104,6 +106,7 @@ return results;
 | Stable/dev decisions and cleanup | [integration.md](references/integration.md) |
 | Rescan, recovery and final audit | [audit.md](references/audit.md) |
 | Report-back mailbox, supervision loop, escalation rules | [supervision.md](references/supervision.md) |
+| Native nested Herdr ownership, worktree boundaries and cleanup | [nested-ownership.md](references/nested-ownership.md) |
 | Layered review, risk, rollback and evaluator loop | [review-operating-model.md](references/review-operating-model.md) |
 | Dashboard, evidence, completion criteria, final report | [reporting.md](references/reporting.md) |
 

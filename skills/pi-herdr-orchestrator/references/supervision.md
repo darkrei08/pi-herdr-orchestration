@@ -17,10 +17,19 @@ Pane state says whether an agent is busy. Only a mailbox report plus Git evidenc
 
 ## Dispatch
 
-1. Pick a run id (`ORCH_RUN`, for example `repo-20261009`) and a unique agent name per task matching `[a-z][a-z0-9_-]{0,31}` (`issue84`, `pr127`).
-2. Create the pane and worktree, then `herdr agent start <name> --kind pi --pane <pane>`. Rename the tab per [coordination.md](coordination.md).
-3. Register the task (task id, agent name, pane, worktree, branch) and write the first report: `node mailbox.mjs report --run R --task I#84 --agent issue84 --state ASSIGNED`.
-4. Send the brief with `herdr agent prompt <name> "<brief>"` without `--wait` for parallel work. Every brief ends with the report-back clause below.
+### Native PiWorkflow path (preferred)
+
+1. Pick one run id (`ORCH_RUN`, for example `repo-20261009`) and register the Master assignment before launching children.
+2. Start one named `workflow` from the Master. Do not open a role-only Pi session, create a Herdr workspace, or start a second workflow for the same assignment.
+3. Launch each direct Chief with a direct `agent(...)` call inside the named workflow's `parallel(...)` or `pipeline(...)` operation. Give it a stable label, explicit loadout and, for a writing subworkflow, one `withWorktree(...)` scope. A child Chief launches its descendants only through its own native `agent` tool.
+4. Let `@piewf/herdr` create the run-owned workspace and child tabs when `extensionSettings.herdr.enableFullyInspectableMode` is true. Use `herdr agent list/get/read/wait` only to observe the already-created children. Never call `herdr agent start`, `herdr workspace create` or role-tab setup for a workflow child.
+5. Register the child assignment and write the first report through the mailbox after the native child identity exists. Use `herdr agent prompt` only for a directive or wake-up, never to create another child. Every brief ends with the report-back clause below.
+
+A nested child inherits its parent's worktree. Put the isolation boundary around the subworkflow root with `withWorktree`; descendants are single-writer members of that worktree. See [nested-ownership.md](nested-ownership.md).
+
+### Direct-session fallback (exclusive)
+
+When PiWorkflow or fully inspectable Herdr is unavailable, create one direct session/pane and worktree for the assignment using the host's supported Herdr API. This fallback is exclusive: do not combine it with a native workflow child or create a second pane for the same assignment. Report tab transport as `NOT APPLICABLE` or `BLOCKED` when it cannot be verified.
 
 ### Report-back clause (mandatory in every brief)
 
