@@ -15,6 +15,7 @@ import {
   reply,
 } from "../skills/pi-herdr-orchestrator/scripts/mailbox.mjs";
 import { buildExecutionReport } from "../skills/pi-herdr-orchestrator/scripts/execution-graph.mjs";
+import { renderExecutionView } from "../skills/pi-herdr-orchestrator/scripts/execution-view.mjs";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -161,7 +162,7 @@ export default function (pi) {
   pi.registerTool({
     name: "orch_execution_graph",
     label: "Execution Graph Report",
-    description: "Project supplied PiWorkflow trajectory data and orchestrator mailbox evidence into a bounded, versioned, read-only execution report.",
+    description: "Project supplied PiWorkflow trajectory data and orchestrator mailbox evidence into bounded, versioned, read-only JSON, Markdown, or HTML execution views.",
     parameters: {
       type: "object",
       properties: {
@@ -170,12 +171,17 @@ export default function (pi) {
         master: { type: "object", description: "Explicit master identity metadata" },
         chiefs: { type: "array", items: { type: "object" }, description: "Explicit chief identity metadata" },
         now: { type: "string", description: "Optional report timestamp" },
-        maxEvents: { type: "number", description: "Maximum events retained in the report" }
+        maxEvents: { type: "number", description: "Maximum events retained in the report" },
+        format: { type: "string", enum: ["json", "markdown", "html"], description: "Read-only output format (default: json)" },
+        summary: { type: "boolean", description: "Return a bounded context summary instead of the full JSON report" },
+        maxNodes: { type: "number", description: "Maximum nodes included in a rendered view" },
+        maxChars: { type: "number", description: "Maximum characters in a rendered view" }
       }
     },
     async execute(_id, params) {
       const result = buildExecutionReport(params);
-      return { content: [{ type: "text", text: JSON.stringify(result) }] };
+      const text = renderExecutionView(result, params);
+      return { content: [{ type: "text", text }] };
     }
   });
 

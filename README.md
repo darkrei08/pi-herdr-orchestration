@@ -201,7 +201,7 @@ Dispatched sessions that operate without supervision or feedback loops lead to s
    - *The Fix:* Raw artifacts are SHA-256 hashed and stored on disk under `<git-common-dir>/orchestrator/<run>/evidence/<sha256>.txt`. Only the immutable reference `ref:sha256:...` transits through prompts. The master inspects raw evidence only by exception.
 2. **Native Pi Extension (`extensions/index.mjs`) vs Subshell Clutter:**
    - *The Problem:* Repeatedly spawning subshells (`node scripts/mailbox.mjs ...`) injects shell process wrappers, terminal ANSI codes, and stderr noise into conversation history.
-   - *The Fix:* Native in-process Pi tools (`orch_report`, `orch_status`, `orch_ask`, `orch_reply`, `orch_evidence`) communicate purely via in-memory JavaScript objects and JSON files, bypassing shell noise completely.
+   - *The Fix:* Native in-process Pi tools (`orch_report`, `orch_status`, `orch_ask`, `orch_reply`, `orch_evidence`, `orch_execution_graph`) communicate purely via in-memory JavaScript objects and JSON files, bypassing shell noise completely. `orch_execution_graph` also renders bounded read-only JSON, Markdown, or HTML views from the canonical execution report.
 3. **Prompt Cache Continuity:**
    - Static brief headers, role definitions, and invariant repository rules are anchored at the prefix of worker prompts. Dynamic per-task arguments are appended at the end. This guarantees maximum prompt cache hits on upstream providers (Anthropic, OpenAI, Gemini), dramatically cutting latency and API costs.
 4. **Bi-directional Ask / Reply Protocol (`orch_ask` / `orch_reply`):**

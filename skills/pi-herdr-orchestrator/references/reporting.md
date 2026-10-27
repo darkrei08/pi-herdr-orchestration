@@ -14,6 +14,10 @@ Keep one concise table in the master context or an authorized artifact, refreshe
 
 The task registry fields live in [dispatch.md](dispatch.md); the machine envelope in [state-protocol.md](state-protocol.md).
 
+## Execution views
+
+Use the read-only `orch_execution_graph` tool for machine JSON, bounded Markdown context, or a standalone responsive HTML view. All formats consume the canonical execution report adapter. Set `summary: true` for the bounded JSON context projection, or use `maxNodes`, `maxEvents`, and `maxChars` to keep rendered output within a prompt or artifact budget. The view layer only projects supplied state; it never schedules, mutates mailbox records, or treats presentation output as authoritative runtime state.
+
 ## Evidence
 
 A task is not `READY` on a claim. Prefer machine-verifiable evidence: command plus result (tests, types, lint, build), runtime health, API response, a reproduction that no longer fails, a benchmark comparison, a screenshot, a CI result. Status values stay `PASS`, `FAIL`, `BLOCKED`, `NOT RUN`.

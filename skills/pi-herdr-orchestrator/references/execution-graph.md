@@ -46,3 +46,9 @@ const report = buildExecutionReport({
 ```
 
 The report is suitable for JSON consumers and future read-only renderers. A renderer must consume this snapshot and must not call execution or mailbox mutation APIs implicitly.
+
+## Bounded views and context summaries
+
+`execution-view.mjs` consumes the report returned by `buildExecutionReport` and exposes three pure renderers: `renderExecutionView`, `renderExecutionMarkdown`, and `renderExecutionHtml`. The native `orch_execution_graph` tool accepts `format: "json" | "markdown" | "html"`; JSON remains the full versioned report unless `summary: true` requests the bounded `repo-orchestrator/execution-context/v1` projection.
+
+Views are read-only and bounded by `maxNodes`, `maxEvents`, and `maxChars`. Markdown is intended for compact agent context; HTML is a self-contained semantic document with expandable `<details>` hierarchy and responsive CSS; neither output contains execution controls. Context summaries retain node states, task/session/worktree metadata, source provenance, and evidence references without copying evidence contents. Empty reports render explicit empty states, unsupported formats fail closed, and HTML text is escaped before rendering.

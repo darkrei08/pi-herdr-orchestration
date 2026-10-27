@@ -99,6 +99,7 @@ return results;
 | Dynamic skill and role selection | [routing.md](references/routing.md) |
 | Master, chiefs and ordered Pi tabs | [coordination.md](references/coordination.md) |
 | Compact JSON state and Markdown reports | [state-protocol.md](references/state-protocol.md) |
+| Canonical execution graph and bounded views | [execution-graph.md](references/execution-graph.md) |
 | Worktrees, sessions and task contract | [execution.md](references/execution.md) |
 | Tests, auto-grill and review | [quality.md](references/quality.md) |
 | Stable/dev decisions and cleanup | [integration.md](references/integration.md) |
