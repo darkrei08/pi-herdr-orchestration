@@ -12,6 +12,7 @@ detect → classify → propose install → explicit approval → install → ve
 | --- | --- | --- | --- |
 | Pi coding agent | `command -v pi`, `pi --version` | `npm install --global @mariozechner/pi-coding-agent` or the package manager documented by the installed Pi release | sessions, tools and native compaction |
 | PiWorkflow | Pi extension/package inventory and `pi-extensible-workflows` files | Existing package/config is manager-owned; otherwise `pi install npm:pi-extensible-workflows` | `parallel`, `pipeline`, checkpoints, agents and worktrees |
+| PiWorkflow Herdr transport | `@piewf/herdr` package plus project `.pi/pi-extensible-workflows/settings.json` with `enableFullyInspectableMode: true` | Managed by PiWorkflow/Herdr; do not create a second workspace or install a competing transport | numbered, labeled workflow tabs and nested session ownership |
 | Pi compaction | Active Pi settings plus `~/.pi/agent/packages/pi-codex-context` and configured extension hooks | `pi-codex-context` is the Vekexasia dotenv owner; never install `@sting8k/pi-vcc` | one selected context-compaction owner and recall |
 | Skills CLI | `command -v skills` or `npx skills --version` | `npm install --global skills@latest` or the documented `npx skills` invocation | cross-agent skill distribution |
 | Wizard-AI | `WIZARD_AI_DIR`, `~/.wizard-ai/.wizard-ai.json`, `wizard-ai`, `wizard-ai-context`, `@darkrei08/wizard-ai-cli` | `npx --no-cache -y @darkrei08/wizard-ai-cli@latest setup --verbose` | guided installation, registry and context tooling |
@@ -61,7 +62,7 @@ node skills/pi-herdr-orchestrator/scripts/bootstrap-dependencies.mjs --apply
 node skills/pi-herdr-orchestrator/scripts/init-repository.mjs --apply
 ```
 
-It is read-only. It reports installed, missing and incompatible capabilities, the supported agent skill roots, the selected Pi compaction owner, and detects (never installs) `gh`, Docker/Compose and the skill families named in [routing.md](routing.md). Optional tools remain optional; `--strict` fails only when the skill, Node, Git, or compaction ownership is unavailable or conflicting.
+It is read-only. It reports installed, missing and incompatible capabilities, including the separate `pi-extensible-workflows` engine, `@piewf/herdr` transport package, and project fully-inspectable Herdr setting. It also reports the supported agent skill roots, the selected Pi compaction owner, and detects (never installs) `gh`, Docker/Compose and the skill families named in [routing.md](routing.md). Optional tools remain optional; `--strict` fails only when the skill, Node, Git, or compaction ownership is unavailable or conflicting.
 
 - Detection is read-only and can happen during every bootstrap.
 - Installation requires the user request, an explicit setup mode or repository policy granting it.
