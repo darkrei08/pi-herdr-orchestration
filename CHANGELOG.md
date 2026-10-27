@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **Native nested Herdr ownership**: One PiWorkflow run now owns the Herdr workspace and all descendant panes. Workflow children use the parent agent transport, subworkflow roots use `withWorktree(...)`, and manual role tabs or `herdr agent start` cannot be mixed with fully inspectable dispatch.
+- **Lifecycle-safe cleanup**: Added an executable ownership policy and regression coverage for parent identity, worktree inheritance, spawn bounds, checkpoint/cancellation propagation, failure preservation and cleanup only after verified success.
+
 ## [1.2.6] - 2026-10-21
 
 ### Changed

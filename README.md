@@ -107,8 +107,9 @@ The orchestrator guarantees clean workspace boundaries:
 - **Single-Writer Rule:** Exactly one writer modifies a given worktree at any time.
 - **Herdr Terminal Multiplexing:**
   - One Herdr workspace per repository.
-  - PiWorkflow agents are launched with explicit `label`, `skills`, `extensions`, and isolated `worktree` options.
-  - With trusted fully inspectable mode, the scheduler's stable admission order becomes numbered tabs (`#1`, `#2`, ...) with semantic labels (`repo:issue-42-auth`, `repo:pr-87-review`, `repo:compose-validation`).
+  - PiWorkflow agents are launched with explicit `label`, `skills`, and `extensions`; each writing subworkflow gets an isolated `withWorktree(...)` scope and nested workers inherit it.
+  - With trusted fully inspectable mode, one named workflow owns one Herdr workspace. Native child agents become numbered, parent-breadcrumbed tabs (`#1`, `#2`, ...) with semantic labels (`repo:issue-42-auth`, `repo:pr-87-review`, `repo:compose-validation`).
+  - Do not create a role-only tab, second workflow, or manual `herdr agent start` for a workflow child. Those mixed roots create duplicate or disconnected tabs.
   - Terminal state and processes remain persistent and inspectable even during agent context switches; pane liveness never replaces mailbox or Git evidence.
 
 ---
@@ -116,6 +117,12 @@ The orchestrator guarantees clean workspace boundaries:
 ## Cognitive Model & Decision Pipeline
 
 The orchestrator’s reasoning engine follows five deterministic principles:
+
+### Native nested Herdr ownership
+
+The supported hierarchy is `MASTER -> CHIEF -> WORKFLOW -> SUBWORKFLOW -> WORKER`. The Master starts one named workflow; descendants use the parent agent's native `agent` tool so the workflow run ID, parent breadcrumb, cancellation tree, checkpoints and status remain connected. Use `withWorktree(...)` at each writing subworkflow root. A nested child inherits that worktree and must not create another pane or worktree. Successful cleanup requires persisted results, a Master decision and verified Git state; failed, interrupted, cancelled and resumable runs remain available for recovery.
+
+See [the native nested ownership contract](skills/pi-herdr-orchestrator/references/nested-ownership.md) for the direct-session fallback and lifecycle rules.
 
 ### 1. Independence-First Dispatch & Task Graph
 

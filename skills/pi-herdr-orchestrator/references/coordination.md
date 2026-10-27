@@ -48,7 +48,7 @@ Keep a small registry in the master context or an authorized workflow artifact:
 | `[CHIEF/BUILD]` | department chief | implementation queue | control | chief worktree | active |
 | `[I#42]` | implementation | Config loading | `fix/42-config-loading` | `.worktrees/issue-42-config-loading` | working |
 
-Rename each tab immediately after creation. Keep the ordering stable and understandable; close a child tab only after its session memory, report and master decision have been recorded.
+For native PiWorkflow children, do not rename or create panes manually: `@piewf/herdr` owns the run workspace, numeric order and labels. Keep the workflow call-site keys and labels stable so replay and visual ordering agree. Close a child only after its session memory, report and Master decision have been recorded. Manual tab naming is reserved for the exclusive direct-session fallback.
 
 PiWorkflow and `@piewf/herdr` provide the runtime implementation for workflow-owned tabs. With fully inspectable mode enabled, the scheduler's admission index is rendered as `#1`, `#2`, ... and the agent's `label` supplies the semantic name. Keep the `parallel` object keys and labels stable so replay and visual ordering agree; never treat the numeric index or a role label as authority. The trusted project setting is created by `init-repository.mjs`; a manual global setting is not required for initialized repositories.
 

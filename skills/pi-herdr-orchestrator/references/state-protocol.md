@@ -102,7 +102,7 @@ Large outputs (test logs, build traces, multi-file diffs) are saved as SHA-256 h
 
 ## PiWorkflow and Herdr mapping
 
-In PiWorkflow scripts, agents and workflow functions can directly call the registered native tools:
+In PiWorkflow scripts, agents and workflow functions can directly call the registered native tools. Keep all descendants in the same named workflow run: the parent agent's native `agent` tool creates the child identity and Herdr parent breadcrumb. Use `withWorktree` only at each isolated subworkflow root; descendants inherit that worktree. Never create a child with `herdr agent start`, a second workflow run, or a role-only Pi session. See [nested-ownership.md](nested-ownership.md).
 ```javascript
 // Worker report
 await tools.orch_report({ task: "I#42", state: "WORKING", phase: "IMPLEMENT", summary: "Refactored auth module" });
