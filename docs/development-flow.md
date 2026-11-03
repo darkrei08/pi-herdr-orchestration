@@ -100,7 +100,18 @@ Use the repository development flow in scripts/flow-phases.json.
 
 ## Source pool and refresh boundary
 
-The declared source pool is [`odd/skill-sources/sources.json`](../odd/skill-sources/sources.json). It is user-editable and checked with `npm run flow:sources:check`; a future sync may propose candidates but must not silently rewrite the glossary. The glossary generator only rescans installed local roots and reports changes.
+The declared source pool is [`scripts/flow-sources.json`](../scripts/flow-sources.json). It is user-editable and checked with `npm run flow:sources:check`; sync never rewrites the pool or glossary. Runtime snapshots and comparison reports are written under the system temporary directory by default, so normal runs do not modify tracked files.
+
+Use these commands for source refresh and comparison:
+
+```text
+npm run flow:sources:sync
+npm run flow:compare
+```
+
+`flow:sources:sync` fetches enabled local and public GitHub sources according to their `paths` entries and writes a snapshot. Disabled sources are recorded as disabled. Registry sources such as `skills.sh`, which require token or OIDC access, are recorded as skipped with the reason rather than being faked. Set `FLOW_SOURCES_SNAPSHOT` or pass `--output` to choose a snapshot path.
+
+`flow:compare` reads the latest snapshot and reports new upstream skills, local-only skills, and upstream copies whose content hash differs from the installed local copy. It writes Markdown and JSON reports to the temporary directory; use `--snapshot`, `--output`, and `--json-output` to select paths. A skipped source is not a failure; a failed fetch is reported and returns a non-zero exit code.
 
 ## Verified source landscape
 

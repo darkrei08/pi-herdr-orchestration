@@ -1,0 +1,26 @@
+{
+  "schema": "pi-herdr-orchestration/skill-source-snapshot/v1",
+  "generated_at": "2026-11-03T00:00:00.000Z",
+  "sources": [
+    {
+      "id": "upstream-fixture",
+      "kind": "github",
+      "url": "https://github.com/example/skills",
+      "status": "ok",
+      "skills": [
+        { "name": "new-skill", "path": "skills/new-skill/SKILL.md", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "source": "upstream-fixture" },
+        { "name": "shared-skill", "path": "skills/shared-skill/SKILL.md", "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "source": "upstream-fixture" }
+      ]
+    },
+    {
+      "id": "installed-local",
+      "kind": "local",
+      "url": "file:///fixtures/skills",
+      "status": "ok",
+      "skills": [
+        { "name": "local-only", "path": "local-only/SKILL.md", "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "source": "installed-local" },
+        { "name": "shared-skill", "path": "shared-skill/SKILL.md", "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "source": "installed-local" }
+      ]
+    }
+  ]
+}
