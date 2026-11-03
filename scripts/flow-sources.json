@@ -59,12 +59,12 @@
       "kind": "registry",
       "url": "https://skills.sh",
       "paths": [],
-      "look_for": "registry-discovered skill collections and upstream provenance",
+      "look_for": "registry listings that point at upstream owner/repo sources; popularity signal only, never a copy source",
       "trust": "secondary",
       "cadence": "weekly",
       "enabled": true,
-      "last_checked": null,
-      "notes": "Secondary registry used to discover collections that the repository sources may omit; every candidate still needs hard-gate verification."
+      "last_checked": "2026-11-03",
+      "notes": "Vercel-run directory whose leaderboard ranks skills by anonymous install telemetry from its own CLI (github.com/vercel-labs/skills, listed separately). Every catalog entry resolves to an owner/repo GitHub source, so licence and content authority stay upstream and still pass the hard gates here. The public API at /api/v1 requires a Vercel OIDC token: an unauthenticated GET /api/v1/skills returns 401 (verified 2026-11-03), so automated sync is not available from this host and discovery stays manual or via the CLI. Security audits are published on the site, but it disclaims any guarantee of quality or security."
     },
     {
       "id": "anthropics-skills",
