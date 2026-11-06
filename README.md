@@ -184,7 +184,7 @@ Parent sessions never ingest worker transcripts. All cross-session communication
   "decisions": ["Preserve backward compatibility for legacy JSON configurations."],
   "risks": [],
   "blockers": [],
-  "memory": { "status": "persisted", "ref": "engram:obs-88219" },
+  "memory": { "task": "I#42", "run": "run-42", "candidate": "<full-commit-id>", "status": "PERSISTED", "ref": "engram:obs-88219", "receipt": "ref:sha256:<provider-receipt-hash>" },
   "next": "chief-review"
 }
 ```
