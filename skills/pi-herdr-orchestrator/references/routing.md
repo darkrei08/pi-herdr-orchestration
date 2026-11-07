@@ -56,7 +56,7 @@ agent(taskPrompt, {
 | Anthropic Small Business skill | `anthropic-small-business-pi` plus the exact upstream skill; route chains through PiWorkflow `pipeline(...)`, preserve approval gates, and use only the active Pi MCP registry |
 | Context pressure, new harness | Engram handoff and [state-protocol.md](state-protocol.md); Matt `handoff` (narrow: new harness, directory or colleague); EE `context-budget` |
 | Session lessons | Matt `retro` |
-| Large codebase context | Serena/graphify for targeted evidence, then RTK/sqz/LEA/TOON as discovered |
+| Large codebase context | codegraph/graphify for targeted evidence, then RTK/sqz/LEA/TOON as discovered |
 
 These are examples, not a mandatory pipeline.
 

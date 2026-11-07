@@ -24,7 +24,7 @@ Act as the control session for the current repository. Respect the user's actual
    - Isolated `.worktrees/` directory materialization and entry in `.gitignore`.
    - Engram project-scoped memory identity (`.git/engram-project-identity.json`).
    - Guardian Angel (`.gga`) configuration and repository `AGENTS.md` rules.
-   - Semantic code navigation indexing via Serena (`serena project create`).
+   - Code graph indexing via codegraph (`.codegraph`) for symbol exploration.
    - Context and output reduction hooks via `sqz` and `rtk`.
    - Herdr workspace registration (`herdr workspace create`) for explicit workspace workflows; default workflow runs stay in the caller's current tab.
    - Skill registry indexing (`.atl/skill-registry.md`).
