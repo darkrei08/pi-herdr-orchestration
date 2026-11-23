@@ -8,6 +8,9 @@ CLAUDE.md
 .worktrees/
 .serena/
 
+# Rust build output
+target/
+
 # Local agent hooks & settings
 .gga
 .gga.local
