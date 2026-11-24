@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { existsSync, readFileSync, statfsSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveCompactionOwner } from "./compaction-owner.mjs";
@@ -63,6 +63,26 @@ function readJson(path) {
 
 function record(id, status, details = {}) {
   return { id, status, ...details };
+}
+
+export function tempHeadroomCheck(path = tmpdir(), statfs = statfsSync) {
+  try {
+    const stats = statfs(path);
+    const totalBytes = Number(stats.blocks) * Number(stats.bsize);
+    const freeBytes = Number(stats.bavail) * Number(stats.bsize);
+    const freeRatio = totalBytes > 0 ? freeBytes / totalBytes : 0;
+    return record("temp-headroom", freeRatio >= 0.1 ? "installed" : "blocked", {
+      path,
+      free_bytes: freeBytes,
+      total_bytes: totalBytes,
+      free_ratio: freeRatio,
+    });
+  } catch (error) {
+    return record("temp-headroom", "blocked", {
+      path,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
 }
 
 function wizardVenv() {
@@ -260,7 +280,8 @@ for (const [id, markers] of [
   checks.push(record(id, found.length ? "installed" : "missing", { skills: found, required_for: ["optional skill routing"] }));
 }
 
-const requiredIds = new Set(["skill", "node", "git", "pi-compaction-owner"]);
+checks.push(tempHeadroomCheck());
+const requiredIds = new Set(["skill", "node", "git", "pi-compaction-owner", "temp-headroom"]);
 const requiredFailures = checks.filter((check) => requiredIds.has(check.id) && check.status !== "installed");
 const result = {
   schema: "pi-herdr-orchestrator/capability-report-v1",
