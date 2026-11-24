@@ -19,8 +19,8 @@ Status: implementation in progress; no delivery claim until focused, full, and m
 
 ## Tasks
 
-- T1 | S1-S7 | Reproduce startup failures and reconcile the open Wayfinder tasks | route: read-only scout plus master evidence | commit: n/a
-- T2 | S8-S11 | Fix source-checkout capability preflight resolution and its documentation/test contract | route: isolated writer | commit: pending
+- T1 | S1-S7 | Reproduce startup failures and reconcile the open Wayfinder tasks | route: read-only scout plus master evidence | commit: 0411d344 (workflow evidence)
+- T2 | S8-S11 | Fix source-checkout capability preflight resolution and its documentation/test contract | route: isolated writer | commit: b2dda0b
 - T3 | S9-S12 | Verify startup, concurrent new-session dispatch, full checks, and Wayfinder task closure | route: master verification | commit: pending
 
 ## Log
