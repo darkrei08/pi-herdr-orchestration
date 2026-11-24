@@ -10,7 +10,7 @@ Read this document through `## Log` before acting.
 
 - T1 | S1 | Diagnose the crash and classify repository, operator, upstream, and package-update work | route: read-only Wayfinder scout | commit: f194d46b
 - T2 | S1 | Reclaim the proven orphaned bash output and relocate TMPDIR | route: operator authorization required | commit: n/a
-- T3 | S1 | Add a temporary-filesystem headroom gate and cleanup guidance | route: isolated writer | commit: pending
+- T3 | S1 | Add a temporary-filesystem headroom gate and cleanup guidance | route: isolated writer | commit: cd69918
 - T4 | S1 | Report uncapped bash-output retention and self-matching recursion upstream | route: external issue, no repository edit | commit: pending
 - T5 | S1 | Recheck package updates after T2 with separate authorization | route: global installation, not repository code | commit: pending
 - T6 | S1 | Evaluate Pi session and workflow retention separately | route: follow-up investigation | commit: pending
@@ -20,3 +20,4 @@ Read this document through `## Log` before acting.
 - L1: "Warning: pi crashed on 11/24/2026, 8:06:50 PM (ENOSPC: no space left on device, write). Run /bug to report it; the crash details are attached automatically."
 - L2: "Package Updates Available\nPackage updates are available. Run pi update --extensions\nPackages:\n- pi-markdown-preview\n- @sting8k/pi-vcc"
 - L3: Read-only Wayfinder scout run `f194d46b-89bf-45ab-b7f6-2bf143a3e54d` proved a 24.4 GiB orphan `/tmp/pi-bash-44ed963d6d49de22.log` caused by self-matching bash output recursion. `/tmp` is a 32 GiB tmpfs at 96%; root filesystem and inodes are healthy. `pi-markdown-preview` is already latest; `@sting8k/pi-vcc` has a patch update. No package update or environment cleanup was performed.
+- L4: Commit `cd69918` adds a standard-library `statfs` headroom gate at 10% free, three regression tests, npm test registration, and cleanup guidance forbidding self-matching `pi-bash` log searches. The strict check intentionally remains blocked until operator task T2 reclaims or relocates the tmpfs output.
