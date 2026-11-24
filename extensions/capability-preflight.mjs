@@ -1,17 +1,15 @@
 import { readFileSync } from "node:fs";
+import { resolveRegistryUrl } from "./workflow-autostart.mjs";
 import { assertLiveAgentCapabilities } from "../skills/pi-herdr-orchestrator/scripts/capability-preflight.mjs";
 
-export default async function registerCapabilityPreflight() {
-  let registryUrl;
-  try {
-    registryUrl = import.meta.resolve("pi-extensible-workflows/registry");
-  } catch (error) {
-    if (error && typeof error === "object" && "code" in error && error.code === "ERR_MODULE_NOT_FOUND") return;
-    throw error;
-  }
-  const registry = await import(registryUrl);
+export default async function registerCapabilityPreflight(options = {}) {
+  const registryUrl = options.registryUrl ?? await resolveRegistryUrl(options);
+  if (!registryUrl) return;
+  const importModule = options.importModule ?? ((url) => import(url));
+  const registry = await importModule(registryUrl);
   if (registry.loadingRegistry().frozen) return;
-  const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  const readPackage = options.readPackage ?? (() => readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  const manifest = JSON.parse(readPackage());
   registry.registerWorkflowExtension({
     version: manifest.version,
     headline: "Pi Herdr capability preflight",
