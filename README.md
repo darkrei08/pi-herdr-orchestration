@@ -246,6 +246,8 @@ The master categorizes completed work based on empirical evidence:
 
 Before merging individual green branches into `main`, the master executes an **Integration Pass** on the combined branch. Independent tasks that pass in isolation can still conflict when combined; the integration pass prevents broken main branches. A successful pass does not authorize delivery: commit, merge, and publish still require explicit operator authorization.
 
+When a change reaches beta, staging, production, or a live runtime claim, the master follows the ordered [production lifecycle](skills/pi-herdr-orchestrator/references/production-lifecycle.md): immutable artifact promotion with no rebuild between environments, a fresh temporary PiWorkflow/Herdr runtime smoke that observes the exact candidate, explicit beta/staging and production approval gates, post-deploy health evidence and a rollback decision. Documentation-only changes record the inapplicable stages as `NOT APPLICABLE`; `NOT RUN` never stands in for a required stage.
+
 ---
 
 ## Skill Ecosystem Integrations
@@ -359,6 +361,7 @@ The orchestrator dynamically routes tasks to the minimal sufficient skill set ba
 | **Defined feature implementation** | Matt Pocock `implement` (`tdd` $\rightarrow$ review $\rightarrow$ operator-authorized commit); EE `sdd` + `tdd` |
 | **Refactoring** | Behavior-preservation tests first (`tdd`); Matt Pocock `codebase-design` |
 | **Infrastructure / Containers / CI** | Engineering Excellence `docker`, `ci`, `production-readiness`; `container-test-matrix` |
+| **Production delivery or live runtime verification** | Pi Herdr Orchestration `production-lifecycle`; Engineering Excellence `production-readiness`, `ci-cd-and-publishing` |
 | **Security or Performance Audit** | Engineering Excellence `security`, `performance` |
 | **Candidate Code Review** | Matt Pocock `code-review`; Gentle AI `judgment-day` (dual review); Guardian Angel before `READY` |
 | **Commit Creation & Pull Request** | Gentle AI `work-unit-commits`, `chained-pr` (>400 lines), `branch-pr`; Matt Pocock `pr` |
