@@ -28,11 +28,16 @@ test("dispatch contract names deterministic workflow fan-out and explicit role l
   assert.match(skill, /forbidden/);
   for (const source of [skill, routing, readme]) {
     assert.match(source, /role:\s*["'][a-z-]+["']/);
+    assert.match(source, /skills:\s*\["!\*"/);
+    assert.match(source, /(?:extensions:\s*\["!\*"|mcpExtensions\s*=\s*\["!\*")/);
     assert.match(source, /builtin:codemode/);
     assert.match(source, /builtin:tool-search/);
     assert.match(source, /builtin:mcp/);
     assert.match(source, /timeoutMs/);
   }
+  assert.match(skill, /PiWorkflow is the only execution scheduler/);
+  assert.match(skill, /Herdr tabs and panes are inspectable transport/);
+  assert.match(routing, /capability rejection is a pre-dispatch routing result/);
   assert.match(execution, /pi-ext-roles.*role/);
   assert.match(execution, /builtin:codemode/);
   assert.match(execution, /builtin:tool-search/);

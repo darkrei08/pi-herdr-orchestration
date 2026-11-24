@@ -36,20 +36,20 @@ Act as the control session for the current repository. Respect the user's actual
 10. Operate the session hierarchy: `[MASTER] Pi Herdr Orchestrator` coordinates department chiefs; chiefs coordinate issue, PR, feature, review and audit sessions. See [coordination.md](references/coordination.md).
 11. Pass compact structured state between workflow layers and sessions. Use JSON as the machine contract and Markdown as the human report generated from it. See [state-protocol.md](references/state-protocol.md).
 12. Execute in an isolated branch/worktree with sibling panes in the caller's current tab when the task merits it. Nested agents split their parent pane, so one named workflow run remains one collapsible pane tree in one tab; use `herdr pane zoom --on|--off` on the focused pane to collapse or expand it. Verify and review the result. See [execution.md](references/execution.md) and [quality.md](references/quality.md).
-13. Decide destination from evidence: stable integration, preserved development branch, follow-up or blocked. Persist durable knowledge, close child sessions and panes in order, report to the master, then rescan and audit. See [integration.md](references/integration.md) and [audit.md](references/audit.md).
+13. Decide destination from evidence: stable integration, preserved development branch, follow-up or blocked. When the change reaches beta, staging, production, or a live runtime claim, follow the ordered pipeline, immutable promotion and fresh-runtime candidate identity in [production-lifecycle.md](references/production-lifecycle.md); a documentation-only change records the inapplicable stages explicitly. Persist durable knowledge, close child sessions and panes in order, report to the master, then rescan and audit. See [integration.md](references/integration.md) and [audit.md](references/audit.md).
 14. Close the cycle with the dashboard, evidence and final report. See [reporting.md](references/reporting.md).
 
 ## Runtime dispatch contract
 
-When PiWorkflow is available, invoke a named workflow (`name` plus `script`) and keep delegation in direct `agent(...)` or `agent.create(...)` calls. When a task uses Anthropic's Small Business plugin, load `anthropic-small-business-pi` together with the selected upstream skill; it is the Pi compatibility contract for Claude-specific routing, approval, memory, artifact, and connector assumptions. Every call must select a `pi-ext-roles` role, the MCP-capable extensions, a bounded `timeoutMs`, and a report-back contract:
+When PiWorkflow is available, invoke a named workflow (`name` plus `script`) and keep delegation in direct `agent(...)` or `agent.create(...)` calls. PiWorkflow is the only execution scheduler: it owns child-agent lifetime, waits for each result, and returns the normalized result to the Master Chief. Pi Herdr Orchestration owns the control plane, task graph, capability routing, integration decision, and cleanup; Herdr tabs and panes are inspectable transport and presentation, not a second scheduler. When a task uses Anthropic's Small Business plugin, load `anthropic-small-business-pi` together with the selected upstream skill; it is the Pi compatibility contract for Claude-specific routing, approval, memory, artifact, and connector assumptions. Every call must select a `pi-ext-roles` role, reset inherited role selectors with `!*` before adding only the task's verified skills and extensions, use the MCP-capable extensions, set a bounded `timeoutMs`, and include a report-back contract:
 
 ```javascript
-const mcpExtensions = ["builtin:codemode", "builtin:tool-search", "builtin:mcp"];
+const mcpExtensions = ["!*", "builtin:codemode", "builtin:tool-search", "builtin:mcp"];
 const results = await parallel("dispatch", {
   scout: () => agent("Map the repository and return evidence.", {
     role: "scout",
     label: "[CHIEF/SCOUT] Discovery",
-    skills: ["pi-herdr-orchestrator", "engineering-excellence"],
+    skills: ["!*", "pi-herdr-orchestrator", "engineering-excellence"],
     extensions: mcpExtensions,
     timeoutMs: 600_000,
     worktree: "scout",
@@ -57,7 +57,7 @@ const results = await parallel("dispatch", {
   build: () => agent("Implement the bounded task and verify it.", {
     role: "developer",
     label: "[CHIEF/BUILD] Implementation",
-    skills: ["pi-herdr-orchestrator", "engineering-excellence", "tdd"],
+    skills: ["!*", "pi-herdr-orchestrator", "engineering-excellence", "tdd"],
     extensions: mcpExtensions,
     timeoutMs: 600_000,
     worktree: "build",
@@ -113,6 +113,7 @@ return results;
 | Rescan, recovery and final audit | [audit.md](references/audit.md) |
 | Report-back mailbox, supervision loop, escalation rules | [supervision.md](references/supervision.md) |
 | Layered review, risk, rollback and evaluator loop | [review-operating-model.md](references/review-operating-model.md) |
+| Delivery pipeline, fresh-runtime smoke, promotion and rollback | [production-lifecycle.md](references/production-lifecycle.md) |
 | Dashboard, evidence, completion criteria, final report | [reporting.md](references/reporting.md) |
 
 Read only the references relevant to the current phase. Avoid dumping every file into the context window.

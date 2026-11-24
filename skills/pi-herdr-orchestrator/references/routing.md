@@ -10,19 +10,20 @@ A routing decision is incomplete until it is encoded in a named workflow's direc
 agent(taskPrompt, {
   role: "reviewer",
   label: "[CHIEF/QUALITY] Verification",
-  skills: ["pi-herdr-orchestrator", "engineering-excellence", "tdd"],
-  extensions: ["builtin:codemode", "builtin:tool-search", "builtin:mcp"],
+  skills: ["!*", "pi-herdr-orchestrator", "engineering-excellence", "tdd"],
+  extensions: ["!*", "builtin:codemode", "builtin:tool-search", "builtin:mcp"],
   timeoutMs: 600_000,
   worktree: "quality",
 });
 ```
 
-- `role` selects a named `@piewf/pi-ext-roles` role; `skills` selects skill names; `extensions` selects Pi extensions; `label` becomes the human-facing Herdr agent and pane label; `worktree` gives a writing agent an isolated Git worktree. Use only selectors confirmed by the live capability report and the current Pi settings.
+- `role` selects a named `@piewf/pi-ext-roles` role; `skills` selects skill names; `extensions` selects Pi extensions; `label` becomes the human-facing Herdr agent and pane label; `worktree` gives a writing agent an isolated Git worktree. Begin both `skills` and `extensions` with `!*` so role defaults cannot silently add an unavailable or unrelated capability; then add only selectors confirmed by the live capability report and needed by the task.
 - `builtin:codemode` is the stable bridge to MCP tools. `builtin:tool-search` and `builtin:mcp` are required alongside it for every workflow-owned role session, even when the role file's own selectors are narrower. Do not use a 120-second child timeout for research, build, review, or MCP work; use at least `timeoutMs: 600_000`.
 - Use `parallel("<operation>", { ... })` for independent agents and `pipeline("<operation>", items, stages)` for repeated ordered stages. The object insertion order is the intended launch order; default Herdr transport creates sibling panes in the caller's current tab, with nested agents splitting their parent pane. Labels remain semantic presentation only, and a new workspace, tab, or cwd requires an explicit user request.
-- Native `subagents_run` is forbidden for orchestration. A host without PiWorkflow uses the documented direct fallback only when PiWorkflow is genuinely unavailable; do not silently downgrade an available workflow runtime.
+- Native `subagents_run` is forbidden for orchestration. A host without PiWorkflow uses the documented direct fallback only when PiWorkflow is genuinely unavailable; do not silently downgrade an available workflow runtime. A capability rejection is a pre-dispatch routing result, not a child timeout: record `BLOCKED`, correct the loadout or surface the missing capability, and do not create duplicate Herdr panes.
 - The common Engineering Excellence loadout is `skills: ["engineering-excellence"]`; add `tdd`, `code-review`, `testing`, `security`, `ci`, or `platform-testing` only when the capability report confirms those skill files exist and the task needs them. Add `gentle-ai`, `work-unit-commits`, or `judgment-day` only for their applicable lifecycle responsibilities.
 - A missing requested skill or extension is a routing failure. Record `BLOCKED` with the missing selector and do not silently launch a child with a weaker contract. A host without PiWorkflow or Herdr uses the documented direct-session fallback and reports `NOT APPLICABLE` for pane transport.
+- The Master Chief waits on the named workflow result, not on an arbitrary terminal pane. The worker reports through the mailbox/result envelope; Herdr liveness is supervision evidence only. Close a child only after its result is persisted, reconciled against Git, and the Master Chief records the decision.
 
 ## Ecosystems
 

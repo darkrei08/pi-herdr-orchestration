@@ -246,6 +246,8 @@ The master categorizes completed work based on empirical evidence:
 
 Before merging individual green branches into `main`, the master executes an **Integration Pass** on the combined branch. Independent tasks that pass in isolation can still conflict when combined; the integration pass prevents broken main branches. A successful pass does not authorize delivery: commit, merge, and publish still require explicit operator authorization.
 
+When a change reaches beta, staging, production, or a live runtime claim, the master follows the ordered [production lifecycle](skills/pi-herdr-orchestrator/references/production-lifecycle.md): immutable artifact promotion with no rebuild between environments, a fresh temporary PiWorkflow/Herdr runtime smoke that observes the exact candidate, explicit beta/staging and production approval gates, post-deploy health evidence and a rollback decision. Documentation-only changes record the inapplicable stages as `NOT APPLICABLE`; `NOT RUN` never stands in for a required stage.
+
 ---
 
 ## Skill Ecosystem Integrations
@@ -253,10 +255,10 @@ Before merging individual green branches into `main`, the master executes an **I
 Pi Herdr Orchestration dynamically bridges and routes between major AI coding agent skill ecosystems:
 
 ### PiWorkflow (`pi-extensible-workflows` v6.3.0)
-- **Role:** Execution engine substrate.
+- **Role:** Execution engine substrate. PiWorkflow is the single child scheduler: it owns workflow lifetime, waits for independent child results, and returns the normalized result to the Master Chief. Pi Herdr Orchestration owns scope, routing, supervision, integration, and cleanup; Herdr tabs/panes are inspectable transport and presentation only, never a second scheduler.
 - **Capabilities Used:**
   - Deterministic orchestration: `workflow`, `parallel(...)`, `pipeline(...)`, `withWorktree(...)`, `shell(...)`, and persistent `agent.create(...)` handles.
-  - **Explicit child loadouts:** Every routed child receives a named `@piewf/pi-ext-roles` `role`, stable `label`, verified `skills` selectors, `extensions: ["builtin:codemode", "builtin:tool-search", "builtin:mcp"]`, a finite role-appropriate `timeoutMs` (at least 600 seconds for research, build, review, and MCP work), and an isolated `worktree` when it writes. `builtin:codemode` is the stable bridge to MCP tools.
+  - **Explicit child loadouts:** Every routed child receives a named `@piewf/pi-ext-roles` `role`, stable `label`, verified `skills` selectors reset with `!*`, `extensions` reset with `!*` and then set to `["builtin:codemode", "builtin:tool-search", "builtin:mcp"]`, a finite role-appropriate `timeoutMs` (at least 600 seconds for research, build, review, and MCP work), and an isolated `worktree` when it writes. `builtin:codemode` is the stable bridge to MCP tools. Resetting inherited selectors prevents an unrelated unavailable role default such as `design-taste` from blocking a non-visual task before dispatch.
   - **Pane-tree Herdr transport:** Repository initialization writes trusted `.pi/pi-extensible-workflows/settings.json` with `extensionSettings.herdr.enableFullyInspectableMode: true`. When Pi runs inside Herdr and `@piewf/herdr` is loaded, each workflow agent receives a visible Herdr workspace/tab and pane while preserving its session and isolated worktree.
   - **Aggregated Telemetry (#318):** Automatic calculation of elapsed execution time and total token usage per phase and function, including nested child agents.
   - **Effort-Aware Model Resolution (#314):** Native parsing and propagation of namespaced and colon-bearing model strings (`cliproxyapi/claude-opus-5-5:high`, `cliproxyapi/gemini-3.8-flash-high`).
@@ -270,16 +272,16 @@ const reports = await parallel("repository-audit", {
   scout: () => agent("Map the repository.", {
     role: "scout",
     label: "[CHIEF/SCOUT] Discovery",
-    skills: ["pi-herdr-orchestrator", "engineering-excellence"],
-    extensions: ["builtin:codemode", "builtin:tool-search", "builtin:mcp"],
+    skills: ["!*", "pi-herdr-orchestrator", "engineering-excellence"],
+    extensions: ["!*", "builtin:codemode", "builtin:tool-search", "builtin:mcp"],
     timeoutMs: 600_000,
     worktree: "scout",
   }),
   tests: () => agent("Define and run focused checks.", {
     role: "tests-expert",
     label: "[CHIEF/QUALITY] Tests",
-    skills: ["pi-herdr-orchestrator", "engineering-excellence", "tdd"],
-    extensions: ["builtin:codemode", "builtin:tool-search", "builtin:mcp"],
+    skills: ["!*", "pi-herdr-orchestrator", "engineering-excellence", "tdd"],
+    extensions: ["!*", "builtin:codemode", "builtin:tool-search", "builtin:mcp"],
     timeoutMs: 600_000,
     worktree: "tests",
   }),
@@ -287,7 +289,7 @@ const reports = await parallel("repository-audit", {
 return reports;
 ```
 
-Use `pipeline(...)` for ordered stages. Native `subagents_run` is forbidden for orchestration. Do not use `Promise.all`/`map` agent fan-out, omit required roles or extensions, or claim Herdr panes when the runtime capability report says Herdr is unavailable. Run the read-only MCP smoke check with `node skills/pi-herdr-orchestrator/scripts/check-mcp.mjs --json --timeout-ms 2000`; it reports redacted transport reachability and HTTP health status without printing credentials, arguments, or environment values. A URL MCP `initialize` probe verifies the HTTP MCP endpoint when it returns a protocol response; stdio executable probes remain `unverified` because they do not start the server.
+Use `pipeline(...)` for ordered stages. The Master Chief waits on the workflow result and consumes child reports through the canonical JSON/mailbox envelope; it does not wait on a pane title or terminal snapshot. Native `subagents_run` is forbidden for orchestration. Do not use `Promise.all`/`map` agent fan-out, manually create duplicate Herdr panes for a workflow-owned child, omit required roles or extensions, or claim Herdr panes when the runtime capability report says Herdr is unavailable. Run the read-only MCP smoke check with `node skills/pi-herdr-orchestrator/scripts/check-mcp.mjs --json --timeout-ms 2000`; it reports redacted transport reachability and HTTP health status without printing credentials, arguments, or environment values. A URL MCP `initialize` probe verifies the HTTP MCP endpoint when it returns a protocol response; stdio executable probes remain `unverified` because they do not start the server.
 
 ### Pi Extensible Roles (`@piewf/pi-ext-roles` v0.2.0)
 - **Role:** Independent role authoring, configuration, and runtime preparation.
@@ -359,6 +361,7 @@ The orchestrator dynamically routes tasks to the minimal sufficient skill set ba
 | **Defined feature implementation** | Matt Pocock `implement` (`tdd` $\rightarrow$ review $\rightarrow$ operator-authorized commit); EE `sdd` + `tdd` |
 | **Refactoring** | Behavior-preservation tests first (`tdd`); Matt Pocock `codebase-design` |
 | **Infrastructure / Containers / CI** | Engineering Excellence `docker`, `ci`, `production-readiness`; `container-test-matrix` |
+| **Production delivery or live runtime verification** | Pi Herdr Orchestration `production-lifecycle`; Engineering Excellence `production-readiness`, `ci-cd-and-publishing` |
 | **Security or Performance Audit** | Engineering Excellence `security`, `performance` |
 | **Candidate Code Review** | Matt Pocock `code-review`; Gentle AI `judgment-day` (dual review); Guardian Angel before `READY` |
 | **Commit Creation & Pull Request** | Gentle AI `work-unit-commits`, `chained-pr` (>400 lines), `branch-pr`; Matt Pocock `pr` |
