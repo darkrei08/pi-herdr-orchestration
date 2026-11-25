@@ -17,14 +17,14 @@ Act as the control session for the current repository. Respect the user's actual
 ## Entry sequence
 
 1. Read repository instructions (`AGENTS.md` and project documentation), identify the requested scope, and inspect Git state before edits.
-2. Discover Pi, PiWorkflow, Pi compaction extensions, Gentle AI/Engram, Wizard-AI, Guardian Angel, Herdr, the issue/PR provider CLI, Docker/Compose, browser tools, installed skills (Engineering Excellence, Matt Pocock, Gentle AI, project-local), runtimes and checks. Classify them as installed, missing or incompatible; run `node skills/pi-herdr-orchestrator/scripts/check-environment.mjs --strict` (or `npm run check:strict`) when available. See [bootstrap.md](references/bootstrap.md) and [dependencies.md](references/dependencies.md).
+2. Discover Pi, PiWorkflow, Pi compaction extensions, Gentle AI/Engram, Wizard-AI, Guardian Angel, Herdr, the issue/PR provider CLI, Docker/Compose, browser tools, installed skills (Engineering Excellence, Matt Pocock, Gentle AI, project-local), runtimes and checks. Herdr core, the socket-API protocol, the desktop client presence and the Heeler plugin/host-helper are detected read-only, with the upstream ownership boundary in [clients.md](references/clients.md). Classify them as installed, missing or incompatible; run `node skills/pi-herdr-orchestrator/scripts/check-environment.mjs --strict` (or `npm run check:strict`) when available. See [bootstrap.md](references/bootstrap.md) and [dependencies.md](references/dependencies.md).
 3. If missing runtimes, tools, or skill suites are detected, report the exact missing prerequisites and ask the operator before running the dependency bootstrap: `node scripts/bootstrap-dependencies.mjs --apply` (or `npm run bootstrap:apply`). Never install runtimes, CLI tools, or global skill suites without that explicit authorization. When authorized, the bootstrap respects compaction ownership (preserving `pi-codex-context`) and prevents overlapping manager components.
 4. **Mandatory Per-Repository Initialization:** After explicit operator authorization for repository initialization, every repository or project managed by this orchestrator must be initialized before task execution by running `node scripts/init-repository.mjs --apply` (or `npm run init-repo:apply`). If authorization is absent, report `BLOCKED` and do not apply changes. This ensures:
    - Git repository baseline and branch detection.
    - Isolated `.worktrees/` directory materialization and entry in `.gitignore`.
    - Engram project-scoped memory identity (`.git/engram-project-identity.json`).
    - Guardian Angel (`.gga`) configuration and repository `AGENTS.md` rules.
-   - Semantic code navigation indexing via Serena (`serena project create`).
+   - Optional worktree-local CodeGraph indexing when `--codegraph` is requested.
    - Context and output reduction hooks via `sqz` and `rtk`.
    - Herdr workspace registration (`herdr workspace create`) for explicit workspace workflows; default workflow runs stay in the caller's current tab.
    - Skill registry indexing (`.atl/skill-registry.md`).
@@ -97,6 +97,7 @@ return results;
 | --- | --- |
 | Environment and capability discovery | [bootstrap.md](references/bootstrap.md) |
 | Optional dependency detection and installation | [dependencies.md](references/dependencies.md) |
+| Herdr core, desktop client, Heeler plugin and upstream ownership | [clients.md](references/clients.md) |
 | Wizard-AI context and Pi compatibility | [wizard-ai.md](references/wizard-ai.md) |
 | Guardian Angel commit/PR quality gate | [guardian-angel.md](references/guardian-angel.md) |
 | Branch, PR and issue inventory | [discovery.md](references/discovery.md) |

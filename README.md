@@ -338,7 +338,6 @@ Launch named workflows with `foreground: true` and no budget; omit `timeoutMs` o
 ### Context Reduction & Semantic Navigation Stack
 - **Role:** Token preservation and AST-level exploration.
 - **Capabilities Used:**
-  - **Serena:** Language-server backed semantic code navigation (symbol search, call graphs) without exploratory file reads.
   - **graphifyy & LLMLingua:** Code knowledge graph construction and prompt token reduction.
   - **RTK & sqz:** Output compression and terminal filtering for large test logs and build output.
   - **Wizard-AI:** Compatibility manager for TOON/LEA tabular data encodings.
@@ -444,8 +443,7 @@ This command automatically configures:
 - **PiWorkflow + Herdr transport:** Writes trusted `.pi/pi-extensible-workflows/settings.json` with `extensionSettings.herdr.enableFullyInspectableMode: false`, preserving existing workflow settings so default runs use sibling panes in the caller's current tab.
 - **Engram Memory Identity:** Generates `.git/engram-project-identity.json` for isolated, persistent repository memory.
 - **Guardian Angel (GGA):** Creates `.gga` quality-gate configuration and baseline `AGENTS.md` guidelines.
-- **Semantic Code Navigation:** Deploys Serena project configuration for LSP symbol analysis.
-- **CodeGraph:** Optionally creates a worktree-local `.codegraph` index when requested with `--codegraph`; ephemeral test worktrees remain unindexed.
+- **CodeGraph:** Provides indexed semantic code navigation; a worktree-local `.codegraph` index is created only when requested with `--codegraph`; ephemeral test worktrees remain unindexed.
 - **Token Compression:** Installs the Claude project-local `sqz` hook only when explicitly requested with `--sqz`, skipping when `.claude/settings.local.json` already exists; detects global `rtk` for terminal and tool reduction.
 - **Herdr Workspace:** Registers a named Herdr workspace for explicit workspace workflows; default workflow runs remain in the caller's current tab.
 - **Skill Registry:** Catalogs all available skills into `.atl/skill-registry.md`.
@@ -523,7 +521,7 @@ The report inspects:
 - Agent runtimes: Pi, PiWorkflow, Gentle AI / Engram, Guardian Angel (GGA), and Herdr.
 - Supporting CLIs: GitHub CLI (`gh`), Docker, and Docker Compose.
 - Installed skill suites: Engineering Excellence, Matt Pocock, and Gentle AI.
-- Context tooling: Wizard-AI, Serena, graphifyy, RTK, and sqz.
+- Context tooling: Wizard-AI, CodeGraph, graphifyy, RTK, and sqz.
 - Active Pi compaction owner.
 
 ### Compaction & Overlap Rules
@@ -554,7 +552,6 @@ The architecture and routing logic follow the published interfaces and documenta
 - **[Gentle Engram](https://github.com/Gentleman-Programming/gentle-engram):** Durable project memory and cross-session learning persistence by Gentleman Programming.
 - **[Gentleman Guardian Angel](https://github.com/Gentleman-Programming/gentleman-guardian-angel):** Provider-agnostic pre-commit and pre-PR quality gate by Gentleman Programming.
 - **[Herdr](https://herdr.dev/):** Terminal multiplexer and workspace coordinator designed for AI coding agents.
-- **[Serena](https://github.com/oraios/serena):** Language-server backed semantic navigation engine for AI agents by Oraios.
 - **[graphifyy](https://pypi.org/project/graphifyy/):** Graph-based code analysis and AST dependency extraction.
 - **[LLMLingua](https://github.com/microsoft/LLMLingua):** Prompt compression and token reduction framework by Microsoft.
 - **[RTK](https://github.com/rtk-ai/rtk):** Terminal output filter and token reducer for AI agent command execution.

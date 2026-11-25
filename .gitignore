@@ -6,7 +6,6 @@ CLAUDE.md
 
 # Pi Herdr Orchestration runtime state
 .worktrees/
-.serena/
 
 # fast-anything profiler artifacts
 .fast/

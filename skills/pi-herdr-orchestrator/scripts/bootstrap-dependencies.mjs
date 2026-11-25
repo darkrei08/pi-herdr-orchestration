@@ -174,7 +174,6 @@ function detect() {
     llmlingua: imports.llmlingua === true,
     rtk: commandAvailable("rtk"),
     sqz: commandAvailable("sqz"),
-    serena: commandAvailable("serena"),
     imports,
   };
 }
@@ -457,25 +456,6 @@ function ensureSqz() {
   });
 }
 
-function ensureSerena() {
-  state = refresh();
-  if (state.serena) {
-    status("serena", "installed", "existing command detected; installer skipped");
-    return;
-  }
-  const installed = action("serena", "uv", ["tool", "install", "-p", "3.13", "serena-agent"], {
-    postcondition: () => refresh().serena,
-    onPlan: () => { state.serena = true; },
-  });
-  if (!installed) return;
-  recheck();
-  action("serena-init", "serena", ["init"], {
-    available: state.serena || !apply,
-    postcondition: () => refresh().serena,
-    onPlan: () => { state.serena = true; },
-  });
-}
-
 function ensureSkillsCli() {
   if (commandAvailable("skills")) {
     status("skills-cli", "installed", "existing skills command detected; installer skipped");
@@ -521,7 +501,6 @@ ensureGga();
 ensureHerdr();
 ensureRtk();
 ensureSqz();
-ensureSerena();
 ensureSkillsCli();
 ensureSkillSuites();
 
