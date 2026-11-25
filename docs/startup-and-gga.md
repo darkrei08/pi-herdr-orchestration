@@ -20,6 +20,11 @@ make `capability-preflight.mjs` fail extension loading before the first turn.
 the session continues without failover. A blocked group with `selected: null` is valid
 producer output.
 
+After updating `gentle-pi`, restart every Pi session and Herdr pane. If a warning reports
+`package-local-binary-missing` for an older Gentle AI version while a fresh process has the
+current package-local binary, the warning comes from stale in-memory code; do not suppress
+it or vendor a binary into this repository.
+
 ## GGA source patterns
 
 The effective Guardian Angel configuration is `/root/.config/gga/config`, not the inert
