@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.7.4] - 2026-11-28
+
+### Fixed
+- **Cross-Platform Regression (`skills/pi-herdr-orchestrator/scripts/review-contract.test.mjs`)**: Set `USERPROFILE` alongside `HOME` in the HOME-based settings probe so the test resolves the same temporary home on Windows.
+
 ## [1.7.3] - 2026-11-28
 
 ### Fixed

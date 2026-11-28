@@ -101,7 +101,7 @@ test("ticket supervision resolves the default settings from HOME", () => {
   try {
     const result = spawnSync(process.execPath, [resolverPath, configPath], {
       cwd: dir,
-      env: { ...process.env, HOME: home },
+      env: { ...process.env, HOME: home, USERPROFILE: home },
       encoding: "utf8",
     });
     assert.equal(result.status, 0, result.stderr);
