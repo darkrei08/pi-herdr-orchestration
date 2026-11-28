@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { resolveTicketSupervision, thinkingLevel } from "./resolve-ticket-supervision.mjs";
 
 const protocol = readFileSync(new URL("../references/state-protocol.md", import.meta.url), "utf8");
@@ -77,6 +79,38 @@ test("flow phases place supervise between spec and implement", () => {
 test("reviewer profile points at the supervisor alias", () => {
   const profile = readFileSync(new URL("../reviewer-profile.gga", import.meta.url), "utf8");
   assert.match(profile, /^PROVIDER="kilo:reviewer-model"$/m);
+});
+
+test("ticket supervision resolves the default settings from HOME", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ticket-supervision-home-"));
+  const home = join(dir, "home");
+  const settingsPath = join(home, ".pi", "agent", "pi-ext-roles", "settings.json");
+  const configPath = join(dir, "config.json");
+  mkdirSync(dirname(settingsPath), { recursive: true });
+  writeFileSync(configPath, JSON.stringify({
+    schema: "pi-herdr-orchestration/ticket-supervision/v1",
+    aliasSource: "pi-ext-roles.modelAliases",
+    producer: { role: "developer", alias: "producer-model" },
+    supervisor: { role: "reviewer", alias: "supervisor-model" },
+  }));
+  writeFileSync(settingsPath, JSON.stringify({
+    modelAliases: { "producer-model": "provider/a:high", "supervisor-model": "provider/b" },
+  }));
+  const resolverPath = fileURLToPath(new URL("./resolve-ticket-supervision.mjs", import.meta.url));
+
+  try {
+    const result = spawnSync(process.execPath, [resolverPath, configPath], {
+      cwd: dir,
+      env: { ...process.env, HOME: home },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const resolved = JSON.parse(result.stdout);
+    assert.equal(resolved.producer.alias, "producer-model");
+    assert.equal(resolved.supervisor.alias, "supervisor-model");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("role configuration delegates to pi-ext-roles without duplicate definitions", () => {

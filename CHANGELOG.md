@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.7.3] - 2026-11-28
+
+### Fixed
+- **Dependency Bootstrap (`skills/pi-herdr-orchestrator/scripts/bootstrap-dependencies.mjs`)**: A dry run with conflicting compaction owners now exits nonzero instead of reporting `BLOCKED` with a success code.
+- **Ticket Supervision Regression (`skills/pi-herdr-orchestrator/scripts/review-contract.test.mjs`)**: Assert that the resolver uses the active `HOME` for the default `pi-ext-roles` settings path.
+
 ## [1.7.2] - 2026-11-28
 
 ### Fixed
