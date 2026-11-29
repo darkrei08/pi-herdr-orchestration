@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.7.6] - 2026-11-29
+
+### Fixed
+- **Goal P-Agent Worktree Contract (`AGENTS.md`, `skills/pi-herdr-orchestrator/SKILL.md`, `extensions/workflow-autostart.mjs`)**: Define exact `Pain Header` propagation, isolated `origin/main` development worktrees, explicit merge authorization and master-owned integration.
+- **npm Package Boundary (`package.json`)**: Publish only runtime, public documentation and package configuration paths; exclude repository instructions, ODD task records, reports and local tooling state from the tarball.
+
 ## [1.7.5] - 2026-11-29
 
 ### Fixed
