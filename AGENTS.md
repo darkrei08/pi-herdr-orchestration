@@ -13,6 +13,14 @@ Local commit creation and remote publication are separate phases. Create one cle
 
 Record the branch, worktree path, commit, checks, and publication state for each work unit. Preserve unrelated dirty trees, worktrees, hooks, and local configuration. This inventory must support later review of commits, PRs, and issues without requiring immediate push or merge.
 
+## Master orchestration
+
+When coordinating repository work, act as `[MASTER] Pi Herdr Orchestrator` and use GitHub issue #90 as the work map. Keep the master worktree control-only: do not write code there. Start every mapped ticket from `origin/main` by creating an isolated worktree, a dedicated branch, and one child Pi session for that ticket. Every worker brief must include the ticket ID, scope, allowed files, forbidden files, verification commands, and an explicit report-back clause.
+
+### Goal ticket execution
+
+When Goal-based targeted execution is requested, create one child `P agent` for each approved ticket. Put the exact `Pain Header` in every P agent brief and state that the work is measured against `main`. Give each ticket its own worktree and dedicated branch created from `origin/main`; keep the branch in `DEVELOPMENT` with the next action `waiting for explicit merge authorization` after verification. The master records the ticket, agent, branch, worktree and checks. A P agent never merges, publishes, deletes its branch or removes its worktree; merge happens only after a separate explicit authorization.
+
 <!-- BEGIN sqz-agents-guidance (auto-installed by sqz init; remove this block to disable) -->
 
 ## sqz — Token-Optimized CLI Output

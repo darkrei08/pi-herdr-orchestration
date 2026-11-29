@@ -13,6 +13,10 @@ test("the autostart directive is idempotent and includes the context tool direct
   assert.match(once, /vcc_recall/);
   assert.match(once, /gentle-engram/);
   assert.match(once, /builtin:codemode/);
+  assert.match(once, /P agent/);
+  assert.match(once, /Pain Header/);
+  assert.match(once, /origin\/main/);
+  assert.match(once, /explicit merge authorization/);
   assert.equal(withDirective(once), once);
   assert.ok(once.includes(MARKER));
 });

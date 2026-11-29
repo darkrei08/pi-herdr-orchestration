@@ -88,6 +88,12 @@ Decide and record one state before dispatch; never upgrade it after the fact.
 
 ## Control rules
 
+### Master directive
+
+The control session is `[MASTER] Pi Herdr Orchestrator`. Use GitHub issue #90 as the work map. Keep the master worktree control-only: do not write code there. Start every mapped ticket from `origin/main` by creating an isolated worktree, a dedicated branch, and one child Pi session for that ticket. Every worker brief must include the ticket ID, scope, allowed files, forbidden files, verification commands, and an explicit report-back clause.
+
+For Goal-based targeted execution, create one child `P agent` per approved ticket. Put the exact `Pain Header` in each P agent brief and state that the work is measured against `main`. Create that ticket's worktree and dedicated branch from `origin/main`, then keep the branch in `DEVELOPMENT` with the next action `waiting for explicit merge authorization` after verification. The master records identity, branch, worktree and checks; the P agent never merges, publishes, deletes its branch or removes its worktree.
+
 - Do not open sessions or panes indiscriminately: one session per independent, actionable unit, with reserved file ownership, one responsibility and one verifiable completion condition. The master coordinates and decides; workers implement.
 - Prefer finishing existing PRs over duplicating them. Close an issue only when its acceptance criteria are met, referencing the resolving PR or commit.
 - Use PiWorkflow's actual installed workflow/session APIs if present; its current documentation governs commands. Keep `[MASTER] Pi Herdr Orchestrator` as the control plane, chiefs as bounded coordinators, and task sessions in their own worktrees. Do not pretend a terminal tab or agent exists when it does not.
