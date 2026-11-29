@@ -101,3 +101,106 @@ test("rejects a config that does not cover both orchestrator and child scope", (
   assert.equal(result.ok, false);
   assert.match(result.issues.join(" "), /scope must cover orchestrator and child/);
 });
+
+test("applies 276000 to the orchestrator default and child alias with exact keys", () => {
+  const rolesSettings = {
+    modelAliases: {
+      "developer-model": "cliproxyapi/gpt-6.1-sol:high",
+    },
+  };
+  const settings = {
+    defaultProvider: "cliproxyapi",
+    defaultModel: "beam-free",
+    enabledModels: ["cliproxyapi/beam-free", "cliproxyapi/gpt-6.1-sol"],
+    compaction: {
+      modelOverrides: {
+        "cliproxyapi/beam-free": { reserveTokens: 772_576 },
+        "cliproxyapi/gpt-6.1-sol": { reserveTokens: 224_000 },
+      },
+    },
+  };
+  const result = evaluateContextWindow(settings, config, rolesSettings);
+  assert.equal(result.ok, true, result.issues.join(" "));
+  assert.deepEqual(result.scope, ["orchestrator", "child"]);
+  assert.equal(result.triggers["cliproxyapi/beam-free"], 276_000);
+  assert.equal(result.triggers["cliproxyapi/gpt-6.1-sol"], 276_000);
+});
+
+test("accepts documented small-window exception maximums", () => {
+  const exceptionConfig = {
+    ...config,
+    modelWindows: {
+      "cliproxyapi/gpt-5.6-luna": 272_000,
+      "cliproxyapi/go/iceman-contributor-free": 262_144,
+    },
+    exceptions: {
+      "cliproxyapi/gpt-5.6-luna": { maxTriggerTokens: 255_616, reason: "below target" },
+      "cliproxyapi/go/iceman-contributor-free": { maxTriggerTokens: 245_760, reason: "below target" },
+    },
+  };
+  const settings = {
+    compaction: {
+      modelOverrides: {
+        "cliproxyapi/gpt-5.6-luna": { reserveTokens: 16_384 },
+        "cliproxyapi/go/iceman-contributor-free": { reserveTokens: 16_384 },
+      },
+    },
+  };
+  const result = evaluateContextWindow(settings, exceptionConfig);
+  assert.equal(result.ok, true, result.issues.join(" "));
+  assert.equal(result.triggers["cliproxyapi/gpt-5.6-luna"], 255_616);
+  assert.equal(result.triggers["cliproxyapi/go/iceman-contributor-free"], 245_760);
+  assert.deepEqual(result.exceptionModels, [
+    "cliproxyapi/go/iceman-contributor-free",
+    "cliproxyapi/gpt-5.6-luna",
+  ]);
+});
+
+test("rejects a small window without a documented exception", () => {
+  const smallConfig = {
+    ...config,
+    modelWindows: { "cliproxyapi/gpt-5.6-luna": 272_000 },
+  };
+  const settings = {
+    compaction: {
+      modelOverrides: {
+        "cliproxyapi/gpt-5.6-luna": { reserveTokens: 16_384 },
+      },
+    },
+  };
+  const result = evaluateContextWindow(settings, smallConfig);
+  assert.equal(result.ok, false);
+  assert.match(result.issues.join(" "), /missing documented exception for provider window 272000/);
+});
+
+test("rejects an exception for a model whose provider window reaches the target", () => {
+  const invalidConfig = {
+    ...config,
+    exceptions: {
+      "cliproxyapi/beam-free": { maxTriggerTokens: 255_616, reason: "not applicable" },
+    },
+  };
+  const settings = {
+    compaction: {
+      modelOverrides: {
+        "cliproxyapi/beam-free": { reserveTokens: 772_576 },
+      },
+    },
+  };
+  const result = evaluateContextWindow(settings, invalidConfig);
+  assert.equal(result.ok, false);
+  assert.match(result.issues.join(" "), /exception is not valid for provider window 1048576/);
+});
+
+test("rejects reserve below the documented minimum", () => {
+  const settings = {
+    compaction: {
+      modelOverrides: {
+        "cliproxyapi/beam-free": { reserveTokens: 0 },
+      },
+    },
+  };
+  const result = evaluateContextWindow(settings, config);
+  assert.equal(result.ok, false);
+  assert.match(result.issues.join(" "), /reserveTokens must be finite and at least 16384/);
+});

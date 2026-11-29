@@ -1,6 +1,6 @@
 # Context window policy
 
-Declared policy ceiling: **300,000 tokens**. Declared compaction trigger: **276,000 tokens** for models whose provider window is larger than the ceiling; smaller windows keep a trigger below that target.
+Declared policy ceiling: **300,000 tokens**. Declared compaction trigger: **276,000 tokens** for every model whose provider window is at least 276,000. A provider window below 276,000 cannot use 276,000 as a valid trigger; those models use the exact per-model exceptions documented below.
 
 ## Why `modelOverrides`
 
@@ -18,7 +18,21 @@ The parent session and workflow children resolve the same agent settings directo
 | 272,000 | 16,384 | 255,616 |
 | 262,144 | 16,384 | 245,760 |
 
-The comparison metric is explicit: `config/context-window.json:modelWindows[provider/model]` records the provider-imposed window, `compaction.modelOverrides[provider/model].reserveTokens` is the limit we impose, and `maxContextTokens` is the declared policy ceiling. The validator prints `windows[model] = { providerWindow, reserveTokens, trigger }` alongside `policyCeiling` so a provider window can always be compared with the imposed trigger. Every enabled, default and active-alias physical model must have an exact key in both files.
+### Documented exceptions
+
+| Model | Provider window | Maximum valid trigger | Reason |
+| --- | ---: | ---: | --- |
+| `cliproxyapi/gpt-5.6-luna` | 272,000 | 255,616 | Provider window is below the 276,000 target; the maximum valid trigger preserves the 16,384 minimum reserve. |
+| `cliproxyapi/gpt-5.6-sol` | 272,000 | 255,616 | Same reason as `gpt-5.6-luna`. |
+| `cliproxyapi/gpt-5.6-terra` | 272,000 | 255,616 | Same reason as `gpt-5.6-luna`. |
+| `cliproxyapi/gpt-6-astra` | 272,000 | 255,616 | Same reason as `gpt-5.6-luna`. |
+| `cliproxyapi/gpt-6-luna` | 272,000 | 255,616 | Same reason as `gpt-5.6-luna`. |
+| `cliproxyapi/gpt-6-sol` | 272,000 | 255,616 | Same reason as `gpt-5.6-luna`. |
+| `cliproxyapi/gpt-6.2-astra` | 272,000 | 255,616 | Same reason as `gpt-5.6-luna`. |
+| `cliproxyapi/go/iceman-contributor-free` | 262,144 | 245,760 | Provider window is below the 276,000 target; the maximum valid trigger preserves the 16,384 minimum reserve. |
+| `cliproxyapi/iceman-contributor-free` | 262,144 | 245,760 | Same reason as `go/iceman-contributor-free`. |
+
+The comparison metric is explicit: `config/context-window.json:modelWindows[provider/model]` records the provider-imposed window, `compaction.modelOverrides[provider/model].reserveTokens` is the limit we impose, and `maxContextTokens` is the declared policy ceiling. The validator prints `windows[model] = { providerWindow, reserveTokens, trigger }` alongside `policyCeiling` so a provider window can always be compared with the imposed trigger. Every enabled, default and active-alias physical model must have an exact key in both files. For a window at or above 276,000 the validator requires a 276,000 trigger; for a smaller window it requires a documented exception and the exact exception maximum.
 
 Applied to:
 
@@ -39,4 +53,4 @@ npm run check:context-window -- --settings /root/.pi/agent/settings.json
 npm run check:context-window -- --settings /root/git/personale/pi.dev/dotenv/pi/agent/settings.json
 ```
 
-Both commands print the provider window, reserve and effective trigger for every required model plus `policyCeiling`; they exit non-zero when an enabled, default or active-alias physical model lacks an exact override, when a trigger exceeds 300,000, or when the policy scope does not cover `orchestrator` and `child`. A PASS is a declared-configuration check only; it does not prove live Pi runtime enforcement.
+Both commands print the provider window, reserve and effective trigger for every required model plus `policyCeiling`; they exit non-zero when an enabled, default or active-alias physical model lacks an exact override, when a trigger exceeds 300,000 or the provider window, when a smaller window lacks a documented exception, when an exception is invalid for a larger window, or when the policy scope does not cover `orchestrator` and `child`. A PASS is a declared-configuration check only; it does not prove live Pi runtime enforcement.

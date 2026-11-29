@@ -7,6 +7,7 @@ import { option } from "./cli-options.mjs";
 export const MAX_CONTEXT_TOKENS = 300_000;
 export const TARGET_TRIGGER_TOKENS = 276_000;
 export const MIN_TRIGGER_TOKENS = 256_000;
+export const MINIMUM_RESERVE_TOKENS = 16_384;
 
 function physicalModel(reference) {
   if (typeof reference !== "string") return null;
@@ -24,6 +25,8 @@ export function evaluateContextWindow(settings, config, rolesSettings = {}) {
   const max = Number(config?.maxContextTokens ?? MAX_CONTEXT_TOKENS);
   const min = Number(config?.minimumTriggerTokens ?? MIN_TRIGGER_TOKENS);
   const target = Number(config?.targetTriggerTokens ?? TARGET_TRIGGER_TOKENS);
+  const reserveFloor = Number(config?.minimumReserveTokens ?? MINIMUM_RESERVE_TOKENS);
+  const exceptions = config?.exceptions ?? {};
   const overrides = settings?.compaction?.modelOverrides ?? {};
   const provider = settings?.defaultProvider;
   const defaultModel = provider && settings?.defaultModel
@@ -32,11 +35,17 @@ export function evaluateContextWindow(settings, config, rolesSettings = {}) {
   const aliasModels = Object.values(rolesSettings?.modelAliases ?? {})
     .map(physicalModel)
     .filter(Boolean);
+  if (!Number.isFinite(max) || max <= 0) issues.push("invalid maxContextTokens");
+  if (!Number.isFinite(target) || target > max) issues.push("target trigger exceeds policy ceiling");
+  if (!Number.isFinite(min) || min > target) issues.push("minimum trigger exceeds target trigger");
+  if (!Number.isFinite(reserveFloor) || reserveFloor < 0) issues.push("invalid minimumReserveTokens");
+
   const requiredModels = new Set([
     ...(Array.isArray(settings?.enabledModels) ? settings.enabledModels : []),
     ...(defaultModel ? [defaultModel] : []),
     ...aliasModels,
     ...Object.keys(config?.modelWindows ?? {}),
+    ...Object.keys(exceptions),
     ...Object.keys(overrides),
   ]);
   const triggers = {};
@@ -52,22 +61,43 @@ export function evaluateContextWindow(settings, config, rolesSettings = {}) {
       continue;
     }
     const reserve = Number(overrides[model]?.reserveTokens);
-    if (!Number.isFinite(reserve)) {
-      issues.push(`${model}: invalid reserveTokens`);
+    if (!Number.isFinite(reserve) || reserve < reserveFloor) {
+      issues.push(`${model}: reserveTokens must be finite and at least ${reserveFloor}`);
       continue;
     }
     const trigger = window - reserve;
     triggers[model] = trigger;
     windows[model] = { providerWindow: window, reserveTokens: reserve, trigger };
     if (trigger > max) issues.push(`${model}: trigger ${trigger} exceeds ${max}`);
-    if (window > max && trigger < min) issues.push(`${model}: trigger ${trigger} is below ${min}`);
-    if (window > max && trigger !== target) issues.push(`${model}: trigger ${trigger} differs from target ${target}`);
+    if (trigger > window) issues.push(`${model}: trigger ${trigger} exceeds provider window ${window}`);
+
+    const exception = Object.hasOwn(exceptions, model) ? exceptions[model] : null;
+    if (window >= target) {
+      if (exception) issues.push(`${model}: exception is not valid for provider window ${window}`);
+      if (trigger < min) issues.push(`${model}: trigger ${trigger} is below ${min}`);
+      if (trigger !== target) issues.push(`${model}: trigger ${trigger} differs from target ${target}`);
+    } else {
+      if (!exception) {
+        issues.push(`${model}: missing documented exception for provider window ${window}`);
+        continue;
+      }
+      const allowed = Number(exception.maxTriggerTokens);
+      if (!Number.isFinite(allowed) || allowed < 0) {
+        issues.push(`${model}: invalid exception maximum`);
+        continue;
+      }
+      if (allowed > window) issues.push(`${model}: exception maximum ${allowed} exceeds provider window ${window}`);
+      if (trigger !== allowed) issues.push(`${model}: trigger ${trigger} differs from exception maximum ${allowed}`);
+    }
   }
   return {
     ok: issues.length === 0,
     issues,
     scope,
     policyCeiling: max,
+    targetTrigger: target,
+    reserveFloor,
+    exceptionModels: Object.keys(exceptions).sort(),
     requiredModels: [...requiredModels].sort(),
     triggers,
     windows,

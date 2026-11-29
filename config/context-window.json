@@ -2,6 +2,7 @@
   "maxContextTokens": 300000,
   "targetTriggerTokens": 276000,
   "minimumTriggerTokens": 256000,
+  "minimumReserveTokens": 16384,
   "scope": [
     "orchestrator",
     "child"
@@ -28,5 +29,43 @@
     "cliproxyapi/iceman-contributor-free": 262144,
     "opencode-go/deepseek-v4-pro": 1000000,
     "opencode-go/deepseek-v4.1-flash": 1000000
+  },
+  "exceptions": {
+    "cliproxyapi/go/iceman-contributor-free": {
+      "maxTriggerTokens": 245760,
+      "reason": "Provider window 262144 is below the 276000 target; the maximum valid trigger preserves the 16384 minimum reserve."
+    },
+    "cliproxyapi/gpt-5.6-luna": {
+      "maxTriggerTokens": 255616,
+      "reason": "Provider window 272000 is below the 276000 target; the maximum valid trigger preserves the 16384 minimum reserve."
+    },
+    "cliproxyapi/gpt-5.6-sol": {
+      "maxTriggerTokens": 255616,
+      "reason": "Provider window 272000 is below the 276000 target; the maximum valid trigger preserves the 16384 minimum reserve."
+    },
+    "cliproxyapi/gpt-5.6-terra": {
+      "maxTriggerTokens": 255616,
+      "reason": "Provider window 272000 is below the 276000 target; the maximum valid trigger preserves the 16384 minimum reserve."
+    },
+    "cliproxyapi/gpt-6-astra": {
+      "maxTriggerTokens": 255616,
+      "reason": "Provider window 272000 is below the 276000 target; the maximum valid trigger preserves the 16384 minimum reserve."
+    },
+    "cliproxyapi/gpt-6-luna": {
+      "maxTriggerTokens": 255616,
+      "reason": "Provider window 272000 is below the 276000 target; the maximum valid trigger preserves the 16384 minimum reserve."
+    },
+    "cliproxyapi/gpt-6-sol": {
+      "maxTriggerTokens": 255616,
+      "reason": "Provider window 272000 is below the 276000 target; the maximum valid trigger preserves the 16384 minimum reserve."
+    },
+    "cliproxyapi/gpt-6.2-astra": {
+      "maxTriggerTokens": 255616,
+      "reason": "Provider window 272000 is below the 276000 target; the maximum valid trigger preserves the 16384 minimum reserve."
+    },
+    "cliproxyapi/iceman-contributor-free": {
+      "maxTriggerTokens": 245760,
+      "reason": "Provider window 262144 is below the 276000 target; the maximum valid trigger preserves the 16384 minimum reserve."
+    }
   }
 }
