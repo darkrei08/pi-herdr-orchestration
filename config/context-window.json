@@ -13,8 +13,20 @@
     "cliproxyapi/go/beam-free": 1048576,
     "cliproxyapi/go/deepseek-v4-pro": 1048576,
     "cliproxyapi/go/deepseek-v4.1-flash": 1048576,
+    "cliproxyapi/go/iceman-contributor-free": 262144,
+    "cliproxyapi/gemini-4-hydrogen-xhigh": 1048576,
+    "cliproxyapi/gpt-5.6-luna": 272000,
+    "cliproxyapi/gpt-5.6-sol": 272000,
+    "cliproxyapi/gpt-5.6-terra": 272000,
+    "cliproxyapi/gpt-6-astra": 272000,
+    "cliproxyapi/gpt-6-luna": 272000,
+    "cliproxyapi/gpt-6-sol": 272000,
     "cliproxyapi/gpt-6.1-sol": 500000,
     "cliproxyapi/gpt-6.1-terra": 500000,
-    "cliproxyapi/gpt-6.2-sol": 500000
+    "cliproxyapi/gpt-6.2-astra": 272000,
+    "cliproxyapi/gpt-6.2-sol": 500000,
+    "cliproxyapi/iceman-contributor-free": 262144,
+    "opencode-go/deepseek-v4-pro": 1000000,
+    "opencode-go/deepseek-v4.1-flash": 1000000
   }
 }

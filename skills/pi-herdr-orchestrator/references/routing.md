@@ -80,7 +80,7 @@ Every ticket, map entry, grilling answer or documentation draft must be reviewed
 - Producer: `developer` via `developer-model`.
 - Supervisor: `reviewer` via `reviewer-model`.
 
-Resolve both aliases from `modelAliases` in the active `pi-ext-roles` settings; do not duplicate physical model strings in this repository. Run `npm run check:ticket-supervision` to verify that the two aliases resolve to different models or effort. The supervisor is an independent perspective, not a restatement of the producer output. If both roles resolve to the same alias, model or effort, report `BLOCKED` and do not create or activate the ticket.
+Resolve both aliases from `modelAliases` in the active `pi-ext-roles` settings; do not duplicate physical model strings in this repository. Role and model ownership stays with `pi-ext-roles`; this repository only resolves the two aliases for the supervision gate. Run `npm run check:ticket-supervision` to verify that the aliases, physical models and efforts are all distinct. The supervisor is an independent perspective, not a restatement of the producer output. If the producer and supervisor share an alias, a physical model or an effort, report `BLOCKED` and do not create or activate the ticket.
 
 ### Model-fit evidence envelope
 

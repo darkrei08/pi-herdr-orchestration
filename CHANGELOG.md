@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.7.5] - 2026-11-29
+
+### Fixed
+- **Context Window Coverage (`config/context-window.json`, `scripts/check-context-window.mjs`, `scripts/context-window.test.mjs`)**: Require an exact override for every enabled, default and active-alias physical model. Report the provider window, reserve and effective trigger, and keep all configured triggers within the declared 300000-token ceiling.
+- **Ticket Supervision Distinctness (`skills/pi-herdr-orchestrator/scripts/resolve-ticket-supervision.mjs`, `skills/pi-herdr-orchestrator/scripts/review-contract.test.mjs`)**: Block producer and supervisor roles when they share an alias, physical model or effort, matching the documented supervision contract.
+- **Policy Documentation (`docs/context-window-policy.md`, `skills/pi-herdr-orchestrator/references/routing.md`)**: Record declared-versus-enforced status and keep role/model ownership with `pi-ext-roles`.
+
 ## [1.7.4] - 2026-11-28
 
 ### Fixed

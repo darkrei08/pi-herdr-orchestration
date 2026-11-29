@@ -8,6 +8,11 @@ export function thinkingLevel(model) {
   return lastColon === -1 || model.slice(lastColon + 1).includes("/") ? null : model.slice(lastColon + 1);
 }
 
+function physicalModel(model) {
+  const lastColon = model.lastIndexOf(":");
+  return lastColon === -1 || model.slice(lastColon + 1).includes("/") ? model : model.slice(0, lastColon);
+}
+
 export function resolveTicketSupervision(configPath, rolesSettingsPath) {
   const config = JSON.parse(readFileSync(configPath, "utf8"));
   const settings = JSON.parse(readFileSync(rolesSettingsPath, "utf8"));
@@ -22,7 +27,11 @@ export function resolveTicketSupervision(configPath, rolesSettingsPath) {
   const producerEffort = thinkingLevel(producerModel);
   const supervisorEffort = thinkingLevel(supervisorModel);
 
-  if (producerModel === supervisorModel && producerEffort === supervisorEffort) {
+  if (
+    config.producer.alias === config.supervisor.alias ||
+    physicalModel(producerModel) === physicalModel(supervisorModel) ||
+    producerEffort === supervisorEffort
+  ) {
     throw new Error("TICKET_SUPERVISION_NOT_DISTINCT");
   }
 

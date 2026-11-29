@@ -69,6 +69,57 @@ test("ticket supervision resolves roles from pi-ext-roles settings and blocks id
   }
 });
 
+test("ticket supervision blocks partial alias targets that share a model or effort", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ticket-supervision-distinct-"));
+  const configPath = join(dir, "config.json");
+  const settingsPath = join(dir, "settings.json");
+  const config = {
+    schema: "pi-herdr-orchestration/ticket-supervision/v1",
+    aliasSource: "pi-ext-roles.modelAliases",
+    producer: { role: "developer", alias: "developer-model" },
+    supervisor: { role: "reviewer", alias: "reviewer-model" },
+  };
+  writeFileSync(configPath, JSON.stringify(config));
+
+  const cases = [
+    {
+      name: "same physical model with different effort",
+      aliases: {
+        "developer-model": "shared/model:high",
+        "reviewer-model": "shared/model:low",
+      },
+    },
+    {
+      name: "different physical models with the same effort",
+      aliases: {
+        "developer-model": "provider/a:high",
+        "reviewer-model": "provider/b:high",
+      },
+    },
+  ];
+
+  try {
+    for (const { aliases } of cases) {
+      writeFileSync(settingsPath, JSON.stringify({ modelAliases: aliases }));
+      assert.throws(
+        () => resolveTicketSupervision(configPath, settingsPath),
+        /TICKET_SUPERVISION_NOT_DISTINCT/,
+      );
+    }
+
+    writeFileSync(configPath, JSON.stringify({
+      ...config,
+      supervisor: { role: "reviewer", alias: "developer-model" },
+    }));
+    writeFileSync(settingsPath, JSON.stringify({
+      "modelAliases": { "developer-model": "provider/a:high" },
+    }));
+    assert.throws(() => resolveTicketSupervision(configPath, settingsPath), /TICKET_SUPERVISION_NOT_DISTINCT/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("flow phases place supervise between spec and implement", () => {
   const phases = readJson("../../../scripts/flow-phases.json");
   const ids = phases.phases.map((phase) => phase.id);
