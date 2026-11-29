@@ -45,12 +45,13 @@ Do not create a bypass-2FA granular access token for this. GitHub's npm security
 
 ## Normal releases
 
-1. Update `package.json` and `CHANGELOG.md` on a clean reviewed branch.
+1. Update `package.json` and `CHANGELOG.md` on a clean reviewed branch. Keep the package version, release tag, and changelog heading aligned: for version `X.Y.Z`, use tag `vX.Y.Z` and a heading beginning `## [X.Y.Z]` (normally followed by ` - YYYY-MM-DD`). The workflow extracts the exact matching changelog section through the next version heading; if that section is missing or empty, it falls back to the latest ten commit subjects.
 2. Run the repository checks:
 
    ```bash
    npm test
-   node scripts/check.mjs
+   npm run lint
+   npm run check:strict
    npm pack --dry-run
    git diff --check
    ```
@@ -70,6 +71,8 @@ Do not create a bypass-2FA granular access token for this. GitHub's npm security
    ```bash
    npm view "$(node -p "require('./package.json').name")@$(node -p "require('./package.json').version")" version
    ```
+
+Creating or pushing a release tag and publishing or otherwise mutating the npm registry are operator actions that require explicit approval. The steady-state workflow does not use `NPM_TOKEN`; it uses GitHub OIDC trusted publishing and provenance.
 
 ## Reusable setup for another npm project
 
