@@ -106,6 +106,8 @@ Earlier closed work: [#1](https://github.com/darkrei08/pi-herdr-orchestration/is
 
 - L10: `hierarchical-supervisor-loop` T2 is accepted as local commit `553420131fdaf990d8225b77c06d008b96abfd8a` on `feat/hierarchical-supervisor-loop-t2`. It adds pure `planSupervisorRecovery(mailbox, liveAgents, options)` in `skills/pi-herdr-orchestrator/scripts/graph-supervisor.mjs`, with RED/GREEN evidence (4 RED failures, then 14/14 GREEN) and independent parent checks: `npm test` 244/244, `npm run lint` 64 files clean, `npm run check:strict` 0 required failures and `git diff --check` exit 0. T1 and T3-T7, live Herdr delivery, GGA review and integration audit remain not done. No push, PR, merge or publication is authorized by this goal.
 
+- L11: Closed GitHub issues #127, #128, #129 and #137 after authoritative verification. #127 commit `96b9852` with `npm test` 240/240, lint clean, strict 0, diff check, `npm pack --dry-run` and `npm view pi-herdr-orchestration@1.7.1 version` all exit 0. #128 commit `dbe0f6f` with attribution doc and README link, tests and 17 local links PASS. #129 commit `11e3481` with attribution cherry-pick equivalence, tests and 55 local links PASS. #137 read-only planning findings appended at issue comment `7259533993` and map comment `7259534249`; cleanup and live host actions remain BLOCKED. Open issues still needing external targets, credentials, approvals or runtime: #90, #110-#114, #126, #130, #131, #133, #134, #136.
+
 ## Local task-document gaps
 
 - Proxmox documentation repos are not cloned locally; only GitHub state was verified.
