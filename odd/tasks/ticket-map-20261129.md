@@ -112,6 +112,8 @@ Earlier closed work: [#1](https://github.com/darkrei08/pi-herdr-orchestration/is
 
 - L13: Version state reconciled from authoritative local and remote checks. Coordinator `main` has package `1.7.5`; local `release/v1.7.6` at `880d9b4` has package `1.7.6` and changelog entry `[1.7.6]`; global Bun install reports `1.7.6`; artifact `/tmp/pi-herdr-v1.7.6.tgz` has SHA-256 `2d7f6419ab78395fc533c83b2c1056d64499f300c628606f8cab5e514eda8904`. npm registry `dist-tags.latest` is `1.7.5`; registry has no `1.7.6`; no Git tag `v1.7.6` exists. Therefore `1.7.6` is a local advanced release candidate, not a published release. No push, PR, tag, merge or publish was performed. Local Pi runtime remains `1.6.0`, so #114 stays blocked despite the package version. Version comments were published on #90 (`7260660843`), #126 (`7260661126`), #130 (`7260661441`), #131 (`7260661670`) and #114 (`7260661889`).
 
+- L14: Closed #110 with local-only scope after fresh verification: `node scripts/taskview-adapter.mjs --live` exit 0, `network=1`, `live_write=false`, authenticated `/module/goals` status 200, resolved goal `Pi Herdr Orchestration`, webhook `hmac-sha256`; local ports 11725 and 11888 listening. Org-wide secret publication and writeback remain BLOCKED and were not performed. Closed #113 after fresh read-only SSH verification with dedicated key and temporary known-hosts file: user `desktop-05fh7vp\ema-pc`, host `DESKTOP-05FH7VP`, OS `Microsoft Windows 11 Pro`, `sshd` Running, two TCP/22 listeners, exit 0; no host mutation, screenshots or click automation. Remaining open wayfinder tickets: #90, #111, #112, #114, #126, #130, #131, #133 and #134.
+
 ## Local task-document gaps
 
 - Proxmox documentation repos are not cloned locally; only GitHub state was verified.
