@@ -108,6 +108,8 @@ Earlier closed work: [#1](https://github.com/darkrei08/pi-herdr-orchestration/is
 
 - L11: Closed GitHub issues #127, #128, #129 and #137 after authoritative verification. #127 commit `96b9852` with `npm test` 240/240, lint clean, strict 0, diff check, `npm pack --dry-run` and `npm view pi-herdr-orchestration@1.7.1 version` all exit 0. #128 commit `dbe0f6f` with attribution doc and README link, tests and 17 local links PASS. #129 commit `11e3481` with attribution cherry-pick equivalence, tests and 55 local links PASS. #137 read-only planning findings appended at issue comment `7259533993` and map comment `7259534249`; cleanup and live host actions remain BLOCKED. Open issues still needing external targets, credentials, approvals or runtime: #90, #110-#114, #126, #130, #131, #133, #134, #136.
 
+- L12: Closed GitHub issue #136 after verifying its read-only validation evidence. Isolated Herdr core and named-session checks PASS; default TUI untouched; Herdr App desktop NOT RUN/BLOCKED; Windows SSH, screenshots and click automation BLOCKED pending explicit host/user/scope/backup. Findings remain published in issue comment `7254655147` and linked from map #90. Open issues now requiring external targets, credentials, approvals or runtime: #90, #110-#114, #126, #130, #131, #133, #134.
+
 ## Local task-document gaps
 
 - Proxmox documentation repos are not cloned locally; only GitHub state was verified.
