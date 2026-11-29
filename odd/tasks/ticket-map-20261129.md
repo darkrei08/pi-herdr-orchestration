@@ -110,6 +110,8 @@ Earlier closed work: [#1](https://github.com/darkrei08/pi-herdr-orchestration/is
 
 - L12: Closed GitHub issue #136 after verifying its read-only validation evidence. Isolated Herdr core and named-session checks PASS; default TUI untouched; Herdr App desktop NOT RUN/BLOCKED; Windows SSH, screenshots and click automation BLOCKED pending explicit host/user/scope/backup. Findings remain published in issue comment `7254655147` and linked from map #90. Open issues now requiring external targets, credentials, approvals or runtime: #90, #110-#114, #126, #130, #131, #133, #134.
 
+- L13: Version state reconciled from authoritative local and remote checks. Coordinator `main` has package `1.7.5`; local `release/v1.7.6` at `880d9b4` has package `1.7.6` and changelog entry `[1.7.6]`; global Bun install reports `1.7.6`; artifact `/tmp/pi-herdr-v1.7.6.tgz` has SHA-256 `2d7f6419ab78395fc533c83b2c1056d64499f300c628606f8cab5e514eda8904`. npm registry `dist-tags.latest` is `1.7.5`; registry has no `1.7.6`; no Git tag `v1.7.6` exists. Therefore `1.7.6` is a local advanced release candidate, not a published release. No push, PR, tag, merge or publish was performed. Local Pi runtime remains `1.6.0`, so #114 stays blocked despite the package version. Version comments were published on #90 (`7260660843`), #126 (`7260661126`), #130 (`7260661441`), #131 (`7260661670`) and #114 (`7260661889`).
+
 ## Local task-document gaps
 
 - Proxmox documentation repos are not cloned locally; only GitHub state was verified.
