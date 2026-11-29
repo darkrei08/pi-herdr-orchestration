@@ -45,6 +45,7 @@ The skill runs on **Pi**, **Claude Code**, **OpenAI Codex**, and **Google Antigr
   - [Run Budget & Usage Accounting](#run-budget--usage-accounting)
   - [Compaction & Overlap Rules](#compaction--overlap-rules)
 - [Release and npm Trusted Publishing](#release-and-npm-trusted-publishing)
+- [Attribution & Integration Sources](#attribution--integration-sources)
 - [Sources & References](#sources--references)
 - [License](#license)
 
@@ -672,6 +673,10 @@ To prevent conflicting hooks and transcript corruption, the orchestrator enforce
 ## Release and npm Trusted Publishing
 
 Release tags must match the `package.json` version. The GitHub Actions workflow uses npm Trusted Publishing through OIDC; it does not depend on a long-lived `NPM_TOKEN` for normal releases. The one-time package bootstrap, `npm login`, `npm trust`, 2FA, GAT deprecation, and reusable commands are documented in [`docs/releasing.md`](docs/releasing.md).
+
+## Attribution & Integration Sources
+
+See [Attribution and integration sources](docs/attribution.md) for canonical upstream links, required/optional/discovered status, licence evidence, and the boundary between technical integration and endorsement. A source marked **NOT VERIFIED** is intentionally not a licence claim.
 
 ## Sources & References
 
