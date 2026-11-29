@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.7.6] - 2026-11-29
+
+### Fixed
+- **Context Window Trigger (`config/context-window.json`, `extensions/workflow-autostart.mjs`, `scripts/check-context-window.mjs`)**: Apply a 276000-token trigger to all models with a provider window at least 276000, using `reserveTokens = providerWindow - 276000`. Smaller windows keep their maximum valid trigger: seven 272000-window models at 255616 and two `iceman-contributor-free` entries at 262144 use 245760. The minimum reserve remains 16384.
+- **Exact Override Keys**: Write exact `provider/modelId` compaction overrides; no glob keys are used.
+
+### Tests
+- **Policy Coverage (`scripts/context-window.test.mjs`, `extensions/workflow-autostart.test.mjs`)**: Verify orchestrator and child coverage from default model, enabled model and aliases with exact keys, plus the documented lower-window exceptions.
+
 ## [1.7.5] - 2026-11-29
 
 ### Fixed
