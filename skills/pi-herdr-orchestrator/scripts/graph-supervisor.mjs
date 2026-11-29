@@ -393,3 +393,98 @@ export function saveGraphState(directory, state) {
 }
 
 export const persistGraphState = saveGraphState;
+
+const RECOVERABLE_REPORT_STATES = new Set(["BLOCKED", "FAILED"]);
+
+function supervisorReports(mailbox) {
+  if (Array.isArray(mailbox)) return mailbox;
+  if (mailbox && typeof mailbox === "object") {
+    const reports = mailbox.reports ?? mailbox.entries;
+    if (Array.isArray(reports)) return reports;
+  }
+  return [];
+}
+
+function supervisorReportId(entry) {
+  const id = entry?.task ?? entry?.id ?? entry?.report_id;
+  return typeof id === "string" && id ? id : null;
+}
+
+function isChiefReport(entry) {
+  return entry.role === "chief" || (typeof entry.agent === "string" && entry.agent.includes("[CHIEF/"));
+}
+
+function resolveRecoveryMaster(options) {
+  return String(options?.master ?? process.env.ORCH_MASTER ?? "master");
+}
+
+function recoveryAgents(liveAgents) {
+  if (!Array.isArray(liveAgents)) return [];
+  return liveAgents.map((candidate) => {
+    if (typeof candidate === "string") return candidate;
+    if (!candidate || typeof candidate !== "object") return null;
+    const name = candidate.name ?? candidate.agent;
+    return typeof name === "string" && name ? name : null;
+  }).filter(Boolean);
+}
+
+// Both counters describe already-consumed attempts; the larger one prevents a
+// stale or missing retry_count from unlocking another launch.
+function consumedRecoveryAttempts(entry) {
+  let consumed = 0;
+  for (const value of [entry.retry_count, entry.usage?.agent_launches]) {
+    if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+      consumed = Math.max(consumed, value);
+    }
+  }
+  return consumed;
+}
+
+function recoveryBudgetAvailable(entry, maxRetries) {
+  if (!Number.isSafeInteger(maxRetries) || maxRetries < 0) return true;
+  return consumedRecoveryAttempts(entry) < maxRetries;
+}
+
+export function planSupervisorRecovery(mailbox, liveAgents = [], options = {}) {
+  const master = resolveRecoveryMaster(options);
+  const candidates = recoveryAgents(liveAgents);
+  const emitted = new Set();
+  const actions = [];
+  const reports = supervisorReports(mailbox)
+    .map((entry, index) => ({ entry, index, id: supervisorReportId(entry) }))
+    .filter(({ entry, id }) => id && entry && typeof entry === "object")
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : a.index - b.index));
+
+  for (const { entry, id } of reports) {
+    if (emitted.has(id) || !recoveryBudgetAvailable(entry, options?.maxRetries)) continue;
+    const agent = typeof entry.agent === "string" ? entry.agent : null;
+    if (!agent) continue;
+
+    if (isChiefReport(entry) && agent !== master) {
+      actions.push({
+        type: "normalize",
+        task: id,
+        from: agent,
+        to: master,
+        state: entry.state,
+        reason: "chief-to-master",
+      });
+      emitted.add(id);
+      continue;
+    }
+    if (!RECOVERABLE_REPORT_STATES.has(entry.state)) continue;
+
+    const target = candidates.find((name) => name !== agent && name !== master);
+    if (!target) continue;
+    actions.push({
+      type: "reassign",
+      task: id,
+      from: agent,
+      to: target,
+      state: entry.state,
+      reason: entry.state === "FAILED" ? "failed-report" : "blocked-report",
+    });
+    emitted.add(id);
+  }
+  return actions;
+}
