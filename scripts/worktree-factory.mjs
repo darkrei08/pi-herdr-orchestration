@@ -38,6 +38,12 @@ function readSettings(settingsPath) {
   return { checked: true, text: readFileSync(settingsPath, "utf8") };
 }
 
+function cleanupReason(argv) {
+  const reason = option("reason", "", argv).trim();
+  if (!reason || reason.startsWith("--")) return null;
+  return reason;
+}
+
 export function inspectWorktreeLifecycle({ slug, root, base = "origin/main", settingsPath = DEFAULT_SETTINGS, session, pane }) {
   const plan = buildWorktreePlan(slug, root, base);
   const listing = gitOutput(root, ["worktree", "list", "--porcelain"]);
@@ -98,9 +104,17 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const base = option("base", "origin/main", argv);
   const settingsPath = option("settings", DEFAULT_SETTINGS, argv);
   if (command === "create") {
-    const plan = buildWorktreePlan(argv[3], root, base);
-    git(root, ["rev-parse", "--verify", base]);
-    process.stdout.write(git(root, plan.args));
+    let plan;
+    try {
+      plan = buildWorktreePlan(argv[3], root, base);
+    } catch (error) {
+      process.stderr.write(`${error.message}\n`);
+      process.exitCode = 2;
+    }
+    if (plan) {
+      git(root, ["rev-parse", "--verify", base]);
+      process.stdout.write(git(root, plan.args));
+    }
   } else if (command === "audit") {
     process.stdout.write(git(root, ["worktree", "list", "--porcelain"]));
   } else if (command === "status") {
@@ -120,7 +134,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   } else if (command === "cleanup") {
     const apply = argv.includes("--apply");
     const deleteBranch = argv.includes("--delete-branch");
-    const reason = option("reason", "", argv);
+    const reason = cleanupReason(argv);
     const state = inspectWorktreeLifecycle({ slug: argv[3], root, base, settingsPath });
     if (apply && !reason) {
       process.stderr.write("cleanup --apply requires --reason with the authorized scope and verification method\n");
@@ -139,7 +153,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
         path: state.path,
         applied: apply,
         branchDeleted: apply && deleteBranch,
-        reason: reason || null,
+        reason,
         blockers: state.blockers,
       }, null, 2)}\n`);
     }

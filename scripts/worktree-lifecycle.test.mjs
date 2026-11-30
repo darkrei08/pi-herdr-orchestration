@@ -136,3 +136,93 @@ test("cleanup refuses dirty and live-referenced worktrees", () => {
     cleanup(referenced.root);
   }
 });
+
+test("cleanup --apply refuses missing and flag-valued reasons", () => {
+  const missing = fixture();
+  const flagValue = fixture();
+  const message = "cleanup --apply requires --reason with the authorized scope and verification method\n";
+  try {
+    const missingResult = runCli(["cleanup", SLUG, ...lifecycleArgs(missing, missing.baseline), "--apply"]);
+    assert.equal(missingResult.status, 2);
+    assert.equal(missingResult.stderr, message);
+    assert.equal(fixtureGit(missing.root, ["worktree", "list", "--porcelain"]).includes(missing.worktree), true);
+
+    fixtureGit(flagValue.root, ["merge", "--ff-only", flagValue.branch]);
+    const flagResult = runCli(["cleanup", SLUG, ...lifecycleArgs(flagValue, "HEAD"), "--reason", "--apply"]);
+    assert.equal(flagResult.status, 2);
+    assert.equal(flagResult.stderr, message);
+    assert.equal(fixtureGit(flagValue.root, ["worktree", "list", "--porcelain"]).includes(flagValue.worktree), true);
+  } finally {
+    cleanup(missing.root);
+    cleanup(flagValue.root);
+  }
+});
+
+test("cleanup --delete-branch never removes a remote branch", () => {
+  const f = fixture();
+  try {
+    fixtureGit(f.root, ["merge", "--ff-only", f.branch]);
+    const remote = join(f.root, "remote.git");
+    fixtureGit(f.root, ["init", "--bare", "-b", "main", remote]);
+    fixtureGit(f.root, ["remote", "add", "origin", remote]);
+    fixtureGit(f.root, ["push", "origin", `${f.branch}:refs/heads/${f.branch}`]);
+    const before = fixtureGit(remote, ["ls-remote", ".", `refs/heads/${f.branch}`]);
+
+    const result = parse(runCli(["cleanup", SLUG, ...lifecycleArgs(f, "HEAD"), "--reason", "temporary repository test", "--apply", "--delete-branch"]));
+    assert.equal(result.branchDeleted, true);
+    assert.equal(fixtureGit(remote, ["ls-remote", ".", `refs/heads/${f.branch}`]), before);
+  } finally {
+    cleanup(f.root);
+  }
+});
+
+test("merge-check reports conflicts for diverged branches", () => {
+  const f = fixture();
+  try {
+    writeFileSync(join(f.root, "conflict.txt"), "base content\n");
+    fixtureGit(f.root, ["add", "conflict.txt"]);
+    fixtureGit(f.root, ["commit", "-m", "base conflict file"]);
+    writeFileSync(join(f.worktree, "conflict.txt"), "candidate content\n");
+    fixtureGit(f.worktree, ["add", "conflict.txt"]);
+    fixtureGit(f.worktree, ["commit", "-m", "candidate conflict file"]);
+
+    const result = parse(runCli(["merge-check", SLUG, ...lifecycleArgs(f, "HEAD")]));
+    assert.equal(result.mergeable, false);
+    assert.deepEqual(result.blockers, ["merge tree reported conflicts or invalid refs"]);
+  } finally {
+    cleanup(f.root);
+  }
+});
+
+test("create and audit preserve Git output and invalid slugs report stably", () => {
+  function initRoot() {
+    const root = mkdtempSync(join(tmpdir(), "worktree-preserve-"));
+    fixtureGit(root, ["init", "-b", "main"]);
+    writeFileSync(join(root, "README.md"), "# preservation\n");
+    fixtureGit(root, ["add", "-A"]);
+    fixtureGit(root, ["commit", "-m", "baseline"]);
+    return root;
+  }
+
+  const actualRoot = initRoot();
+  const expectedRoot = initRoot();
+  const rootPair = [actualRoot, expectedRoot];
+  try {
+    const base = fixtureGit(actualRoot, ["rev-parse", "HEAD"]).trim();
+    const expected = fixtureGit(expectedRoot, ["worktree", "add", "-b", "worktree/preserved", join(expectedRoot, ".worktrees", "preserved"), base]);
+    const created = runCli(["create", "preserved", "--root", actualRoot, "--base", base]);
+    const normalize = (text, root) => text.split(root).join("<ROOT>");
+    assert.equal(created.status, 0);
+    assert.equal(normalize(created.stdout, actualRoot), normalize(expected, expectedRoot));
+
+    const audited = runCli(["audit", "--root", actualRoot]);
+    assert.equal(audited.status, 0);
+    assert.equal(audited.stdout, fixtureGit(actualRoot, ["worktree", "list", "--porcelain"]));
+
+    const invalid = runCli(["create", "../escape", "--root", actualRoot, "--base", base]);
+    assert.equal(invalid.status, 2);
+    assert.equal(invalid.stderr, "invalid worktree slug: use lowercase letters, digits and dashes\n");
+  } finally {
+    for (const root of rootPair) cleanup(root);
+  }
+});
