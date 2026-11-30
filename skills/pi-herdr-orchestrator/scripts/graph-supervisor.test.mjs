@@ -240,21 +240,21 @@ test("consumes durable reports as derived actions without changing mailbox state
   assert.equal(JSON.stringify({ mailbox, liveAgents, options }), before);
 });
 
-test("normalizes chief reports to the master without trusting display labels", () => {
+test("normalizes only explicitly registered chiefs and ignores display labels", () => {
   const mailbox = [
-    { task: "I#chief-role", agent: "[CHIEF/BUILD]", role: "chief", state: "WORKING", summary: "building" },
-    { task: "I#chief-name", agent: "[CHIEF/QUALITY]", state: "BLOCKED", summary: "needs review", retry_count: 0 },
+    { task: "I#chief-role", agent: "chief-build", role: "chief", state: "WORKING", summary: "building" },
+    { task: "I#chief-name", agent: "chief-quality", state: "BLOCKED", summary: "needs review", retry_count: 0 },
     { task: "I#label-only", agent: "worker-z", label: "[CHIEF/AUDIT] Review", state: "BLOCKED", retry_count: 0 },
-    { task: "I#already-master", agent: "root-master", role: "chief", state: "READY", summary: "done" },
+    { task: "I#already-master", agent: "root-master", role: "chief", state: "BLOCKED", summary: "done" },
   ];
   const liveAgents = [{ name: "worker-y" }];
-  const options = { master: "root-master", maxRetries: 1 };
+  const options = { master: "root-master", chiefs: ["chief-build", "chief-quality"], maxRetries: 1 };
 
   assert.deepEqual(planSupervisorRecovery(mailbox, liveAgents, options), [
     {
       type: "normalize",
       task: "I#chief-name",
-      from: "[CHIEF/QUALITY]",
+      from: "chief-quality",
       to: "root-master",
       state: "BLOCKED",
       reason: "chief-to-master",
@@ -262,7 +262,7 @@ test("normalizes chief reports to the master without trusting display labels", (
     {
       type: "normalize",
       task: "I#chief-role",
-      from: "[CHIEF/BUILD]",
+      from: "chief-build",
       to: "root-master",
       state: "WORKING",
       reason: "chief-to-master",
@@ -280,21 +280,44 @@ test("normalizes chief reports to the master without trusting display labels", (
   const previous = process.env.ORCH_MASTER;
   try {
     process.env.ORCH_MASTER = "env-master";
-    const chiefReport = [{ task: "I#chief-env", agent: "[CHIEF/MEMORY]", role: "chief", state: "READY" }];
-    assert.deepEqual(planSupervisorRecovery(chiefReport, [], {}), [{
+    const chiefReport = [{ task: "I#chief-env", agent: "chief-memory", role: "chief", state: "READY" }];
+    assert.deepEqual(planSupervisorRecovery(chiefReport, [], { chiefs: ["chief-memory"] }), [{
       type: "normalize",
       task: "I#chief-env",
-      from: "[CHIEF/MEMORY]",
+      from: "chief-memory",
       to: "env-master",
       state: "READY",
       reason: "chief-to-master",
     }]);
     delete process.env.ORCH_MASTER;
-    assert.equal(planSupervisorRecovery(chiefReport, [], {})[0].to, "master");
+    assert.equal(planSupervisorRecovery(chiefReport, [], { chiefs: ["chief-memory"] })[0].to, "master");
   } finally {
     if (previous === undefined) delete process.env.ORCH_MASTER;
     else process.env.ORCH_MASTER = previous;
   }
+});
+
+test("surfaces pending asks for master action without consuming the mailbox record", () => {
+  const mailbox = [{
+    task: "I#question",
+    agent: "worker-a",
+    state: "BLOCKED",
+    pending_ask: { message_id: "ask-1", question: "Approve the retry?" },
+    retry_count: 0,
+  }];
+  const before = JSON.stringify(mailbox);
+
+  assert.deepEqual(planSupervisorRecovery(mailbox, [{ name: "worker-b" }], { maxRetries: 0 }), [{
+    type: "pending-ask",
+    task: "I#question",
+    from: "worker-a",
+    to: "master",
+    question_id: "ask-1",
+    question: "Approve the retry?",
+    state: "BLOCKED",
+    reason: "pending-ask",
+  }]);
+  assert.equal(JSON.stringify(mailbox), before);
 });
 
 test("reassigns recoverable reports deterministically from live-agent input order", () => {
@@ -356,4 +379,12 @@ test("bounds recovery by maxRetries and recorded launch counters", () => {
     reason: "blocked-report",
   }]);
   assert.deepEqual(planSupervisorRecovery(mailbox, liveAgents, { ...options, maxRetries: 0 }), []);
+});
+
+test("defaults recovery to one retry and fails closed for an invalid retry limit", () => {
+  const report = [{ task: "I#retry", state: "BLOCKED", agent: "worker-a", retry_count: 0 }];
+  const liveAgents = [{ name: "worker-b" }];
+
+  assert.equal(planSupervisorRecovery(report, liveAgents)[0].to, "worker-b");
+  assert.deepEqual(planSupervisorRecovery(report, liveAgents, { maxRetries: "unbounded" }), []);
 });

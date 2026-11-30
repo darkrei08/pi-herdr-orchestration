@@ -410,8 +410,18 @@ function supervisorReportId(entry) {
   return typeof id === "string" && id ? id : null;
 }
 
-function isChiefReport(entry) {
-  return entry.role === "chief" || (typeof entry.agent === "string" && entry.agent.includes("[CHIEF/"));
+function recoveryIdentities(values) {
+  if (!Array.isArray(values)) return new Set();
+  return new Set(values.map((candidate) => {
+    if (typeof candidate === "string") return candidate;
+    if (!candidate || typeof candidate !== "object") return null;
+    const name = candidate.name ?? candidate.agent ?? candidate.id;
+    return typeof name === "string" && name ? name : null;
+  }).filter(Boolean));
+}
+
+function isChiefReport(entry, chiefs) {
+  return typeof entry?.agent === "string" && chiefs.has(entry.agent);
 }
 
 function resolveRecoveryMaster(options) {
@@ -419,13 +429,12 @@ function resolveRecoveryMaster(options) {
 }
 
 function recoveryAgents(liveAgents) {
-  if (!Array.isArray(liveAgents)) return [];
-  return liveAgents.map((candidate) => {
-    if (typeof candidate === "string") return candidate;
-    if (!candidate || typeof candidate !== "object") return null;
-    const name = candidate.name ?? candidate.agent;
-    return typeof name === "string" && name ? name : null;
-  }).filter(Boolean);
+  return [...recoveryIdentities(liveAgents)];
+}
+
+function resolveRecoveryRetries(options) {
+  if (options?.maxRetries === undefined) return 1;
+  return Number.isSafeInteger(options.maxRetries) && options.maxRetries >= 0 ? options.maxRetries : null;
 }
 
 // Both counters describe already-consumed attempts; the larger one prevents a
@@ -441,13 +450,31 @@ function consumedRecoveryAttempts(entry) {
 }
 
 function recoveryBudgetAvailable(entry, maxRetries) {
-  if (!Number.isSafeInteger(maxRetries) || maxRetries < 0) return true;
-  return consumedRecoveryAttempts(entry) < maxRetries;
+  return maxRetries !== null && consumedRecoveryAttempts(entry) < maxRetries;
+}
+
+function pendingAskAction(entry, task, master) {
+  const ask = entry.pending_ask;
+  if (!ask || typeof ask !== "object") return null;
+  const questionId = ask.message_id ?? ask.question_id;
+  if (typeof questionId !== "string" || !questionId || typeof ask.question !== "string" || !ask.question) return null;
+  return {
+    type: "pending-ask",
+    task,
+    from: entry.agent,
+    to: master,
+    question_id: questionId,
+    question: ask.question,
+    state: entry.state,
+    reason: "pending-ask",
+  };
 }
 
 export function planSupervisorRecovery(mailbox, liveAgents = [], options = {}) {
   const master = resolveRecoveryMaster(options);
-  const candidates = recoveryAgents(liveAgents);
+  const chiefs = recoveryIdentities(options.chiefs);
+  const candidates = recoveryAgents(liveAgents).filter((name) => name !== master && !chiefs.has(name));
+  const maxRetries = resolveRecoveryRetries(options);
   const emitted = new Set();
   const actions = [];
   const reports = supervisorReports(mailbox)
@@ -456,25 +483,33 @@ export function planSupervisorRecovery(mailbox, liveAgents = [], options = {}) {
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : a.index - b.index));
 
   for (const { entry, id } of reports) {
-    if (emitted.has(id) || !recoveryBudgetAvailable(entry, options?.maxRetries)) continue;
+    if (emitted.has(id)) continue;
     const agent = typeof entry.agent === "string" ? entry.agent : null;
     if (!agent) continue;
 
-    if (isChiefReport(entry) && agent !== master) {
-      actions.push({
-        type: "normalize",
-        task: id,
-        from: agent,
-        to: master,
-        state: entry.state,
-        reason: "chief-to-master",
-      });
+    const pendingAsk = pendingAskAction(entry, id, master);
+    if (pendingAsk) {
+      actions.push(pendingAsk);
       emitted.add(id);
       continue;
     }
-    if (!RECOVERABLE_REPORT_STATES.has(entry.state)) continue;
+    if (isChiefReport(entry, chiefs)) {
+      if (agent !== master) {
+        actions.push({
+          type: "normalize",
+          task: id,
+          from: agent,
+          to: master,
+          state: entry.state,
+          reason: "chief-to-master",
+        });
+        emitted.add(id);
+      }
+      continue;
+    }
+    if (agent === master || !RECOVERABLE_REPORT_STATES.has(entry.state) || !recoveryBudgetAvailable(entry, maxRetries)) continue;
 
-    const target = candidates.find((name) => name !== agent && name !== master);
+    const target = candidates.find((name) => name !== agent);
     if (!target) continue;
     actions.push({
       type: "reassign",
