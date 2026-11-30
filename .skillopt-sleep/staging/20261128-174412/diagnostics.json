@@ -1,0 +1,316 @@
+{
+  "night": 5,
+  "backend": "mock",
+  "opencode_tool_replay": false,
+  "gate_mode": "on",
+  "gate_no_regression": false,
+  "n_tasks": 40,
+  "baseline_score": 0.4,
+  "candidate_score": 0.4,
+  "accepted": false,
+  "gate_action": "reject",
+  "holdout_leaked": false,
+  "n_applied_edits": 0,
+  "n_rejected_edits": 0,
+  "n_unmatched_edits": 0,
+  "call_error": "",
+  "reflect_raw_head": "",
+  "holdout_detail": [
+    {
+      "id": "task_8303d03735b1",
+      "reference_kind": "none",
+      "hard": 0.0,
+      "soft": 0.0,
+      "response_len": 35,
+      "response_head": "(attempted, no checkable reference)",
+      "why": "outcome-derived"
+    },
+    {
+      "id": "task_05b3f342cae4",
+      "reference_kind": "none",
+      "hard": 0.0,
+      "soft": 0.0,
+      "response_len": 35,
+      "response_head": "(attempted, no checkable reference)",
+      "why": "outcome-derived"
+    },
+    {
+      "id": "task_ff87aa868897",
+      "reference_kind": "none",
+      "hard": 0.0,
+      "soft": 0.0,
+      "response_len": 35,
+      "response_head": "(attempted, no checkable reference)",
+      "why": "outcome-derived"
+    },
+    {
+      "id": "task_d2be6825a40f",
+      "reference_kind": "none",
+      "hard": 0.0,
+      "soft": 0.0,
+      "response_len": 35,
+      "response_head": "(attempted, no checkable reference)",
+      "why": "outcome-derived"
+    },
+    {
+      "id": "task_42e92edd61b6",
+      "reference_kind": "none",
+      "hard": 0.0,
+      "soft": 0.0,
+      "response_len": 35,
+      "response_head": "(attempted, no checkable reference)",
+      "why": "outcome-derived"
+    },
+    {
+      "id": "task_a4cd3acafbc9",
+      "reference_kind": "none",
+      "hard": 1.0,
+      "soft": 1.0,
+      "response_len": 35,
+      "response_head": "(attempted, no checkable reference)",
+      "why": "outcome-derived"
+    },
+    {
+      "id": "task_4b4defba5185",
+      "reference_kind": "none",
+      "hard": 1.0,
+      "soft": 1.0,
+      "response_len": 35,
+      "response_head": "(attempted, no checkable reference)",
+      "why": "outcome-derived"
+    },
+    {
+      "id": "task_ef878db55dfe",
+      "reference_kind": "none",
+      "hard": 0.0,
+      "soft": 0.0,
+      "response_len": 35,
+      "response_head": "(attempted, no checkable reference)",
+      "why": "outcome-derived"
+    },
+    {
+      "id": "task_9ea1ea97867d",
+      "reference_kind": "none",
+      "hard": 1.0,
+      "soft": 1.0,
+      "response_len": 35,
+      "response_head": "(attempted, no checkable reference)",
+      "why": "outcome-derived"
+    },
+    {
+      "id": "task_fea35f9b575e",
+      "reference_kind": "none",
+      "hard": 0.0,
+      "soft": 0.0,
+      "response_len": 35,
+      "response_head": "(attempted, no checkable reference)",
+      "why": "outcome-derived"
+    },
+    {
+      "id": "task_dcf7e7246761",
+      "reference_kind": "none",
+      "hard": 0.0,
+      "soft": 0.0,
+      "response_len": 35,
+      "response_head": "(attempted, no checkable reference)",
+      "why": "outcome-derived"
+    },
+    {
+      "id": "task_796350194837",
+      "reference_kind": "none",
+      "hard": 1.0,
+      "soft": 1.0,
+      "response_len": 35,
+      "response_head": "(attempted, no checkable reference)",
+      "why": "outcome-derived"
+    },
+    {
+      "id": "task_932b27c63625",
+      "reference_kind": "none",
+      "hard": 1.0,
+      "soft": 1.0,
+      "response_len": 35,
+      "response_head": "(attempted, no checkable reference)",
+      "why": "outcome-derived"
+    },
+    {
+      "id": "task_37f5ceaca993",
+      "reference_kind": "none",
+      "hard": 0.0,
+      "soft": 0.0,
+      "response_len": 35,
+      "response_head": "(attempted, no checkable reference)",
+      "why": "outcome-derived"
+    },
+    {
+      "id": "task_751fb538aacc",
+      "reference_kind": "none",
+      "hard": 1.0,
+      "soft": 1.0,
+      "response_len": 35,
+      "response_head": "(attempted, no checkable reference)",
+      "why": "outcome-derived"
+    }
+  ],
+  "gate_trials": [
+    {
+      "target": "final",
+      "baseline_score": 0.4,
+      "candidate_score": 0.4,
+      "accepted": false,
+      "blocked_by_regression": false,
+      "task_deltas": [
+        {
+          "task_id": "task_8303d03735b1",
+          "tags": [
+            "tools:read+codegraph+web_search+find"
+          ],
+          "baseline_score": 0.0,
+          "candidate_score": 0.0,
+          "status": "unchanged",
+          "scores_are_finite": true
+        },
+        {
+          "task_id": "task_05b3f342cae4",
+          "tags": [
+            "tools:read+codegraph+web_search+find"
+          ],
+          "baseline_score": 0.0,
+          "candidate_score": 0.0,
+          "status": "unchanged",
+          "scores_are_finite": true
+        },
+        {
+          "task_id": "task_ff87aa868897",
+          "tags": [
+            "tools:read+find+web_search"
+          ],
+          "baseline_score": 0.0,
+          "candidate_score": 0.0,
+          "status": "unchanged",
+          "scores_are_finite": true
+        },
+        {
+          "task_id": "task_d2be6825a40f",
+          "tags": [
+            "tools:read+codegraph+grep+find"
+          ],
+          "baseline_score": 0.0,
+          "candidate_score": 0.0,
+          "status": "unchanged",
+          "scores_are_finite": true
+        },
+        {
+          "task_id": "task_42e92edd61b6",
+          "tags": [
+            "tools:bash+write+edit+tool_search"
+          ],
+          "baseline_score": 0.0,
+          "candidate_score": 0.0,
+          "status": "unchanged",
+          "scores_are_finite": true
+        },
+        {
+          "task_id": "task_a4cd3acafbc9",
+          "tags": [
+            "tools:codegraph+read+find+web_search"
+          ],
+          "baseline_score": 1.0,
+          "candidate_score": 1.0,
+          "status": "unchanged",
+          "scores_are_finite": true
+        },
+        {
+          "task_id": "task_4b4defba5185",
+          "tags": [
+            "tools:read+web_search+ls+find"
+          ],
+          "baseline_score": 1.0,
+          "candidate_score": 1.0,
+          "status": "unchanged",
+          "scores_are_finite": true
+        },
+        {
+          "task_id": "task_ef878db55dfe",
+          "tags": [
+            "tools:codegraph+find+grep+read"
+          ],
+          "baseline_score": 0.0,
+          "candidate_score": 0.0,
+          "status": "unchanged",
+          "scores_are_finite": true
+        },
+        {
+          "task_id": "task_9ea1ea97867d",
+          "tags": [
+            "tools:codegraph+find+read+web_search"
+          ],
+          "baseline_score": 1.0,
+          "candidate_score": 1.0,
+          "status": "unchanged",
+          "scores_are_finite": true
+        },
+        {
+          "task_id": "task_fea35f9b575e",
+          "tags": [
+            "tools:codegraph+find+read+grep"
+          ],
+          "baseline_score": 0.0,
+          "candidate_score": 0.0,
+          "status": "unchanged",
+          "scores_are_finite": true
+        },
+        {
+          "task_id": "task_dcf7e7246761",
+          "tags": [
+            "tools:bash+write+edit+tool_search"
+          ],
+          "baseline_score": 0.0,
+          "candidate_score": 0.0,
+          "status": "unchanged",
+          "scores_are_finite": true
+        },
+        {
+          "task_id": "task_796350194837",
+          "tags": [
+            "tools:read+bash+find+grep"
+          ],
+          "baseline_score": 1.0,
+          "candidate_score": 1.0,
+          "status": "unchanged",
+          "scores_are_finite": true
+        },
+        {
+          "task_id": "task_932b27c63625",
+          "tags": [
+            "tools:codegraph+read+read_evidence+find"
+          ],
+          "baseline_score": 1.0,
+          "candidate_score": 1.0,
+          "status": "unchanged",
+          "scores_are_finite": true
+        },
+        {
+          "task_id": "task_37f5ceaca993",
+          "tags": [
+            "tools:bash+read+edit+workflow_result"
+          ],
+          "baseline_score": 0.0,
+          "candidate_score": 0.0,
+          "status": "unchanged",
+          "scores_are_finite": true
+        },
+        {
+          "task_id": "task_751fb538aacc",
+          "tags": [
+            "tools:bash+edit+read+workflow_result"
+          ],
+          "baseline_score": 1.0,
+          "candidate_score": 1.0,
+          "status": "unchanged",
+          "scores_are_finite": true
+        }
+      ]
+    }
+  ]
+}
