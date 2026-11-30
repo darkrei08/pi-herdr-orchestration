@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.7.7] - 2026-11-30
+
+### Added
+- **Lifecycle Evidence Inventory (`scripts/worktree-factory.mjs`, `scripts/worktree-lifecycle.test.mjs`)**: Record canonical baseline checks, session/pane identity, project-check results, publication decisions and post-cleanup branch state.
+
+### Fixed
+- **Canonical Worktree Safety (`scripts/worktree-factory.mjs`, `docs/worktree-factory.md`)**: Require `origin/main` for lifecycle checks, fail closed on invalid or malformed live settings, recheck HEAD/branch/settings before removal, and make authorized branch deletion atomic.
+- **Supervisor Recovery (`skills/pi-herdr-orchestrator/scripts/graph-supervisor.mjs`)**: Register chiefs explicitly and bound recovery retries and pending-ask actions.
+
 ## [1.7.6] - 2026-11-29
 
 ### Added
