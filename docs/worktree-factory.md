@@ -37,6 +37,33 @@ npm run worktree:audit
 
 The audit prints `git worktree list --porcelain`. For each path also check `git status --porcelain` and `git rev-list --count origin/main..HEAD`.
 
+## Lifecycle status and cleanup
+
+The lifecycle commands extend, but do not replace, `create` and `audit`:
+
+```bash
+npm run worktree:status -- runtime-fix --base origin/main
+npm run worktree:status -- runtime-fix --session <session-id> --pane <pane-id>
+npm run worktree:merge-check -- runtime-fix --base origin/main
+npm run worktree:cleanup -- runtime-fix --base origin/main
+npm run worktree:cleanup -- runtime-fix --base origin/main --reason "verified merge; temporary repository test" --apply
+npm run worktree:cleanup -- runtime-fix --base origin/main --reason "verified merge; branch deletion authorized" --apply --delete-branch
+```
+
+`status` is read-only. It reports four phases (`creation`, `development`, `merge`, `cleanup`), dirty and pending state, ancestry, live-settings references and session identity. `merge-check` is read-only and reports whether `git merge-tree --write-tree` accepts the candidate.
+
+`cleanup` is dry-run by default. `--apply` removes the worktree only when it is clean, has zero commits ahead of the base, is an ancestor of the base, and is not referenced by the checked settings file. `--apply` requires `--reason` describing scope and verification. The branch is retained unless `--delete-branch` is also authorized explicitly. The command never uses `git worktree remove --force`, never runs `git worktree prune`, and never deletes a remote branch.
+
+Assumptions from the current code:
+
+- A `Master session` owns creation, assignment and cleanup. A task `agent` owns only its assigned work.
+- The repository Git worktree is the source of truth for branch and worktree state. TaskView and Herdr App are projections.
+- Session and pane creation/teardown are host-owned; this repository validates identity through `--session` and `--pane` but does not start or stop sessions.
+- Merge execution and `git push` remain external, separately authorized actions. `--apply` on `merge-check` does not exist; only a read-only merge check is provided.
+- Live settings default to `/root/.pi/agent/settings.json`; pass `--settings PATH` for another file.
+
+The lifecycle tests create temporary Git repositories and verify dry-run, refusal, worktree removal, local branch retention, local branch deletion and session identity without touching a real remote.
+
 ## 2026-11-22 cleanup
 
 Removed after verifying clean status and zero commits ahead of `origin/main`:
