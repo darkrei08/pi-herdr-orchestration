@@ -9,9 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.7.6] - 2026-11-29
 
+### Added
+- **Gated Worktree Lifecycle CLI (`scripts/worktree-factory.mjs`, `docs/worktree-factory.md`)**: Add `status`, `merge-check` and dry-run-by-default `cleanup`. Cleanup applies only with an explicit reason, a clean worktree, zero commits ahead, ancestry in the base, and no live-settings reference. Optional local branch deletion is a separate `--delete-branch` gate; remote branches, force removal and prune are never touched.
+
 ### Fixed
 - **Goal P-Agent Worktree Contract (`AGENTS.md`, `skills/pi-herdr-orchestrator/SKILL.md`, `extensions/workflow-autostart.mjs`)**: Define exact `Pain Header` propagation, isolated `origin/main` development worktrees, explicit merge authorization and master-owned integration.
 - **npm Package Boundary (`package.json`)**: Publish only runtime, public documentation and package configuration paths; exclude repository instructions, ODD task records, reports and local tooling state from the tarball.
+- **CLI Safety (`scripts/worktree-factory.mjs`)**: Reject empty or flag-valued `--reason` inputs and emit a stable one-line error for invalid worktree slugs.
 
 ## [1.7.5] - 2026-11-29
 
