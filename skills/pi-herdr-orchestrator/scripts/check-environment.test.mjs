@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import test from "node:test";
 import {
+  codegraphCheck,
   compareVersions,
   findPlugin,
   heelerHostHelper,
@@ -133,4 +134,26 @@ test("Herdr desktop app presence uses documented per-platform install paths", ()
   assert.equal(herdrAppPath({ platform: "win32", home: "/users/operator", env: {} }, (path) => path.includes("AppData")), join(
     "/users", "operator", "AppData", "Local", "Programs", "herdr-app", "herdr-app.exe",
   ));
+});
+
+test("CodeGraph capability is installed when the CLI version is available", () => {
+  const check = codegraphCheck("/repo", "1.2.3", () => false);
+  assert.equal(check.id, "codegraph");
+  assert.equal(check.status, "installed");
+  assert.equal(check.version, "1.2.3");
+  assert.equal(check.index_path, null);
+});
+
+test("CodeGraph capability is installed when a worktree-local index exists", () => {
+  const indexPath = join("/repo", ".codegraph");
+  const check = codegraphCheck("/repo", null, (path) => path === indexPath);
+  assert.equal(check.status, "installed");
+  assert.equal(check.version, null);
+  assert.equal(check.index_path, indexPath);
+});
+
+test("CodeGraph capability is missing without CLI or index", () => {
+  const check = codegraphCheck("/repo", null, () => false);
+  assert.equal(check.status, "missing");
+  assert.equal(check.index_path, null);
 });

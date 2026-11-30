@@ -10,7 +10,7 @@ A routing decision is incomplete until it is encoded in a named workflow's direc
 agent(taskPrompt, {
   role: "reviewer",
   label: "[CHIEF/QUALITY] Verification",
-  skills: ["!*", "pi-herdr-orchestrator", "engineering-excellence", "tdd"],
+  skills: ["!*", "pi-herdr-orchestrator", "engineering-excellence", "tdd", "bug-bounty", "bb-methodology", "triage-validation", "evidence-hygiene", "regression-hunting", "gga"],
   extensions: ["!*", "builtin:codemode", "builtin:tool-search", "builtin:mcp"],
   worktree: "quality",
 });
@@ -22,6 +22,7 @@ agent(taskPrompt, {
 - Use `parallel("<operation>", { ... })` for independent agents and `pipeline("<operation>", items, stages)` for repeated ordered stages. The object insertion order is the intended launch order; default Herdr transport creates sibling panes in the caller's current tab, with nested agents splitting their parent pane. Labels remain semantic presentation only, and a new workspace, tab, or cwd requires an explicit user request.
 - Native `subagents_run` is forbidden for orchestration. A host without PiWorkflow uses the documented direct fallback only when PiWorkflow is genuinely unavailable; do not silently downgrade an available workflow runtime. A capability rejection is a pre-dispatch routing result, not a child timeout: record `BLOCKED`, correct the loadout or surface the missing capability, and do not create duplicate Herdr panes.
 - The common Engineering Excellence loadout is `skills: ["!*", "engineering-excellence"]`; add `tdd`, `code-review`, `testing`, `security`, `ci`, or `platform-testing` only when the capability report confirms those skill files exist and the task needs them. Add `gentle-ai`, `work-unit-commits`, or `judgment-day` only for their applicable lifecycle responsibilities.
+- Reviewer loadout is fixed: always include `bug-bounty`, `bb-methodology`, `triage-validation`, `evidence-hygiene`, `regression-hunting` and `gga`. The reviewer hunts defects with the globally installed Bug Hunt skills, validates findings before reporting them, and runs `gga run --no-cache` after checks and before `READY`. GGA supplements independent review and never replaces it.
 - A missing requested skill or extension is a routing failure. Record `BLOCKED` with the missing selector and do not silently launch a child with a weaker contract. A host without PiWorkflow or Herdr uses the documented direct-session fallback and reports `NOT APPLICABLE` for pane transport.
 - The Master Chief waits on the named workflow result, not on an arbitrary terminal pane. The worker reports through the mailbox/result envelope; Herdr liveness is supervision evidence only. Close a child only after its result is persisted, reconciled against Git, and the Master Chief records the decision.
 
@@ -49,7 +50,7 @@ agent(taskPrompt, {
 | Refactor | Behaviour-preservation tests first (`tdd`, EE `testing`); Matt `codebase-design` / `improve-codebase-architecture` for shape |
 | Technical or factual uncertainty | Matt `prototype` (throwaway) or `research` |
 | UI work | EE `interaction`, `accessibility`, `i18n`, `seo` as relevant; browser evidence; visual design skills only for visual design tasks |
-| Infrastructure, containers, CI | EE `docker`, `ci`, `production-readiness`; OS-specific behaviour: EE `platform-testing` or `container-test-matrix` |
+| Infrastructure, containers, CI | EE `docker`, `ci`, `production-readiness`; OS-specific behaviour: EE `platform-testing` or `container-test-matrix`; Proxmox host-node LXC/VM guests via `platform-testing` and `quality` for pre-production commit and task validation, not Docker Compose on the local Pi machine |
 | Security, performance | EE `security`, `performance`; matching reviewer role |
 | Candidate review | Independent context: Matt `code-review` (Standards and Spec vs a fixed point) or a reviewer role; Gentle `judgment-day` only when dual or adversarial review is requested; GGA before `READY` |
 | Commits and PR | Installed `gentle-ai-work-unit-commits` or `work-unit-commits`, `gentle-ai-chained-pr` or `chained-pr` for oversized diffs, `gentle-ai-branch-pr` (issue-first, each remote action separately authorized); Matt `pr` for the body; EE pull-request template |
@@ -61,25 +62,23 @@ agent(taskPrompt, {
 
 These are examples, not a mandatory pipeline.
 
-## Canonical PiWorkflow role-to-model matrix
+## Role source of truth
 
-When configuring or routing Pi workflow roles (`pi-ext-roles`) with CLIProxyAPI and High Availability (HA CLI) groups, use this canonical matrix:
+Pi Herdr Orchestration does not define roles or role-to-model assignments. The installed `pi-ext-roles` roles and `modelAliases` are the single source of truth.
 
-| Role | Primary Model (CLIProxyAPI / Native) | Effort | HA Failover Group | Failover Models | Responsibility |
-|---|---|---|---|---|---|
-| `developer` | `cliproxyapi/claude-sonnet-5-5` | `medium` | `development` / `fast` | `gemini-3.8-flash-high:high`, `gemini-4-argon:medium`, `gpt-6-luna:high` | Focused surgical edits, test-driven fixes |
-| `reviewer` | `cliproxyapi/claude-opus-5-5` | `high` | `reviewer` | `gemini-4-argon:high`, `gemini-3.8-flash-high:high`, `gpt-6-luna:high` | Code review gates, defect detection |
-| `oracle` | `cliproxyapi/claude-opus-5-5` | `high` | `reviewer` | `gemini-4-argon:high`, `gemini-pro-agent:high`, `gpt-6-luna:high` | Second-opinion architectural challenge |
-| `architect` | `cliproxyapi/claude-opus-5-5` | `high` | `reviewer` | `gemini-4-argon:high`, `gemini-pro-agent:high`, `gpt-6-luna:high` | Component boundaries, domain models |
-| `security` | `cliproxyapi/claude-opus-5-5` | `high` | `reviewer` | `gemini-4-argon:high`, `gemini-pro-agent:high`, `gpt-6-luna:high` | Trust boundaries, vulnerability audit |
-| `tests-expert` | `cliproxyapi/gpt-6-luna` | `high` | `testing` | `gemini-3.8-flash-high:high`, `gemini-4-argon:high` | Test authoring, edge-case analysis |
-| `researcher` | `cliproxyapi/gpt-6-luna` | `xhigh` | `research` | `gemini-pro-agent:high`, `gemini-4-argon:high` | Web & codebase deep investigation |
-| `scout` | `opencode-go/cat-jam-free` | `medium` | `scout` | `gemini-3.8-flash-high:medium`, `go/cat-jam-free:medium` | Fast repo mapping, 1M context |
-| `summarizer` | `cliproxyapi/claude-haiku-5-5` | `low` | `summary` | `gemini-3.5-flash-lite:low`, `cat-jam-free:low` | Text summarization without tools |
-| `qa`, `release`, `sre` | `cliproxyapi/claude-sonnet-5-5` | `medium` | `development` | `gemini-3.8-flash-high:medium` | Coverage, release, ops verification |
-| **GGA** | `cliproxyapi/claude-opus-5-5` | `high` | `reviewer` | `gemini-3.8-flash-high:high`, `gemini-4-argon:high` | Pre-commit quality gate |
+- Inspect an active role with `pi-role --identify <role>`.
+- Resolve model and effort from the active `pi-ext-roles` settings, not from this repository.
+- Use only role names that exist in the installed `roles/` directory. A missing or unavailable role is `BLOCKED`.
+- Host failover groups are owned by the host configuration; this repository records no duplicate matrix.
 
-Use `pi-ha status` and `pi-ha group <name> <models...>` to verify and switch active failover groups.
+### Ticket supervision contract
+
+Every ticket, map entry, grilling answer or documentation draft must be reviewed before it becomes an implementation input. Use two distinct `pi-ext-roles` selectors from `config/ticket-supervision.json`:
+
+- Producer: `developer` via `developer-model`.
+- Supervisor: `reviewer` via `reviewer-model`.
+
+Resolve both aliases from `modelAliases` in the active `pi-ext-roles` settings; do not duplicate physical model strings in this repository. Role and model ownership stays with `pi-ext-roles`; this repository only resolves the two aliases for the supervision gate. Run `npm run check:ticket-supervision` to verify that the aliases, physical models and efforts are all distinct. The supervisor is an independent perspective, not a restatement of the producer output. If the producer and supervisor share an alias, a physical model or an effort, report `BLOCKED` and do not create or activate the ticket.
 
 ## Conflict rules
 

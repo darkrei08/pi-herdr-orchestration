@@ -165,6 +165,19 @@ export function heelerHostHelper(root, exists = existsSync, read = readJson) {
   return record("heeler-host-helper", "installed", { path, root, version });
 }
 
+export function codegraphCheck(root = process.cwd(), version = commandVersion("codegraph"), exists = existsSync) {
+  const indexPath = join(root, ".codegraph");
+  const indexed = exists(indexPath);
+  const availableVersion = typeof version === "string" && version.length ? version : null;
+  return record("codegraph", availableVersion || indexed ? "installed" : "missing", {
+    command: "codegraph",
+    version: availableVersion,
+    index_path: indexed ? indexPath : null,
+    detection: "CLI version or worktree-local index; no mutation",
+    required_for: ["optional indexed semantic navigation"],
+  });
+}
+
 function herdrJson(args) {
   try {
     const result = spawnSync("herdr", args, {
@@ -310,6 +323,7 @@ checks.push(record("llmlingua", wizardImports.llmlingua ? "installed" : "missing
   venv: wizardImports.llmlingua ? wizardPython : null,
   required_for: ["Wizard-AI context reduction"],
 }));
+checks.push(codegraphCheck());
 
 const codexContext = findPackage("pi-codex-context");
 checks.push(record("pi-codex-context", codexContext ? "installed" : "missing", {

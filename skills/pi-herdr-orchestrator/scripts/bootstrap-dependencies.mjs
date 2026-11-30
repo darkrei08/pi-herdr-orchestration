@@ -297,7 +297,7 @@ if (state.compactionConflict) {
   status("pi-compaction-owner", "incompatible", "Pi VCC is configured alongside Vekexasia's pi-codex-context ownership");
   fail("pi-compaction-owner", "remove the configured Pi VCC owner before applying");
   console.log("Result: blocked by conflicting compaction owners");
-  process.exitCode = apply ? 1 : 0;
+  process.exitCode = 1;
   process.exit();
 }
 status("pi-compaction-owner", "installed", `${state.compactionOwner} owns compaction`);

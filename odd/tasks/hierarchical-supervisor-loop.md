@@ -11,13 +11,13 @@ Branch: dedicated feature worktree to be created from the current orchestration 
 6. S6: "Make pi-herdr-orchestration support swarm-like coordination and include fixes for Pi agent message sending and receiving."
 
 ## Tasks
-- T1 | S1-S5 | Reconcile the existing hierarchical supervisor and ordered Herdr dispatch implementations, preserving one root Master authority with activity-scoped Chief coordinators | commit: pending
-- T2 | S1-S5 | Extend durable report consumption, chief-to-master normalization, deterministic reassignment, and bounded recovery without breaking legacy mailbox states | commit: pending
-- T3 | S2,S5 | Add executable session/tab identity reconciliation that derives stable names from task role and assignment, detects drift, and never treats labels as authority | commit: pending
-- T4 | S1,S3,S5 | Expose the smallest native directive/status controls and document the master-centered hierarchy, report loop, naming rules, precedence, and final delivery gate | commit: pending
-- T5 | S1-S5 | Run RED-GREEN tests, repository checks, applicable GGA/native checks, and an integration audit against the existing approved branches | commit: pending
-- T6 | S6 | Harden worker/master message routing with a durable mailbox receive path, distinct Herdr-agent targets, self-target suppression, and non-blocking delivery failure semantics | commit: pending
-- T7 | S6 | Add regression coverage and a PiWorkflow/Herdr simulation proving report, ask, reply, and self-target behavior without confusing session ids with Herdr agent names | commit: pending
+- T1 | S1-S5 | Reconcile the existing hierarchical supervisor and ordered Herdr dispatch implementations, preserving one root Master authority with activity-scoped Chief coordinators | commit: a56841a, 53db21a, dd4b604; unit PASS
+- T2 | S1-S5 | Extend durable report consumption, chief-to-master normalization, deterministic reassignment, and bounded recovery without breaking legacy mailbox states | commit: a56841a, 53db21a, dd4b604; unit PASS
+- T3 | S2,S5 | Add executable session/tab identity reconciliation that derives stable names from task role and assignment, detects drift, and never treats labels as authority | commit: a56841a, cea23bf; unit PASS
+- T4 | S1,S3,S5 | Expose the smallest native directive/status controls and document the master-centered hierarchy, report loop, naming rules, precedence, and final delivery gate | commit: a56841a; documentation present; native delivery NOT RUN
+- T5 | S1-S5 | Run RED-GREEN tests, repository checks, applicable GGA/native checks, and an integration audit against the existing approved branches | unit PASS; GGA/native NOT RUN; integration audit partial
+- T6 | S6 | Harden worker/master message routing with a durable mailbox receive path, distinct Herdr-agent targets, self-target suppression, and non-blocking delivery failure semantics | commit: a56841a, 53db21a; unit PASS
+- T7 | S6 | Add regression coverage and a PiWorkflow/Herdr simulation proving report, ask, reply, and self-target behavior without confusing session ids with Herdr agent names | regression PASS; live PiWorkflow/Herdr simulation NOT RUN
 
 ## Log
 - L1: "Continue the analysis and implementation and inspect the other Pi session."
@@ -32,3 +32,4 @@ Branch: dedicated feature worktree to be created from the current orchestration 
 - L10: RED reproduced the self-target notification defect; GREEN added the guard, sender propagation, extension descriptions, and regression coverage. PiWorkflow verification passed `npm test` (15/15), `node --check`, and `git diff --check`. `npm run check:strict` remains BLOCKED by the pre-existing `pi-compaction-owner` conflict (`@sting8k/pi-vcc` plus `pi-codex-context`).
 - L11: Follow-up RED exposed two remaining routing gaps: Pi session UUID/path targets were accepted as Herdr recipients, and `reply()` did not fall back to `ORCH_MASTER` when `ORCH_AGENT` was unset. GREEN added bounded Herdr-name validation, UUID/path rejection, and current-master fallback. The full suite now passes 17/17.
 - L12: A second workflow review found the null-agent report edge case. GREEN now also falls back to the current master for `report()` and `ask()` when `entry.agent` is absent. The full suite passes 18/18; live Herdr delivery remains NOT RUN.
+- L13: Current-branch audit on 2026-11-25 confirmed `notifyAgent` rejects self-targets and non-Herdr session IDs, `notifyMaster` supplies a distinct sender, and `report`/`ask`/`reply` retain master fallback. Focused `node --test skills/pi-herdr-orchestrator/scripts/mailbox.test.mjs` PASS 48/48; full `npm test` PASS 136/136. Task lines were reconciled from `pending` to committed/unit-verified states; live PiWorkflow/Herdr delivery and a fresh GGA review remain NOT RUN, so no end-to-end simulation claim is made.

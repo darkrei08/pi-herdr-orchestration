@@ -1,6 +1,6 @@
 Feature: workflow-extensible-rust-gaps-20261123
 Owner: pi-herdr-orchestration; JavaScript remains the host boundary and Rust is limited to repository-proven pure computation.
-Status: discovery in progress
+Status: discovery and bounded implementation complete; host Agent roster remains BLOCKED
 
 ## Specs
 
@@ -32,3 +32,4 @@ L4. Repository evidence: PiWorkflow and `@piewf/pi-ext-roles` already own workfl
 L5. Added the `list_agents` host roster to the documented stack and audit contract. A malformed Agent definition remains `BLOCKED`; no external agent-definition file was changed.
 
 L6. Verification: `npm test` passed 75/75; `npm run check`, `npm run check:strict`, `npm run check:rust`, `npm run test:rust`, `node --check scripts/graph-plan-rust.mjs`, `cargo clippy --manifest-path rust/orchestrator-core/Cargo.toml --all-targets -- -D warnings`, `npm pack --dry-run`, and `git diff --check` passed. The final post-commit npm test also passed 75/75. The host `list_agents` error remains BLOCKED and was not changed.
+L7. Current-branch recheck on 2026-11-25: `npm run check:rust` PASS (`cargo fmt --check` and `cargo check`), `npm run test:rust` PASS (2/2 Node bridge tests plus Rust tests), and full `npm test` PASS (136/136). The stale `discovery in progress` status was corrected; no new Rust or JavaScript implementation was added.
