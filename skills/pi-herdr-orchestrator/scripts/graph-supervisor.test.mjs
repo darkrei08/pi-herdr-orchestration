@@ -13,6 +13,7 @@ import {
   normalizeGraphInput,
   persistGraphState,
   planGraph,
+  planSupervisorRecovery,
   projectHerdrState,
   stepGraphState,
 } from "./graph-supervisor.mjs";
@@ -214,4 +215,176 @@ test("keeps persisted graph state when a Herdr pane is lost or unavailable", () 
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test("consumes durable reports as derived actions without changing mailbox state", () => {
+  const mailbox = [
+    { task: "I#2", agent: "worker-a", state: "BLOCKED", summary: "needs review", retry_count: 0 },
+    { task: "I#1", agent: "worker-b", state: "READY", summary: "verified" },
+  ];
+  const liveAgents = [{ name: "master" }, { name: "worker-c" }];
+  const options = { master: "master", maxRetries: 1 };
+  const before = JSON.stringify({ mailbox, liveAgents, options });
+
+  const actions = planSupervisorRecovery(mailbox, liveAgents, options);
+
+  assert.deepEqual(actions, [{
+    type: "reassign",
+    task: "I#2",
+    from: "worker-a",
+    to: "worker-c",
+    state: "BLOCKED",
+    reason: "blocked-report",
+  }]);
+  assert.deepEqual(mailbox.map(({ state }) => state), ["BLOCKED", "READY"]);
+  assert.equal(JSON.stringify({ mailbox, liveAgents, options }), before);
+});
+
+test("normalizes only explicitly registered chiefs and ignores display labels", () => {
+  const mailbox = [
+    { task: "I#chief-role", agent: "chief-build", role: "chief", state: "WORKING", summary: "building" },
+    { task: "I#chief-name", agent: "chief-quality", state: "BLOCKED", summary: "needs review", retry_count: 0 },
+    { task: "I#label-only", agent: "worker-z", label: "[CHIEF/AUDIT] Review", state: "BLOCKED", retry_count: 0 },
+    { task: "I#already-master", agent: "root-master", role: "chief", state: "BLOCKED", summary: "done" },
+  ];
+  const liveAgents = [{ name: "worker-y" }];
+  const options = { master: "root-master", chiefs: ["chief-build", "chief-quality"], maxRetries: 1 };
+
+  assert.deepEqual(planSupervisorRecovery(mailbox, liveAgents, options), [
+    {
+      type: "normalize",
+      task: "I#chief-name",
+      from: "chief-quality",
+      to: "root-master",
+      state: "BLOCKED",
+      reason: "chief-to-master",
+    },
+    {
+      type: "normalize",
+      task: "I#chief-role",
+      from: "chief-build",
+      to: "root-master",
+      state: "WORKING",
+      reason: "chief-to-master",
+    },
+    {
+      type: "reassign",
+      task: "I#label-only",
+      from: "worker-z",
+      to: "worker-y",
+      state: "BLOCKED",
+      reason: "blocked-report",
+    },
+  ]);
+
+  const previous = process.env.ORCH_MASTER;
+  try {
+    process.env.ORCH_MASTER = "env-master";
+    const chiefReport = [{ task: "I#chief-env", agent: "chief-memory", role: "chief", state: "READY" }];
+    assert.deepEqual(planSupervisorRecovery(chiefReport, [], { chiefs: ["chief-memory"] }), [{
+      type: "normalize",
+      task: "I#chief-env",
+      from: "chief-memory",
+      to: "env-master",
+      state: "READY",
+      reason: "chief-to-master",
+    }]);
+    delete process.env.ORCH_MASTER;
+    assert.equal(planSupervisorRecovery(chiefReport, [], { chiefs: ["chief-memory"] })[0].to, "master");
+  } finally {
+    if (previous === undefined) delete process.env.ORCH_MASTER;
+    else process.env.ORCH_MASTER = previous;
+  }
+});
+
+test("surfaces pending asks for master action without consuming the mailbox record", () => {
+  const mailbox = [{
+    task: "I#question",
+    agent: "worker-a",
+    state: "BLOCKED",
+    pending_ask: { message_id: "ask-1", question: "Approve the retry?" },
+    retry_count: 0,
+  }];
+  const before = JSON.stringify(mailbox);
+
+  assert.deepEqual(planSupervisorRecovery(mailbox, [{ name: "worker-b" }], { maxRetries: 0 }), [{
+    type: "pending-ask",
+    task: "I#question",
+    from: "worker-a",
+    to: "master",
+    question_id: "ask-1",
+    question: "Approve the retry?",
+    state: "BLOCKED",
+    reason: "pending-ask",
+  }]);
+  assert.equal(JSON.stringify(mailbox), before);
+});
+
+test("reassigns recoverable reports deterministically from live-agent input order", () => {
+  const mailbox = [
+    { task: "I#9", state: "FAILED", agent: "worker-a", retry_count: 0 },
+    { task: "I#2", state: "BLOCKED", agent: "worker-b", retry_count: 0 },
+    { task: "I#2", state: "FAILED", agent: "worker-b", retry_count: 0 },
+    { task: "I#5", state: "WORKING", agent: "worker-c" },
+    { task: "I#1", state: "CLOSED", agent: "worker-d" },
+    { task: "I#3", state: "DEVELOPMENT", agent: "worker-e" },
+    { task: "I#4", state: "READY", agent: "worker-f" },
+  ];
+  const liveAgents = [
+    { name: "master" },
+    { name: "worker-a" },
+    { name: "worker-x" },
+    { name: "worker-y" },
+    { label: "[CHIEF/BUILD] Leading", name: "worker-z" },
+  ];
+  const options = { master: "master", maxRetries: 1 };
+
+  assert.deepEqual(planSupervisorRecovery(mailbox, liveAgents, options), [
+    {
+      type: "reassign",
+      task: "I#2",
+      from: "worker-b",
+      to: "worker-a",
+      state: "BLOCKED",
+      reason: "blocked-report",
+    },
+    {
+      type: "reassign",
+      task: "I#9",
+      from: "worker-a",
+      to: "worker-x",
+      state: "FAILED",
+      reason: "failed-report",
+    },
+  ]);
+});
+
+test("bounds recovery by maxRetries and recorded launch counters", () => {
+  const mailbox = [
+    { task: "I#1", state: "BLOCKED", agent: "worker-a", retry_count: 1 },
+    { task: "I#2", state: "FAILED", agent: "worker-b", retry_count: 0, usage: { agent_launches: 1 } },
+    { task: "I#3", state: "BLOCKED", agent: "worker-c", retry_count: 0, usage: { agent_launches: 0 } },
+    { task: "I#3", state: "FAILED", agent: "worker-c", retry_count: 0, usage: { agent_launches: 0 } },
+    { task: "I#4", state: "FAILED", agent: "[CHIEF/BUILD]", role: "chief", retry_count: 1, usage: { agent_launches: 0 } },
+  ];
+  const liveAgents = [{ name: "worker-x" }];
+  const options = { master: "master", maxRetries: 1 };
+
+  assert.deepEqual(planSupervisorRecovery(mailbox, liveAgents, options), [{
+    type: "reassign",
+    task: "I#3",
+    from: "worker-c",
+    to: "worker-x",
+    state: "BLOCKED",
+    reason: "blocked-report",
+  }]);
+  assert.deepEqual(planSupervisorRecovery(mailbox, liveAgents, { ...options, maxRetries: 0 }), []);
+});
+
+test("defaults recovery to one retry and fails closed for an invalid retry limit", () => {
+  const report = [{ task: "I#retry", state: "BLOCKED", agent: "worker-a", retry_count: 0 }];
+  const liveAgents = [{ name: "worker-b" }];
+
+  assert.equal(planSupervisorRecovery(report, liveAgents)[0].to, "worker-b");
+  assert.deepEqual(planSupervisorRecovery(report, liveAgents, { maxRetries: "unbounded" }), []);
 });
