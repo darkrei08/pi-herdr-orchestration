@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -27,7 +27,8 @@ function runCli(args) {
 }
 
 function lifecycleArgs(f, base) {
-  return ["--root", f.root, "--base", base, "--settings", f.settings];
+  if (base === "HEAD" || base === f.baseline) fixtureGit(f.root, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
+  return ["--root", f.root, "--base", base === "HEAD" || base === f.baseline ? "origin/main" : base, "--settings", f.settings];
 }
 
 function parse(result) {
@@ -38,17 +39,23 @@ function parse(result) {
 test("status reports branch, Git worktree, merge and session state without mutation", () => {
   const f = fixture();
   try {
-    const result = parse(runCli(["status", SLUG, ...lifecycleArgs(f, f.baseline), "--session", "session-1", "--pane", "pane-1"]));
+    const result = parse(runCli(["status", SLUG, ...lifecycleArgs(f, f.baseline), "--session", "session-1", "--pane", "pane-1", "--tests", "PASS", "--lint", "PASS", "--strict", "PASS", "--diff", "PASS"]));
     assert.equal(result.branch, `worktree/${SLUG}`);
     assert.equal(result.path, join(f.root, ".worktrees", SLUG));
     assert.equal(result.exists, true);
     assert.equal(result.dirty, false);
+    assert.equal(result.statusChecked, true);
+    assert.equal(result.headAligned, true);
     assert.equal(result.pending, 1);
     assert.equal(result.ancestor, false);
     assert.equal(result.mergeable, true);
     assert.equal(result.removable, false);
     assert.deepEqual(result.phases, { creation: "PASS", development: "WORKING", merge: "PASS", cleanup: "BLOCKED" });
     assert.deepEqual(result.session, { state: "PROVIDED", session: "session-1", pane: "pane-1" });
+    parse(runCli(["merge-check", SLUG, ...lifecycleArgs(f, f.baseline)]));
+    const inventory = JSON.parse(readFileSync(join(f.root, ".git", "orchestrator", "worktrees", `${SLUG}.json`), "utf8"));
+    assert.deepEqual(inventory.session, { state: "PROVIDED", session: "session-1", pane: "pane-1" });
+    assert.deepEqual(inventory.projectChecks, { tests: "PASS", lint: "PASS", strict: "PASS", diff: "PASS" });
     assert.equal(fixtureGit(f.worktree, ["status", "--porcelain"]), "");
   } finally {
     cleanup(f.root);
@@ -69,7 +76,7 @@ test("merge-check passes for a non-conflicting candidate", () => {
 test("cleanup dry-run never mutates the worktree", () => {
   const f = fixture();
   try {
-    const result = parse(runCli(["cleanup", SLUG, ...lifecycleArgs(f, f.baseline)]));
+    const result = parse(runCli(["cleanup", SLUG, ...lifecycleArgs(f, "HEAD")]));
     assert.equal(result.applied, false);
     assert.equal(fixtureGit(f.root, ["worktree", "list", "--porcelain"]).includes(f.worktree), true);
   } finally {
@@ -80,10 +87,41 @@ test("cleanup dry-run never mutates the worktree", () => {
 test("cleanup refuses an unmerged branch even with a reason", () => {
   const f = fixture();
   try {
-    const result = runCli(["cleanup", SLUG, ...lifecycleArgs(f, f.baseline), "--reason", "test scope", "--apply"]);
+    const result = runCli(["cleanup", SLUG, ...lifecycleArgs(f, "HEAD"), "--reason", "test scope", "--apply"]);
     assert.equal(result.status, 3);
     assert.match(result.stderr, /commits not contained in the base/);
     assert.equal(fixtureGit(f.root, ["worktree", "list", "--porcelain"]).includes(f.worktree), true);
+  } finally {
+    cleanup(f.root);
+  }
+});
+
+test("cleanup refusal clears stale contained publication state", () => {
+  const f = fixture();
+  try {
+    parse(runCli(["status", SLUG, ...lifecycleArgs(f, f.baseline)]));
+    const inventoryPath = join(f.root, ".git", "orchestrator", "worktrees", `${SLUG}.json`);
+    const inventory = JSON.parse(readFileSync(inventoryPath, "utf8"));
+    inventory.publication = "CONTAINED";
+    writeFileSync(inventoryPath, `${JSON.stringify(inventory)}\n`);
+    const result = runCli(["cleanup", SLUG, ...lifecycleArgs(f, "HEAD"), "--reason", "stale state test", "--apply"]);
+    assert.equal(result.status, 3);
+    assert.equal(JSON.parse(readFileSync(inventoryPath, "utf8")).publication, "UNPUBLISHED");
+  } finally {
+    cleanup(f.root);
+  }
+});
+
+test("status clears stale contained publication state after branch divergence", () => {
+  const f = fixture();
+  try {
+    parse(runCli(["status", SLUG, ...lifecycleArgs(f, f.baseline)]));
+    const inventoryPath = join(f.root, ".git", "orchestrator", "worktrees", `${SLUG}.json`);
+    const inventory = JSON.parse(readFileSync(inventoryPath, "utf8"));
+    inventory.publication = "CONTAINED";
+    writeFileSync(inventoryPath, `${JSON.stringify(inventory)}\n`);
+    parse(runCli(["status", SLUG, ...lifecycleArgs(f, f.baseline)]));
+    assert.equal(JSON.parse(readFileSync(inventoryPath, "utf8")).publication, "UNPUBLISHED");
   } finally {
     cleanup(f.root);
   }
@@ -98,6 +136,8 @@ test("cleanup removes a contained worktree and keeps the branch by default", () 
     assert.equal(result.branchDeleted, false);
     assert.equal(fixtureGit(f.root, ["worktree", "list", "--porcelain"]).includes(f.worktree), false);
     assert.equal(fixtureGit(f.root, ["rev-parse", "--verify", f.branch]).trim(), f.candidate);
+    const inventory = JSON.parse(readFileSync(join(f.root, ".git", "orchestrator", "worktrees", `${SLUG}.json`), "utf8"));
+    assert.equal(inventory.commit, f.candidate);
   } finally {
     cleanup(f.root);
   }
@@ -107,10 +147,17 @@ test("cleanup deletes the local branch only with explicit authorization", () => 
   const f = fixture();
   try {
     fixtureGit(f.root, ["merge", "--ff-only", f.branch]);
-    const result = parse(runCli(["cleanup", SLUG, ...lifecycleArgs(f, "HEAD"), "--reason", "verified merge with branch deletion", "--apply", "--delete-branch"]));
+    const invalid = runCli(["cleanup", SLUG, ...lifecycleArgs(f, "HEAD"), "--reason", "invalid publication", "--publication", "INVALID", "--apply", "--delete-branch"]);
+    assert.equal(invalid.status, 2);
+    assert.equal(fixtureGit(f.root, ["worktree", "list", "--porcelain"]).includes(f.worktree), true);
+    const result = parse(runCli(["cleanup", SLUG, ...lifecycleArgs(f, "HEAD"), "--reason", "verified merge with branch deletion", "--publication", "CONTAINED", "--apply", "--delete-branch"]));
     assert.equal(result.branchDeleted, true);
     const branches = fixtureGit(f.root, ["branch", "--format=%(refname:short)"]);
     assert.equal(branches.includes(f.branch), false);
+    const inventoryPath = join(f.root, ".git", "orchestrator", "worktrees", `${SLUG}.json`);
+    assert.equal(JSON.parse(readFileSync(inventoryPath, "utf8")).publication, "CONTAINED");
+    parse(runCli(["status", SLUG, ...lifecycleArgs(f, "HEAD")]));
+    assert.equal(JSON.parse(readFileSync(inventoryPath, "utf8")).publication, "CONTAINED");
   } finally {
     cleanup(f.root);
   }
@@ -137,12 +184,51 @@ test("cleanup refuses dirty and live-referenced worktrees", () => {
   }
 });
 
+test("cleanup refuses ignored local files instead of treating them as clean", () => {
+  const f = fixture();
+  try {
+    writeFileSync(join(f.worktree, ".gitignore"), "ignored.txt\n");
+    fixtureGit(f.worktree, ["add", ".gitignore"]);
+    fixtureGit(f.worktree, ["commit", "-m", "ignore local file"]);
+    fixtureGit(f.root, ["merge", "--ff-only", f.branch]);
+    writeFileSync(join(f.worktree, "ignored.txt"), "local configuration\n");
+
+    const result = runCli(["cleanup", SLUG, ...lifecycleArgs(f, "HEAD"), "--reason", "ignored file test", "--apply"]);
+    assert.equal(result.status, 3);
+    assert.match(result.stderr, /ignored local files/);
+    assert.equal(fixtureGit(f.root, ["worktree", "list", "--porcelain"]).includes(f.worktree), true);
+  } finally {
+    cleanup(f.root);
+  }
+});
+
+test("cleanup fails closed for detached or unreadable worktrees", () => {
+  const detached = fixture();
+  const unreadable = fixture();
+  try {
+    fixtureGit(detached.worktree, ["checkout", "--detach", "HEAD"]);
+    const detachedResult = runCli(["cleanup", SLUG, ...lifecycleArgs(detached, "HEAD"), "--reason", "detached test", "--apply"]);
+    assert.equal(detachedResult.status, 3);
+    assert.match(detachedResult.stderr, /HEAD does not match the planned branch/);
+    assert.equal(fixtureGit(detached.root, ["worktree", "list", "--porcelain"]).includes(detached.worktree), true);
+
+    rmSync(unreadable.worktree, { recursive: true, force: true });
+    const unreadableResult = runCli(["cleanup", SLUG, ...lifecycleArgs(unreadable, "HEAD"), "--reason", "unreadable test", "--apply"]);
+    assert.equal(unreadableResult.status, 3);
+    assert.match(unreadableResult.stderr, /status could not be verified/);
+    assert.equal(fixtureGit(unreadable.root, ["worktree", "list", "--porcelain"]).includes(unreadable.worktree), true);
+  } finally {
+    cleanup(detached.root);
+    cleanup(unreadable.root);
+  }
+});
+
 test("cleanup --apply refuses missing and flag-valued reasons", () => {
   const missing = fixture();
   const flagValue = fixture();
   const message = "cleanup --apply requires --reason with the authorized scope and verification method\n";
   try {
-    const missingResult = runCli(["cleanup", SLUG, ...lifecycleArgs(missing, missing.baseline), "--apply"]);
+    const missingResult = runCli(["cleanup", SLUG, ...lifecycleArgs(missing, "HEAD"), "--apply"]);
     assert.equal(missingResult.status, 2);
     assert.equal(missingResult.stderr, message);
     assert.equal(fixtureGit(missing.root, ["worktree", "list", "--porcelain"]).includes(missing.worktree), true);
@@ -168,9 +254,40 @@ test("cleanup --delete-branch never removes a remote branch", () => {
     fixtureGit(f.root, ["push", "origin", `${f.branch}:refs/heads/${f.branch}`]);
     const before = fixtureGit(remote, ["ls-remote", ".", `refs/heads/${f.branch}`]);
 
-    const result = parse(runCli(["cleanup", SLUG, ...lifecycleArgs(f, "HEAD"), "--reason", "temporary repository test", "--apply", "--delete-branch"]));
+    const result = parse(runCli(["cleanup", SLUG, ...lifecycleArgs(f, "HEAD"), "--reason", "temporary repository test", "--publication", "CONTAINED", "--apply", "--delete-branch"]));
     assert.equal(result.branchDeleted, true);
     assert.equal(fixtureGit(remote, ["ls-remote", ".", `refs/heads/${f.branch}`]), before);
+
+    const refused = runCli(["cleanup", SLUG, ...lifecycleArgs(f, "HEAD"), "--reason", "missing publication decision", "--apply", "--delete-branch"]);
+    assert.equal(refused.status, 2);
+    assert.match(refused.stderr, /requires --publication CONTAINED/);
+  } finally {
+    cleanup(f.root);
+  }
+});
+
+test("cleanup refuses a self-referential base", () => {
+  const f = fixture();
+  try {
+    fixtureGit(f.root, ["merge", "--ff-only", f.branch]);
+    const result = runCli(["cleanup", SLUG, ...lifecycleArgs(f, f.branch), "--reason", "self base test", "--apply"]);
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /requires --base origin\/main/);
+    assert.equal(fixtureGit(f.root, ["worktree", "list", "--porcelain"]).includes(f.worktree), true);
+  } finally {
+    cleanup(f.root);
+  }
+});
+
+test("create resets publication state for a reused slug", () => {
+  const f = fixture();
+  try {
+    fixtureGit(f.root, ["merge", "--ff-only", f.branch]);
+    parse(runCli(["cleanup", SLUG, ...lifecycleArgs(f, "HEAD"), "--reason", "set contained", "--publication", "CONTAINED", "--apply", "--delete-branch"]));
+    const created = runCli(["create", SLUG, "--root", f.root, "--base", "origin/main"]);
+    assert.equal(created.status, 0);
+    const inventory = JSON.parse(readFileSync(join(f.root, ".git", "orchestrator", "worktrees", `${SLUG}.json`), "utf8"));
+    assert.equal(inventory.publication, "UNPUBLISHED");
   } finally {
     cleanup(f.root);
   }
@@ -201,6 +318,7 @@ test("create and audit preserve Git output and invalid slugs report stably", () 
     writeFileSync(join(root, "README.md"), "# preservation\n");
     fixtureGit(root, ["add", "-A"]);
     fixtureGit(root, ["commit", "-m", "baseline"]);
+    fixtureGit(root, ["symbolic-ref", "refs/remotes/origin/main", "refs/heads/main"]);
     return root;
   }
 
@@ -208,18 +326,54 @@ test("create and audit preserve Git output and invalid slugs report stably", () 
   const expectedRoot = initRoot();
   const rootPair = [actualRoot, expectedRoot];
   try {
-    const base = fixtureGit(actualRoot, ["rev-parse", "HEAD"]).trim();
-    const expected = fixtureGit(expectedRoot, ["worktree", "add", "-b", "worktree/preserved", join(expectedRoot, ".worktrees", "preserved"), base]);
-    const created = runCli(["create", "preserved", "--root", actualRoot, "--base", base]);
+    const expected = fixtureGit(expectedRoot, ["worktree", "add", "-b", "worktree/preserved", join(expectedRoot, ".worktrees", "preserved"), "origin/main"]);
+    const created = runCli(["create", "preserved", "--root", actualRoot, "--base", "origin/main"]);
     const normalize = (text, root) => text.split(root).join("<ROOT>");
     assert.equal(created.status, 0);
+    const inventory = JSON.parse(readFileSync(join(actualRoot, ".git", "orchestrator", "worktrees", "preserved.json"), "utf8"));
+    assert.deepEqual(inventory, {
+      slug: "preserved",
+      branch: "worktree/preserved",
+      path: join(actualRoot, ".worktrees", "preserved"),
+      exists: true,
+      commit: fixtureGit(actualRoot, ["rev-parse", "worktree/preserved"]).trim(),
+      branch_deleted: null,
+      cleanup_reason: null,
+      checks: { creation: "PASS", development: "READY", merge: "PASS", cleanup: "READY" },
+      verification: {
+        commands: [
+          "git status --porcelain=v1 -uall --ignored=matching",
+          "git rev-parse HEAD",
+          "git symbolic-ref --quiet --short HEAD",
+          "git rev-parse --verify <branch>",
+          "git rev-list --count <base>..<branch>",
+          "git merge-base --is-ancestor <branch> <base>",
+          "git merge-tree --write-tree <base> <branch>",
+        ],
+        results: {
+          statusChecked: true,
+          branchHead: fixtureGit(actualRoot, ["rev-parse", "worktree/preserved"]).trim(),
+          headAligned: true,
+          dirty: false,
+          ignored: false,
+          pending: 0,
+          ancestor: true,
+          referenced: false,
+        },
+      },
+      session: { state: "NOT RUN", reason: "session lifecycle is host-owned" },
+      projectChecks: { tests: "NOT RUN", lint: "NOT RUN", strict: "NOT RUN", diff: "NOT RUN" },
+      publication: "UNPUBLISHED",
+      recorded_at: inventory.recorded_at,
+      updated_at: inventory.updated_at,
+    });
     assert.equal(normalize(created.stdout, actualRoot), normalize(expected, expectedRoot));
 
     const audited = runCli(["audit", "--root", actualRoot]);
     assert.equal(audited.status, 0);
     assert.equal(audited.stdout, fixtureGit(actualRoot, ["worktree", "list", "--porcelain"]));
 
-    const invalid = runCli(["create", "../escape", "--root", actualRoot, "--base", base]);
+    const invalid = runCli(["create", "../escape", "--root", actualRoot, "--base", "origin/main"]);
     assert.equal(invalid.status, 2);
     assert.equal(invalid.stderr, "invalid worktree slug: use lowercase letters, digits and dashes\n");
   } finally {
