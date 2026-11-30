@@ -25,7 +25,7 @@ The script verifies the base ref exists and delegates to `git worktree add -b ..
 - Run the relevant tests, `git diff --check`, and the repository checks from inside the worktree.
 - Commit the reviewable unit; do not mix unrelated tickets.
 - Confirm the branch is pushed or that every commit is contained in `origin/main`.
-- Remove a worktree only when it is clean, has zero commits ahead of `origin/main`, is an ancestor of `origin/main`, and is not referenced by live configuration.
+- Remove a worktree only when it is clean, has no ignored local files, has zero commits ahead of `origin/main`, is an ancestor of `origin/main`, and is not referenced by live configuration.
 - Use `git worktree remove <path>` without `--force`. Keep the branch when in doubt; deletion of branches with unique commits is out of scope.
 - Worktrees referenced by `/root/.pi/agent/settings.json` are active installations, not disposable.
 
@@ -47,18 +47,18 @@ npm run worktree:status -- runtime-fix --session <session-id> --pane <pane-id>
 npm run worktree:merge-check -- runtime-fix --base origin/main
 npm run worktree:cleanup -- runtime-fix --base origin/main
 npm run worktree:cleanup -- runtime-fix --base origin/main --reason "verified merge; temporary repository test" --apply
-npm run worktree:cleanup -- runtime-fix --base origin/main --reason "verified merge; branch deletion authorized" --apply --delete-branch
+npm run worktree:cleanup -- runtime-fix --base origin/main --reason "verified merge; branch deletion authorized" --publication CONTAINED --apply --delete-branch
 ```
 
-`status` is read-only. It reports four phases (`creation`, `development`, `merge`, `cleanup`), dirty and pending state, ancestry, live-settings references and session identity. `merge-check` is read-only and reports whether `git merge-tree --write-tree` accepts the candidate.
+`status` and `merge-check` do not mutate the worktree, branch or remote, but refresh the sidecar inventory at `<git-common-dir>/orchestrator/worktrees/<slug>.json`. The inventory records the branch, worktree path, current commit, phase checks and publication state. `status` reports four phases (`creation`, `development`, `merge`, `cleanup`), tracked/untracked dirt, ignored local files, pending state, ancestry, live-settings references and session identity. `merge-check` reports whether `git merge-tree --write-tree` accepts the candidate.
 
-`cleanup` is dry-run by default. `--apply` removes the worktree only when it is clean, has zero commits ahead of the base, is an ancestor of the base, and is not referenced by the checked settings file. `--apply` requires `--reason` describing scope and verification. The branch is retained unless `--delete-branch` is also authorized explicitly. The command never uses `git worktree remove --force`, never runs `git worktree prune`, and never deletes a remote branch.
+`cleanup` is dry-run by default. `--apply` removes the worktree only when it is clean, has no ignored local files, has zero commits ahead of the base, is an ancestor of the base, and is not referenced by the checked settings file. `--apply` requires `--reason` describing scope and verification. The cleanup command rechecks status, branch identity and commit alignment immediately before removal. `--delete-branch` additionally requires the separate `--publication CONTAINED` decision. The command never uses `git worktree remove --force`, never runs `git worktree prune`, and never deletes a remote branch.
 
 Assumptions from the current code:
 
 - A `Master session` owns creation, assignment and cleanup. A task `agent` owns only its assigned work.
 - The repository Git worktree is the source of truth for branch and worktree state. TaskView and Herdr App are projections.
-- Session and pane creation/teardown are host-owned; this repository validates identity through `--session` and `--pane` but does not start or stop sessions.
+- Session and pane creation/teardown and identity validation are host-owned; this repository records the supplied `--session` and `--pane` values but does not start, stop or validate sessions.
 - Merge execution and `git push` remain external, separately authorized actions. `--apply` on `merge-check` does not exist; only a read-only merge check is provided.
 - Live settings default to `/root/.pi/agent/settings.json`; pass `--settings PATH` for another file.
 

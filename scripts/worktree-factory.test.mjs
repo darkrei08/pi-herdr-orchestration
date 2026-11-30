@@ -19,9 +19,13 @@ test("rejects invalid worktree slugs", () => {
   assert.throws(() => buildWorktreePlan("bad slug", "/repo"), /invalid worktree slug/);
 });
 
-test("only allows removal of clean worktrees fully contained in the base", () => {
-  assert.equal(isRemovableWorktree({ dirty: false, pending: 0, ancestor: true, referenced: false }), true);
-  assert.equal(isRemovableWorktree({ dirty: true, pending: 0, ancestor: true, referenced: false }), false);
-  assert.equal(isRemovableWorktree({ dirty: false, pending: 1, ancestor: false, referenced: false }), false);
-  assert.equal(isRemovableWorktree({ dirty: false, pending: 0, ancestor: true, referenced: true }), false);
+test("only allows removal after clean status and exact HEAD verification", () => {
+  const safe = { dirty: false, ignored: false, pending: 0, ancestor: true, referenced: false, statusChecked: true, headAligned: true };
+  assert.equal(isRemovableWorktree(safe), true);
+  assert.equal(isRemovableWorktree({ ...safe, dirty: true }), false);
+  assert.equal(isRemovableWorktree({ ...safe, ignored: true }), false);
+  assert.equal(isRemovableWorktree({ ...safe, pending: 1, ancestor: false }), false);
+  assert.equal(isRemovableWorktree({ ...safe, referenced: true }), false);
+  assert.equal(isRemovableWorktree({ ...safe, statusChecked: false }), false);
+  assert.equal(isRemovableWorktree({ ...safe, headAligned: false }), false);
 });
