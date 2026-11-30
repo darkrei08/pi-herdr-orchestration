@@ -1,1 +1,2 @@
-PROVIDER="kilo:reviewer-model"\n
+PROVIDER="kilo:reviewer-model"
+STRICT_MODE="true"
