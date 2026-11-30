@@ -326,8 +326,10 @@ test("create and audit preserve Git output and invalid slugs report stably", () 
   const expectedRoot = initRoot();
   const rootPair = [actualRoot, expectedRoot];
   try {
+    const settingsPath = join(actualRoot, "settings.json");
+    writeFileSync(settingsPath, "{}\n");
     const expected = fixtureGit(expectedRoot, ["worktree", "add", "-b", "worktree/preserved", join(expectedRoot, ".worktrees", "preserved"), "origin/main"]);
-    const created = runCli(["create", "preserved", "--root", actualRoot, "--base", "origin/main"]);
+    const created = runCli(["create", "preserved", "--root", actualRoot, "--base", "origin/main", "--settings", settingsPath]);
     const normalize = (text, root) => text.split(root).join("<ROOT>");
     assert.equal(created.status, 0);
     const inventory = JSON.parse(readFileSync(join(actualRoot, ".git", "orchestrator", "worktrees", "preserved.json"), "utf8"));
