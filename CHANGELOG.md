@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.7.8] - 2026-11-30
+
+### Fixed
+- **Model Route Examples (`skills/pi-herdr-orchestrator/references/routing.md`, `README.md`)**: Replaced the unavailable example route (`cliproxyapi/claude-opus-5-5:high`) with a verified-available route (`cliproxyapi/gpt-5.6-luna:high`) and documented pre-dispatch verification via `pi --list-models` in `routing.md`, failing closed (`BLOCKED`) on unverified routes instead of retrying with an undocumented fallback.
+
+### Tests
+- **Provider-Override Regression (`skills/pi-herdr-orchestrator/scripts/capability-preflight.test.mjs`)**: Reproduces the reported `cliproxyapi/gpt-5.6-luna` request under an `opencode-go`-only catalog and asserts the dispatch reports the model missing and throws fail-closed.
+- **Stale-Model Guard (`skills/pi-herdr-orchestrator/scripts/dispatch.test.mjs`)**: Asserts `routing.md` and `README.md` carry none of the four unavailable model strings (`claude-haiku-5-5` excluded: available under `opencode-go`) and asserts the fail-closed contract documented in `routing.md`.
+
 ## [1.7.7] - 2026-11-30
 
 ### Added

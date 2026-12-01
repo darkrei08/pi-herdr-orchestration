@@ -269,7 +269,7 @@ Pi Herdr Orchestration dynamically bridges and routes between major AI coding ag
   - **Explicit child loadouts:** Every routed child receives a named `@piewf/pi-ext-roles` `role`, stable `label`, verified `skills` selectors reset with `!*`, `extensions` reset with `!*` and then set to `["builtin:codemode", "builtin:tool-search", "builtin:mcp"]`, no preset `timeoutMs` or budget, and an isolated `worktree` when it writes. `builtin:codemode` is the stable bridge to MCP tools. Resetting inherited selectors prevents an unrelated unavailable role default such as `design-taste` from blocking a non-visual task before dispatch.
   - **Fully inspectable Herdr transport:** Repository initialization writes trusted `.pi/pi-extensible-workflows/settings.json` with `extensionSettings.herdr.enableFullyInspectableMode: true`. When Pi runs inside Herdr and `@piewf/herdr` is loaded, every workflow agent launches as its own numbered, labeled tab inside the workflow workspace, in admission order; each write-capable agent keeps its isolated worktree.
   - **Aggregated Telemetry (#318):** Automatic calculation of elapsed execution time and total token usage per phase and function, including nested child agents.
-  - **Effort-Aware Model Resolution (#314):** Native parsing and propagation of namespaced and colon-bearing model strings (`cliproxyapi/claude-opus-5-5:high`, `cliproxyapi/gemini-3.8-flash-high`).
+  - **Effort-Aware Model Resolution (#314):** Native parsing and propagation of namespaced and colon-bearing model strings (`cliproxyapi/gpt-5.6-luna:high`, `cliproxyapi/gemini-3.8-flash-high`).
   - **Reliable Lock Ownership:** Records the owner PID and reclaims stale locks only when the recorded process is no longer alive, avoiding deletion of active locks.
   - **Workflow Recovery:** Replaying completed operations through `workflow_status`, `workflow_retry`, and `workflow_resume`.
 
@@ -386,7 +386,7 @@ The canonical matrix above states configuration, not availability. Model access,
   "source": "pi-model-fit",
   "generatedAt": "2026-11-26T11:30:00.000Z",
   "evidenceRef": "pi-model-fit/reports/2026-11-26.md#role-matrix",
-  "routes": [{ "route": "cliproxyapi/claude-opus-5-5:high", "outcome": "PASS" }]
+  "routes": [{ "route": "cliproxyapi/gpt-5.6-luna:high", "outcome": "PASS" }]
 }
 ```
 

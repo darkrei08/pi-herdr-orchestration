@@ -70,6 +70,7 @@ Pi Herdr Orchestration does not define roles or role-to-model assignments. The i
 
 - Inspect an active role with `pi-role --identify <role>`.
 - Resolve model and effort from the active `pi-ext-roles` settings, not from this repository.
+- Verify the resolved model with `pi --list-models <provider/model>` (without the `:effort` suffix; the CLI fuzzy search does not match suffixed routes) before dispatch; a model with no match is `BLOCKED`, never retried with an undocumented fallback. The command exits 0 even on no match, so an empty result means unavailable.
 - Use only role names that exist in the installed `roles/` directory. A missing or unavailable role is `BLOCKED`.
 - Host failover groups are owned by the host configuration; this repository records no duplicate matrix.
 
@@ -104,7 +105,7 @@ The accepted envelope, version `pi-model-fit-evidence/1`:
   "generatedAt": "2026-11-26T11:30:00.000Z",
   "evidenceRef": "pi-model-fit/reports/2026-11-26.md#role-matrix",
   "routes": [
-    { "route": "cliproxyapi/claude-opus-5-5:high", "outcome": "PASS" }
+    { "route": "cliproxyapi/gpt-5.6-luna:high", "outcome": "PASS" }
   ]
 }
 ```

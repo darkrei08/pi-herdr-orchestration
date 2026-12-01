@@ -132,6 +132,24 @@ test("routing records that disable-model-invocation skills cannot be reached by 
   assert.doesNotMatch(routing, /child must be told to run `\/skill:/);
 });
 
+test("routing carries no stale model matrix and fails closed on unverified routes", () => {
+  const routing = read("skills/pi-herdr-orchestrator/references/routing.md");
+  const readme = read("README.md");
+  // Four strings verified absent from the `pi --list-models` live catalog on 2026-11-30
+  // (both providers). `claude-haiku-5-5` is deliberately excluded: it resolves under
+  // opencode-go, so it is available and must not be treated as stale.
+  // Later catalog drift is caught pre-dispatch via `pi --list-models` per routing.md,
+  // not by this offline unit test.
+  for (const stale of ["claude-sonnet-5-5", "claude-opus-5-5", "cat-jam-free", "gemini-pro-agent"]) {
+    assert.doesNotMatch(routing, new RegExp(stale), `routing keeps unavailable model ${stale}`);
+    assert.doesNotMatch(readme, new RegExp(stale), `README keeps unavailable model ${stale}`);
+  }
+  assert.match(routing, /single source of truth/);
+  assert.match(routing, /pi-role --identify/);
+  assert.match(routing, /pi --list-models/);
+  assert.match(routing, /BLOCKED/);
+});
+
 test("dispatch contract names deterministic workflow fan-out and explicit role loadout", () => {
   const skill = read("skills/pi-herdr-orchestrator/SKILL.md");
   const routing = read("skills/pi-herdr-orchestrator/references/routing.md");
