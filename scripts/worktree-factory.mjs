@@ -24,11 +24,26 @@ export function canonicalPath(value) {
 }
 
 export function parseWorktreePaths(porcelain) {
-  return porcelain
-    .split("\n")
-    .map((line) => line.replace(/\r$/, ""))
-    .filter((line) => line.startsWith("worktree "))
-    .map((line) => canonicalPath(line.slice("worktree ".length).trim()));
+  return [...parseWorktreeBranches(porcelain).values()];
+}
+
+// Map branch short names to git's own spelling of the worktree path.
+// The branch is the stable join key: path spellings vary between node
+// (unresolved input, short 8.3 names) and git (resolved, long names).
+export function parseWorktreeBranches(porcelain) {
+  const entries = new Map();
+  let current = null;
+  for (const rawLine of porcelain.split("\n")) {
+    const line = rawLine.replace(/\r$/, "");
+    if (line.startsWith("worktree ")) {
+      current = canonicalPath(line.slice("worktree ".length).trim());
+    } else if (line.startsWith("branch refs/heads/")) {
+      if (current !== null) entries.set(line.slice("branch refs/heads/".length).trim(), current);
+    } else if (line === "") {
+      current = null;
+    }
+  }
+  return entries;
 }
 
 const SLUG = /^[a-z0-9][a-z0-9-]{0,47}$/;
@@ -209,10 +224,14 @@ export function inspectWorktreeLifecycle({ slug, root, base = "origin/main", set
   const plan = buildWorktreePlan(slug, root, base);
   const canonicalRoot = canonicalPath(resolve(root));
   const listing = gitOutput(root, ["worktree", "list", "--porcelain"]);
-  const exists = parseWorktreePaths(listing.stdout).includes(plan.path);
-  const status = exists ? gitOutput(plan.path, ["status", "--porcelain=v1", "-uall", "--ignored=matching"]) : null;
-  const head = exists ? gitOutput(plan.path, ["rev-parse", "HEAD"]) : null;
-  const headBranch = exists ? gitOutput(plan.path, ["symbolic-ref", "--quiet", "--short", "HEAD"]) : null;
+  const branches = parseWorktreeBranches(listing.stdout);
+  const registeredPath = branches.get(plan.branch);
+  const exists = registeredPath !== undefined || parseWorktreePaths(listing.stdout).includes(plan.path);
+  // Prefer git's own spelling for every later git invocation on the worktree.
+  const worktreePath = registeredPath ?? plan.path;
+  const status = exists ? gitOutput(worktreePath, ["status", "--porcelain=v1", "-uall", "--ignored=matching"]) : null;
+  const head = exists ? gitOutput(worktreePath, ["rev-parse", "HEAD"]) : null;
+  const headBranch = exists ? gitOutput(worktreePath, ["symbolic-ref", "--quiet", "--short", "HEAD"]) : null;
   const branchHead = gitOutput(root, ["rev-parse", "--verify", plan.branch]);
   const pending = gitOutput(root, ["rev-list", "--count", `${base}..${plan.branch}`]);
   const ancestor = gitOutput(root, ["merge-base", "--is-ancestor", plan.branch, base]).code === 0;
@@ -222,7 +241,7 @@ export function inspectWorktreeLifecycle({ slug, root, base = "origin/main", set
   const nativeRelativePath = plan.nativePath.slice(resolve(root).length + 1);
   const escapedPath = plan.path.replaceAll("/", "\\/");
   const nativeEscapedPath = plan.nativePath.replaceAll("/", "\\/");
-  const referenced = settingsContainValue(settings, [plan.branch, plan.path, relativePath, escapedPath, plan.nativePath, nativeRelativePath, nativeEscapedPath]);
+  const referenced = settingsContainValue(settings, [plan.branch, plan.path, relativePath, escapedPath, worktreePath, worktreePath.slice(canonicalRoot.length + 1), worktreePath.replaceAll("/", "\\/"), plan.nativePath, nativeRelativePath, nativeEscapedPath]);
   const statusChecked = status?.code === 0;
   const statusLines = statusChecked ? status.stdout.split("\n").filter(Boolean) : [];
   const dirty = statusChecked ? statusLines.some((line) => !line.startsWith("!! ")) : null;
