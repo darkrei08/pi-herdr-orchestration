@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { option } from "./cli-options.mjs";
@@ -24,21 +25,26 @@ export function canonicalPath(value) {
 }
 
 export function parseWorktreePaths(porcelain) {
-  return [...parseWorktreeBranches(porcelain).values()];
+  return parseWorktreeEntries(porcelain).map((entry) => entry.path);
 }
 
-// Map branch short names to git's own spelling of the worktree path.
-// The branch is the stable join key: path spellings vary between node
-// (unresolved input, short 8.3 names) and git (resolved, long names).
-export function parseWorktreeBranches(porcelain) {
-  const entries = new Map();
+// One entry per `worktree` block: git's own path spelling plus the branch
+// and HEAD reported in that block (both null for bare checkouts).
+// The branch (or HEAD for detached worktrees) is the stable join key:
+// path spellings vary between node (unresolved input, short 8.3 names)
+// and git (resolved, long names).
+export function parseWorktreeEntries(porcelain) {
+  const entries = [];
   let current = null;
   for (const rawLine of porcelain.split("\n")) {
     const line = rawLine.replace(/\r$/, "");
     if (line.startsWith("worktree ")) {
-      current = canonicalPath(line.slice("worktree ".length).trim());
+      current = { path: canonicalPath(line.slice("worktree ".length).trim()), branch: null, head: null };
+      entries.push(current);
     } else if (line.startsWith("branch refs/heads/")) {
-      if (current !== null) entries.set(line.slice("branch refs/heads/".length).trim(), current);
+      if (current !== null) current.branch = line.slice("branch refs/heads/".length).trim();
+    } else if (line.startsWith("HEAD ")) {
+      if (current !== null) current.head = line.slice("HEAD ".length).trim();
     } else if (line === "") {
       current = null;
     }
@@ -46,8 +52,17 @@ export function parseWorktreeBranches(porcelain) {
   return entries;
 }
 
+// Map branch short names to git's own spelling of the worktree path.
+export function parseWorktreeBranches(porcelain) {
+  const entries = new Map();
+  for (const { path, branch } of parseWorktreeEntries(porcelain)) {
+    if (branch !== null) entries.set(branch, path);
+  }
+  return entries;
+}
+
 const SLUG = /^[a-z0-9][a-z0-9-]{0,47}$/;
-const DEFAULT_SETTINGS = "/root/.pi/agent/settings.json";
+const DEFAULT_SETTINGS = join(homedir(), ".pi/agent/settings.json");
 
 export function buildWorktreePlan(slug, root, base = "origin/main") {
   if (typeof slug !== "string" || !SLUG.test(slug)) throw new Error("invalid worktree slug: use lowercase letters, digits and dashes");
@@ -455,7 +470,7 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
             const branchRef = `refs/heads/${finalState.branch}`;
             const branchBeforeDelete = gitOutput(root, ["rev-parse", "--verify", branchRef]);
             if (branchBeforeDelete.code !== 0 || branchBeforeDelete.stdout.trim() !== finalState.head) {
-              process.stderr.write("cleanup refused: branch changed before deletion\n");
+              process.stderr.write("cleanup refused: branch changed before deletion (worktree already removed)\n");
               process.exitCode = 3;
               applied = false;
             } else {
@@ -464,7 +479,7 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
                 git(root, ["update-ref", "-d", branchRef, finalState.head]);
                 branchDeleted = true;
               } catch (error) {
-                process.stderr.write(`${error.stderr?.toString() ?? error.message}\n`);
+                process.stderr.write(`cleanup refused: branch deletion failed (worktree already removed): ${error.stderr?.toString() ?? error.message}\n`);
                 process.exitCode = 3;
                 applied = false;
               }
