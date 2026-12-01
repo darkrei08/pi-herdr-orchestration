@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { createIsolatedCommitCandidate, fixtureGit } from "./isolated-commit-fixture.mjs";
+import { canonicalPath } from "./worktree-factory.mjs";
 
 const SLUG = "isolated-commit-candidate";
 const SUBJECT = "[I#48] Isolated commit candidate";
@@ -23,7 +24,7 @@ test("isolated commit candidate stays reproducible and unpublished", () => {
     const { root, fixture } = created[0];
     const { worktree, branch, baseline } = fixture;
 
-    assert.equal(resolve(worktree), join(root, ".worktrees", SLUG));
+    assert.equal(canonicalPath(worktree), canonicalPath(join(root, ".worktrees", SLUG)));
     assert.equal(branch, `worktree/${SLUG}`);
 
     // immutable baseline reached through the separate worktree

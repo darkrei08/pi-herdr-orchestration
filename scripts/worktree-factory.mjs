@@ -15,7 +15,10 @@ export function canonicalPath(value) {
   } catch {
     // Planned paths do not exist yet; fall back to the unresolved input.
   }
-  const unified = resolved.replaceAll("\\", "/");
+  // Node may return extended-length paths (\\?\C:\...) on Windows; git
+  // does not understand that prefix, so strip it before comparing.
+  const unprefixed = resolved.replace(/^\\\\\?\\/, "");
+  const unified = unprefixed.replaceAll("\\", "/");
   return process.platform === "win32" ? unified.toLowerCase() : unified;
 }
 
