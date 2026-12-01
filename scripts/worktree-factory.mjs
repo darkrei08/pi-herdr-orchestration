@@ -70,7 +70,7 @@ export function buildWorktreePlan(slug, root, base = "origin/main") {
   const branch = `worktree/${slug}`;
   const path = `${repoRoot}/.worktrees/${slug}`;
   // Native form is kept for settings matching: user settings may record the unresolved input path.
-  const nativePath = `${resolve(root)}/.worktrees/${slug}`;
+  const nativePath = resolve(root, ".worktrees", slug);
   return { branch, path, nativePath, args: ["worktree", "add", "-b", branch, path, base] };
 }
 
@@ -109,10 +109,20 @@ function readSettings(settingsPath) {
   }
 }
 
-function settingsContainValue(settings, values) {
+function normalizeSettingsValue(value) {
+  const windowsPath = value.includes("\\") || /^[A-Za-z]:[\\/]|^\\\\/.test(value);
+  const normalized = value.replaceAll("\\", "/").replaceAll(/\/{2,}/g, "/");
+  return process.platform === "win32" || windowsPath ? normalized.toLowerCase() : normalized;
+}
+
+export function settingsContainValue(settings, values) {
   if (!settings.checked || !settings.valid) return settings.checked;
-  const matches = (value) => values.some((candidate) => value === candidate
-    || (candidate.includes("/") && value.startsWith(`${candidate}/`)));
+  const normalizedValues = values.map(normalizeSettingsValue);
+  const matches = (value) => {
+    const normalizedValue = normalizeSettingsValue(value);
+    return normalizedValues.some((candidate) => normalizedValue === candidate
+      || (candidate.includes("/") && normalizedValue.startsWith(`${candidate}/`)));
+  };
   try {
     const root = JSON.parse(settings.text);
     const visit = (value) => {
@@ -126,7 +136,8 @@ function settingsContainValue(settings, values) {
     return visit(root);
   } catch {
     // Malformed live configuration is unsafe to interpret; fail closed on any path hint.
-    return values.some((value) => settings.text.includes(value));
+    const normalizedText = normalizeSettingsValue(settings.text);
+    return normalizedValues.some((value) => normalizedText.includes(value));
   }
 }
 
@@ -197,6 +208,7 @@ function recordWorktreeState(root, state, publication = null, fresh = false) {
       ],
       results: {
         statusChecked: state.statusChecked,
+        settingsChecked: state.settingsChecked,
         branchHead: state.branchHead,
         headAligned: state.headAligned,
         dirty: state.dirty,
@@ -294,7 +306,7 @@ export function inspectWorktreeLifecycle({ slug, root, base = "origin/main", set
   return {
     slug,
     branch: plan.branch,
-    path: plan.path,
+    path: worktreePath,
     base,
     exists,
     head: headValue,
@@ -429,8 +441,13 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
         process.exitCode = 3;
       } else {
         const removalHead = gitOutput(finalState.path, ["rev-parse", "HEAD"]);
+        const removalBranch = gitOutput(finalState.path, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+        const removalStatus = gitOutput(finalState.path, ["status", "--porcelain=v1", "-uall", "--ignored=matching"]);
         const removalBranchHead = gitOutput(root, ["rev-parse", "--verify", finalState.branch]);
         const removalSettings = readSettings(settingsPath);
+        const removalStatusLines = removalStatus.code === 0 ? removalStatus.stdout.split("\n").filter(Boolean) : [];
+        const removalDirty = removalStatusLines.some((line) => !line.startsWith("!! "));
+        const removalIgnored = removalStatusLines.some((line) => line.startsWith("!! "));
         const removalPlan = buildWorktreePlan(argv[3], root, cleanupBase);
         const removalCanonicalRoot = canonicalPath(resolve(root));
         const removalSettingsSafe = removalSettings.checked
@@ -444,9 +461,14 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
             removalPlan.nativePath.replaceAll("/", "\\/"),
           ]);
         const removalStable = removalHead.code === 0
+          && removalBranch.code === 0
+          && removalStatus.code === 0
           && removalBranchHead.code === 0
           && removalHead.stdout.trim() === finalState.head
+          && removalBranch.stdout.trim() === finalState.branch
           && removalBranchHead.stdout.trim() === finalState.head
+          && removalDirty === false
+          && removalIgnored === false
           && removalSettingsSafe;
         if (!removalStable) {
           const removalState = {

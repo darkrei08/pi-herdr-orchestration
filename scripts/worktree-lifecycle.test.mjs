@@ -197,6 +197,21 @@ test("cleanup refuses dirty and live-referenced worktrees", () => {
   }
 });
 
+test("cleanup refuses a Windows-style live-referenced worktree path", () => {
+  const f = fixture();
+  try {
+    fixtureGit(f.root, ["merge", "--ff-only", f.branch]);
+    const windowsStylePath = f.worktree.replaceAll("/", "\\").toUpperCase();
+    writeFileSync(f.settings, JSON.stringify({ activeWorktree: windowsStylePath }) + "\n");
+    const result = runCli(["cleanup", SLUG, ...lifecycleArgs(f, "HEAD"), "--reason", "Windows path reference test", "--apply"]);
+    assert.equal(result.status, 3);
+    assert.match(result.stderr, /referenced by live settings/);
+    assert.equal(listingIncludes(fixtureGit(f.root, ["worktree", "list", "--porcelain"]), { worktree: f.worktree, branch: f.branch }), true);
+  } finally {
+    cleanup(f.root);
+  }
+});
+
 test("cleanup refuses ignored local files instead of treating them as clean", () => {
   const f = fixture();
   try {
@@ -367,6 +382,7 @@ test("create and audit preserve Git output and invalid slugs report stably", () 
         ],
         results: {
           statusChecked: true,
+          settingsChecked: true,
           branchHead: fixtureGit(actualRoot, ["rev-parse", "worktree/preserved"]).trim(),
           headAligned: true,
           dirty: false,
