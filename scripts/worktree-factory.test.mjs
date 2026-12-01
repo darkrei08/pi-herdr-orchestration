@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
 import test from "node:test";
-import { buildWorktreePlan, canonicalPath, isRemovableWorktree, parseWorktreeBranches, parseWorktreeEntries } from "./worktree-factory.mjs";
+import { buildWorktreePlan, canonicalPath, isRemovableWorktree, parseWorktreeBranches, parseWorktreeEntries, settingsContainValue } from "./worktree-factory.mjs";
 
 const repoRoot = resolve("/repo");
 const expectedPath = canonicalPath(`${repoRoot}/.worktrees/runtime-fix`);
@@ -10,7 +10,7 @@ test("plans an isolated worktree from origin/main with deterministic names", () 
   assert.deepEqual(buildWorktreePlan("runtime-fix", "/repo"), {
     branch: "worktree/runtime-fix",
     path: expectedPath,
-    nativePath: `${repoRoot}/.worktrees/runtime-fix`,
+    nativePath: resolve(repoRoot, ".worktrees", "runtime-fix"),
     args: ["worktree", "add", "-b", "worktree/runtime-fix", expectedPath, "origin/main"],
   });
 });
@@ -29,6 +29,15 @@ test("only allows removal after clean status and exact HEAD verification", () =>
   assert.equal(isRemovableWorktree({ ...safe, referenced: true }), false);
   assert.equal(isRemovableWorktree({ ...safe, statusChecked: false }), false);
   assert.equal(isRemovableWorktree({ ...safe, headAligned: false }), false);
+});
+
+test("matches Windows-style settings paths regardless of separators and case", () => {
+  const settings = {
+    checked: true,
+    valid: true,
+    text: JSON.stringify({ worktree: "C:\\Repo\\.worktrees\\Runtime-Fix" }),
+  };
+  assert.equal(settingsContainValue(settings, ["c:/repo/.worktrees/runtime-fix"]), true);
 });
 
 test("matches worktrees by branch when git spells the path differently", () => {
