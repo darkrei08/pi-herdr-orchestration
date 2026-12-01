@@ -19,7 +19,10 @@ export function canonicalPath(value) {
   }
   // Node may return extended-length paths (\\?\C:\...) on Windows; git
   // does not understand that prefix, so strip it before comparing.
-  const unprefixed = resolved.replace(/^\\\\\?\\/, "");
+  // UNC shares keep their absolute form: \\?\UNC\server\share -> \\server\share.
+  const unprefixed = resolved
+    .replace(/^\\\\\?\\UNC\\/, "\\\\")
+    .replace(/^\\\\\?\\/, "");
   const unified = unprefixed.replaceAll("\\", "/");
   return process.platform === "win32" ? unified.toLowerCase() : unified;
 }
@@ -491,7 +494,17 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
           if (deleteBranch) {
             const branchRef = `refs/heads/${finalState.branch}`;
             const branchBeforeDelete = gitOutput(root, ["rev-parse", "--verify", branchRef]);
-            if (branchBeforeDelete.code !== 0 || branchBeforeDelete.stdout.trim() !== finalState.head) {
+            // The base may have moved since the containment check (fetch/force-update).
+            // Re-resolve it and require ancestry now, otherwise the only local ref
+            // to these commits could be deleted after containment was lost.
+            const baseBeforeDelete = gitOutput(root, ["rev-parse", "--verify", cleanupBase]);
+            const containedBeforeDelete = baseBeforeDelete.code === 0
+              && gitOutput(root, ["merge-base", "--is-ancestor", finalState.head, cleanupBase]).code === 0;
+            if (!containedBeforeDelete) {
+              process.stderr.write("cleanup refused: base changed before branch deletion (worktree already removed)\n");
+              process.exitCode = 3;
+              applied = false;
+            } else if (branchBeforeDelete.code !== 0 || branchBeforeDelete.stdout.trim() !== finalState.head) {
               process.stderr.write("cleanup refused: branch changed before deletion (worktree already removed)\n");
               process.exitCode = 3;
               applied = false;
@@ -500,6 +513,24 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
                 // The expected old value makes deletion atomic if another process moves the branch.
                 git(root, ["update-ref", "-d", branchRef, finalState.head]);
                 branchDeleted = true;
+                // The base may have moved between the containment check and the
+                // deletion. If containment was lost, restore the branch at once:
+                // it may be the only local ref to these commits.
+                const baseAfterDelete = gitOutput(root, ["rev-parse", "--verify", cleanupBase]);
+                const containedAfterDelete = baseAfterDelete.code === 0
+                  && gitOutput(root, ["merge-base", "--is-ancestor", finalState.head, cleanupBase]).code === 0;
+                if (!containedAfterDelete) {
+                  branchDeleted = false;
+                  // Empty old value makes creation atomic: it fails when the
+                  // ref already exists, so a concurrent recreation wins and
+                  // is never overwritten.
+                  const restored = gitOutput(root, ["update-ref", branchRef, finalState.head, ""]).code === 0;
+                  process.stderr.write(restored
+                    ? "cleanup refused: base changed during branch deletion, branch restored (worktree already removed)\n"
+                    : "cleanup refused: base changed during branch deletion and branch was recreated concurrently (worktree already removed)\n");
+                  process.exitCode = 3;
+                  applied = false;
+                }
               } catch (error) {
                 process.stderr.write(`cleanup refused: branch deletion failed (worktree already removed): ${error.stderr?.toString() ?? error.message}\n`);
                 process.exitCode = 3;

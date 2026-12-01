@@ -60,3 +60,9 @@ test("matches worktrees by branch when git spells the path differently", () => {
   assert.equal(detailed[0].branch, "worktree/candidate");
   assert.equal(detailed[0].head, "abc123");
 });
+
+test("keeps UNC paths absolute when stripping extended-length prefixes", () => {
+  assert.equal(canonicalPath("\\\\?\\UNC\\server\\share\\repo"), "//server/share/repo");
+  const drive = process.platform === "win32" ? "c:/repo" : "C:/repo";
+  assert.equal(canonicalPath("\\\\?\\C:\\repo"), drive);
+});
