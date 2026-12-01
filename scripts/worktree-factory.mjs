@@ -1,18 +1,77 @@
 #!/usr/bin/env node
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { option } from "./cli-options.mjs";
 
+// Canonical form for comparing a locally built path with a git-reported path.
+// Git resolves symlinks (macOS /var -> /private/var) and prints forward
+// slashes (Windows), while node keeps the input form. Comparison only:
+// filesystem and git invocations receive native paths unchanged.
+export function canonicalPath(value) {
+  let resolved = value;
+  try {
+    resolved = realpathSync(value);
+  } catch {
+    // Planned paths do not exist yet; fall back to the unresolved input.
+  }
+  // Node may return extended-length paths (\\?\C:\...) on Windows; git
+  // does not understand that prefix, so strip it before comparing.
+  const unprefixed = resolved.replace(/^\\\\\?\\/, "");
+  const unified = unprefixed.replaceAll("\\", "/");
+  return process.platform === "win32" ? unified.toLowerCase() : unified;
+}
+
+export function parseWorktreePaths(porcelain) {
+  return parseWorktreeEntries(porcelain).map((entry) => entry.path);
+}
+
+// One entry per `worktree` block: git's own path spelling plus the branch
+// and HEAD reported in that block (both null for bare checkouts).
+// The branch (or HEAD for detached worktrees) is the stable join key:
+// path spellings vary between node (unresolved input, short 8.3 names)
+// and git (resolved, long names).
+export function parseWorktreeEntries(porcelain) {
+  const entries = [];
+  let current = null;
+  for (const rawLine of porcelain.split("\n")) {
+    const line = rawLine.replace(/\r$/, "");
+    if (line.startsWith("worktree ")) {
+      current = { path: canonicalPath(line.slice("worktree ".length).trim()), branch: null, head: null };
+      entries.push(current);
+    } else if (line.startsWith("branch refs/heads/")) {
+      if (current !== null) current.branch = line.slice("branch refs/heads/".length).trim();
+    } else if (line.startsWith("HEAD ")) {
+      if (current !== null) current.head = line.slice("HEAD ".length).trim();
+    } else if (line === "") {
+      current = null;
+    }
+  }
+  return entries;
+}
+
+// Map branch short names to git's own spelling of the worktree path.
+export function parseWorktreeBranches(porcelain) {
+  const entries = new Map();
+  for (const { path, branch } of parseWorktreeEntries(porcelain)) {
+    if (branch !== null) entries.set(branch, path);
+  }
+  return entries;
+}
+
 const SLUG = /^[a-z0-9][a-z0-9-]{0,47}$/;
-const DEFAULT_SETTINGS = "/root/.pi/agent/settings.json";
+const DEFAULT_SETTINGS = join(homedir(), ".pi/agent/settings.json");
 
 export function buildWorktreePlan(slug, root, base = "origin/main") {
   if (typeof slug !== "string" || !SLUG.test(slug)) throw new Error("invalid worktree slug: use lowercase letters, digits and dashes");
-  const repoRoot = resolve(root);
+  const repoRoot = canonicalPath(resolve(root));
   const branch = `worktree/${slug}`;
   const path = `${repoRoot}/.worktrees/${slug}`;
-  return { branch, path, args: ["worktree", "add", "-b", branch, path, base] };
+  // Native form is kept for settings matching: user settings may record the unresolved input path.
+  const nativePath = `${resolve(root)}/.worktrees/${slug}`;
+  return { branch, path, nativePath, args: ["worktree", "add", "-b", branch, path, base] };
 }
 
 export function isRemovableWorktree({ dirty, ignored, pending, ancestor, referenced, statusChecked, headAligned }) {
@@ -178,19 +237,26 @@ function cleanupPublication(argv) {
 
 export function inspectWorktreeLifecycle({ slug, root, base = "origin/main", settingsPath = DEFAULT_SETTINGS, session, pane }) {
   const plan = buildWorktreePlan(slug, root, base);
+  const canonicalRoot = canonicalPath(resolve(root));
   const listing = gitOutput(root, ["worktree", "list", "--porcelain"]);
-  const exists = listing.stdout.includes(`worktree ${plan.path}\n`);
-  const status = exists ? gitOutput(plan.path, ["status", "--porcelain=v1", "-uall", "--ignored=matching"]) : null;
-  const head = exists ? gitOutput(plan.path, ["rev-parse", "HEAD"]) : null;
-  const headBranch = exists ? gitOutput(plan.path, ["symbolic-ref", "--quiet", "--short", "HEAD"]) : null;
+  const branches = parseWorktreeBranches(listing.stdout);
+  const registeredPath = branches.get(plan.branch);
+  const exists = registeredPath !== undefined || parseWorktreePaths(listing.stdout).includes(plan.path);
+  // Prefer git's own spelling for every later git invocation on the worktree.
+  const worktreePath = registeredPath ?? plan.path;
+  const status = exists ? gitOutput(worktreePath, ["status", "--porcelain=v1", "-uall", "--ignored=matching"]) : null;
+  const head = exists ? gitOutput(worktreePath, ["rev-parse", "HEAD"]) : null;
+  const headBranch = exists ? gitOutput(worktreePath, ["symbolic-ref", "--quiet", "--short", "HEAD"]) : null;
   const branchHead = gitOutput(root, ["rev-parse", "--verify", plan.branch]);
   const pending = gitOutput(root, ["rev-list", "--count", `${base}..${plan.branch}`]);
   const ancestor = gitOutput(root, ["merge-base", "--is-ancestor", plan.branch, base]).code === 0;
   const mergeable = gitOutput(root, ["merge-tree", "--write-tree", base, plan.branch]).code === 0;
   const settings = readSettings(settingsPath);
-  const relativePath = plan.path.slice(resolve(root).length + 1);
+  const relativePath = plan.path.slice(canonicalRoot.length + 1);
+  const nativeRelativePath = plan.nativePath.slice(resolve(root).length + 1);
   const escapedPath = plan.path.replaceAll("/", "\\/");
-  const referenced = settingsContainValue(settings, [plan.branch, plan.path, relativePath, escapedPath]);
+  const nativeEscapedPath = plan.nativePath.replaceAll("/", "\\/");
+  const referenced = settingsContainValue(settings, [plan.branch, plan.path, relativePath, escapedPath, worktreePath, worktreePath.slice(canonicalRoot.length + 1), worktreePath.replaceAll("/", "\\/"), plan.nativePath, nativeRelativePath, nativeEscapedPath]);
   const statusChecked = status?.code === 0;
   const statusLines = statusChecked ? status.stdout.split("\n").filter(Boolean) : [];
   const dirty = statusChecked ? statusLines.some((line) => !line.startsWith("!! ")) : null;
@@ -255,7 +321,7 @@ export function inspectWorktreeLifecycle({ slug, root, base = "origin/main", set
   };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const argv = process.argv;
   const command = argv[2];
   const root = resolve(option("root", process.cwd(), argv));
@@ -366,12 +432,16 @@ if (import.meta.url === `file://${process.argv[1]}`) {
         const removalBranchHead = gitOutput(root, ["rev-parse", "--verify", finalState.branch]);
         const removalSettings = readSettings(settingsPath);
         const removalPlan = buildWorktreePlan(argv[3], root, cleanupBase);
+        const removalCanonicalRoot = canonicalPath(resolve(root));
         const removalSettingsSafe = removalSettings.checked
           && !settingsContainValue(removalSettings, [
             removalPlan.branch,
             removalPlan.path,
-            removalPlan.path.slice(resolve(root).length + 1),
+            removalPlan.path.slice(removalCanonicalRoot.length + 1),
             removalPlan.path.replaceAll("/", "\\/"),
+            removalPlan.nativePath,
+            removalPlan.nativePath.slice(resolve(root).length + 1),
+            removalPlan.nativePath.replaceAll("/", "\\/"),
           ]);
         const removalStable = removalHead.code === 0
           && removalBranchHead.code === 0
@@ -400,7 +470,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
             const branchRef = `refs/heads/${finalState.branch}`;
             const branchBeforeDelete = gitOutput(root, ["rev-parse", "--verify", branchRef]);
             if (branchBeforeDelete.code !== 0 || branchBeforeDelete.stdout.trim() !== finalState.head) {
-              process.stderr.write("cleanup refused: branch changed before deletion\n");
+              process.stderr.write("cleanup refused: branch changed before deletion (worktree already removed)\n");
               process.exitCode = 3;
               applied = false;
             } else {
@@ -409,7 +479,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
                 git(root, ["update-ref", "-d", branchRef, finalState.head]);
                 branchDeleted = true;
               } catch (error) {
-                process.stderr.write(`${error.stderr?.toString() ?? error.message}\n`);
+                process.stderr.write(`cleanup refused: branch deletion failed (worktree already removed): ${error.stderr?.toString() ?? error.message}\n`);
                 process.exitCode = 3;
                 applied = false;
               }

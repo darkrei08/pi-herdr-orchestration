@@ -2,6 +2,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { option } from "./cli-options.mjs";
 
 export const DEFAULT_ROSTER_ROOT = join(homedir(), ".pi", "agent", "agents");
@@ -175,7 +176,7 @@ export function assertUsableRoster(report) {
   return report;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const root = resolve(option("root", DEFAULT_ROSTER_ROOT));
   const report = readAgentRoster({ root });
   process.stdout.write(`${JSON.stringify({ root, ...report }, null, 2)}\n`);

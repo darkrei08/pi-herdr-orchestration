@@ -2,6 +2,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { option } from "./cli-options.mjs";
 
 export const MAX_CONTEXT_TOKENS = 300_000;
@@ -74,7 +75,7 @@ export function evaluateContextWindow(settings, config, rolesSettings = {}) {
   };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const configPath = resolve(option("config", join(process.cwd(), "config", "context-window.json")));
   const settingsPath = resolve(option("settings", join(homedir(), ".pi", "agent", "settings.json")));
   const rolesSettingsPath = resolve(option("roles-settings", join(homedir(), ".pi", "agent", "pi-ext-roles", "settings.json")));

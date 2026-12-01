@@ -1,15 +1,16 @@
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
 import test from "node:test";
-import { buildWorktreePlan, isRemovableWorktree } from "./worktree-factory.mjs";
+import { buildWorktreePlan, canonicalPath, isRemovableWorktree, parseWorktreeBranches, parseWorktreeEntries } from "./worktree-factory.mjs";
 
 const repoRoot = resolve("/repo");
-const expectedPath = `${repoRoot}/.worktrees/runtime-fix`;
+const expectedPath = canonicalPath(`${repoRoot}/.worktrees/runtime-fix`);
 
 test("plans an isolated worktree from origin/main with deterministic names", () => {
   assert.deepEqual(buildWorktreePlan("runtime-fix", "/repo"), {
     branch: "worktree/runtime-fix",
     path: expectedPath,
+    nativePath: `${repoRoot}/.worktrees/runtime-fix`,
     args: ["worktree", "add", "-b", "worktree/runtime-fix", expectedPath, "origin/main"],
   });
 });
@@ -28,4 +29,25 @@ test("only allows removal after clean status and exact HEAD verification", () =>
   assert.equal(isRemovableWorktree({ ...safe, referenced: true }), false);
   assert.equal(isRemovableWorktree({ ...safe, statusChecked: false }), false);
   assert.equal(isRemovableWorktree({ ...safe, headAligned: false }), false);
+});
+
+test("matches worktrees by branch when git spells the path differently", () => {
+  // Windows prints the long form while node may hold the short 8.3 form.
+  const porcelain = [
+    "worktree C:/Users/runneradmin/AppData/Local/Temp/wt-1",
+    "HEAD abc123",
+    "branch refs/heads/worktree/candidate",
+    "",
+    "worktree C:/repo",
+    "HEAD def456",
+    "branch refs/heads/main",
+    "",
+  ].join("\r\n");
+  const entries = parseWorktreeBranches(porcelain);
+  assert.equal(entries.get("worktree/candidate"), canonicalPath("C:/Users/runneradmin/AppData/Local/Temp/wt-1"));
+  assert.equal(entries.has("worktree/missing"), false);
+  const detailed = parseWorktreeEntries(porcelain);
+  assert.equal(detailed.length, 2);
+  assert.equal(detailed[0].branch, "worktree/candidate");
+  assert.equal(detailed[0].head, "abc123");
 });
