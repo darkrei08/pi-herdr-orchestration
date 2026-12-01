@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.7.11] - 2026-12-01
+
+### Fixed
+- **Cross-Platform Worktree Lifecycle (`scripts/worktree-factory.mjs`)**: macOS symlink aliases (`/var` to `/private/var`), Windows main-module guard (`pathToFileURL`), 8.3 short-name versus long-name mismatches and UNC `\\?\UNC\` prefixes now resolve to git's own path spelling with branch-name matching; live settings paths normalize safely with a home-directory default; cleanup re-resolves `origin/main` before and after branch deletion and restores the branch with an atomic create-only write if containment was lost.
+
+### Tests
+- **Lifecycle Matrix (`scripts/worktree-factory.test.mjs`, `scripts/worktree-lifecycle.test.mjs`)**: UNC prefix regression test, branch/HEAD-keyed listing assertions, 269/269 tests passing with Validate green on ubuntu, macOS and Windows.
+
 ## [1.7.10] - 2026-12-01
 
 ### Fixed
