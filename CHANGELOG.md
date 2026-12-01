@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Workflow Autostart Double Registration (`extensions/workflow-autostart.mjs`)**: Registering `herdrWorkflowLoadout` no longer throws when the same extension file loads twice (user scope plus project scope of the same repo). The second registration logs a warning and is skipped, so every `pi` invocation inside this repository starts without an extension load error.
+- **Model Routing Fail-Closed (`skills/pi-herdr-orchestrator/references/routing.md`, `README.md`)**: Removed the stale role-to-model matrix whose physical routes (`claude-sonnet-5-5`, `claude-opus-5-5`, `claude-haiku-5-5`, `cat-jam-free`, `gemini-pro-agent`) are absent from the live `pi --list-models` catalog and caused `UNKNOWN_MODEL` after provider overrides. The installed `pi-ext-roles` roles and `modelAliases` are now the single source of truth; an alias target missing from the live catalog is `BLOCKED`, never retried with an undocumented fallback. Worktree installs (global and `.pi/npm`) pin the published `npm:pi-herdr-orchestration@1.7.7`; this branch source stays at 1.5.1 until its release is cut.
+
+### Tests
+- **Provider-Override Regression (`skills/pi-herdr-orchestrator/scripts/capability-preflight.test.mjs`)**: Reproduces the reported `cliproxyapi/gpt-5.6-luna` request under an `opencode-go`-only catalog and asserts the dispatch reports `model=cliproxyapi/gpt-5.6-luna` missing and throws fail-closed.
+- **Stale-Model Guard (`skills/pi-herdr-orchestrator/scripts/dispatch.test.mjs`)**: Asserts `routing.md` and `README.md` carry none of the five stale model strings and document the fail-closed contract.
+
 ## [1.5.1] - 2026-11-23
 
 ### Fixed

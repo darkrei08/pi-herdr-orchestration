@@ -67,6 +67,32 @@ test("blocks a requested role when the pi-ext-roles hook is not live", () => {
   assert.equal(report.live.role.status, "unavailable");
 });
 
+test("fails closed when the provider override drops the alias target", () => {
+  // Reproduces the reported UNKNOWN_MODEL: reviewer-model resolves to
+  // cliproxyapi/gpt-5.6-luna, but the live session runs under PI_PROVIDER=opencode-go
+  // whose catalog lacks that route. Dispatch must report BLOCKED, never retry blindly.
+  const input = {
+    context: context({
+      options: { role: "reviewer" },
+      availableModels: new Set(["opencode-go/deepseek-v4.1-flash", "opencode-go/deepseek-v4-pro"]),
+    }),
+    configuration: {
+      model: "cliproxyapi/gpt-5.6-luna:high",
+      skills: ["!*", "available-skill"],
+      extensions: ["!*", "builtin:codemode"],
+    },
+    roleHookAvailable: true,
+  };
+
+  const report = inspectLiveAgentCapabilities(input);
+  assert.deepEqual(report.live.model, { name: "cliproxyapi/gpt-5.6-luna", status: "unavailable" });
+  assert.deepEqual(report.missing, [{ kind: "model", name: "cliproxyapi/gpt-5.6-luna" }]);
+  assert.throws(
+    () => assertLiveAgentCapabilities(input),
+    /Live agent capabilities unavailable before dispatch: model=cliproxyapi\/gpt-5\.6-luna\./,
+  );
+});
+
 test("fails closed when design-taste is requested but unavailable live", () => {
   const input = {
     context: context({ options: { role: "developer" } }),

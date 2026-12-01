@@ -66,3 +66,19 @@ test("registers agentPreparationHooks and appends the directive to child prompts
   assert.match(configuration.systemPromptAppend, /@sting8k\/pi-vcc/);
   assert.match(configuration.systemPromptAppend, /child prompt/);
 });
+
+test("second registration with an already-registered hook warns instead of throwing", async () => {
+  const warnings = [];
+  const pi = { on() {} };
+  const registry = {
+    registerWorkflowExtension: () => { throw new Error("Agent preparation hook already registered: herdrWorkflowLoadout"); },
+  };
+  await registerWorkflowAutostart(pi, {
+    candidateUrls: ["file:///fake/registry.js"],
+    importModule: async () => registry,
+    readPackage: () => '{"version":"1.3.1"}',
+    warn: (message) => warnings.push(message),
+  });
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /already registered/);
+});

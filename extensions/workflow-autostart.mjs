@@ -36,5 +36,13 @@ export default async function registerWorkflowAutostart(pi, options = {}) {
     warn("registry does not expose registerWorkflowExtension");
     return;
   }
-  registry.registerWorkflowExtension({ version: JSON.parse((options.readPackage ?? (() => readFileSync(new URL("../package.json", import.meta.url), "utf8")))()).version, headline: "Pi Herdr workflow auto-start", source: import.meta.url, agentPreparationHooks: { herdrWorkflowLoadout: { priority: Number.MAX_SAFE_INTEGER - 1, prepare: (configuration) => { configuration.systemPromptAppend = withDirective(configuration.systemPromptAppend ?? ""); } } } });
+  // The same extension file can load twice (user scope + project scope of the
+  // same repo). The second registration throws "already registered"; that is
+  // benign and must not fail extension loading, so skip it with a warning.
+  try {
+    registry.registerWorkflowExtension({ version: JSON.parse((options.readPackage ?? (() => readFileSync(new URL("../package.json", import.meta.url), "utf8")))()).version, headline: "Pi Herdr workflow auto-start", source: import.meta.url, agentPreparationHooks: { herdrWorkflowLoadout: { priority: Number.MAX_SAFE_INTEGER - 1, prepare: (configuration) => { configuration.systemPromptAppend = withDirective(configuration.systemPromptAppend ?? ""); } } } });
+  } catch (error) {
+    if (/already registered/.test(error?.message ?? "")) warn("herdrWorkflowLoadout already registered (duplicate extension load); skipping second registration");
+    else warn(`registerWorkflowExtension failed: ${error?.message ?? error}`);
+  }
 }

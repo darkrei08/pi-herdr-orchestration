@@ -77,6 +77,22 @@ test("routing names only installed selectors and keeps issue routes viable", () 
   assert.match(routing, /explicitly receive the resolved search tool/);
 });
 
+test("routing carries no stale model matrix and fails closed on unverified routes", () => {
+  const routing = read("skills/pi-herdr-orchestrator/references/routing.md");
+  const readme = read("README.md");
+  // Stale strings verified absent from the `pi --list-models` live catalog on 2026-11-30.
+  // Later catalog drift is caught pre-dispatch via `pi --list-models` per routing.md,
+  // not by this offline unit test.
+  for (const stale of ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5", "cat-jam-free", "gemini-pro-agent"]) {
+    assert.doesNotMatch(routing, new RegExp(stale), `routing keeps unavailable model ${stale}`);
+    assert.doesNotMatch(readme, new RegExp(stale), `README keeps unavailable model ${stale}`);
+  }
+  assert.match(routing, /single source of truth/);
+  assert.match(routing, /pi-role --identify/);
+  assert.match(routing, /pi --list-models/);
+  assert.match(routing, /BLOCKED/);
+});
+
 test("dispatch contract names deterministic workflow fan-out and explicit role loadout", () => {
   const skill = read("skills/pi-herdr-orchestrator/SKILL.md");
   const routing = read("skills/pi-herdr-orchestrator/references/routing.md");
