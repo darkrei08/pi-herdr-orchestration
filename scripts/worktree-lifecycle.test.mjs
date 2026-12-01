@@ -54,7 +54,8 @@ test("status reports branch, Git worktree, merge and session state without mutat
   try {
     const result = parse(runCli(["status", SLUG, ...lifecycleArgs(f, f.baseline), "--session", "session-1", "--pane", "pane-1", "--tests", "PASS", "--lint", "PASS", "--strict", "PASS", "--diff", "PASS"]));
     assert.equal(result.branch, `worktree/${SLUG}`);
-    assert.equal(canonicalPath(result.path), canonicalPath(join(f.root, ".worktrees", SLUG)));
+    const listedPath = parseWorktreeEntries(fixtureGit(f.root, ["worktree", "list", "--porcelain"])).find((entry) => entry.branch === f.branch)?.path;
+    assert.equal(result.path, listedPath);
     assert.equal(result.exists, true);
     assert.equal(result.dirty, false);
     assert.equal(result.statusChecked, true);
@@ -194,6 +195,21 @@ test("cleanup refuses dirty and live-referenced worktrees", () => {
   } finally {
     cleanup(dirty.root);
     cleanup(referenced.root);
+  }
+});
+
+test("cleanup refuses a Windows-style live-referenced worktree path", () => {
+  const f = fixture();
+  try {
+    fixtureGit(f.root, ["merge", "--ff-only", f.branch]);
+    const windowsStylePath = f.worktree.replaceAll("/", "\\").toUpperCase();
+    writeFileSync(f.settings, JSON.stringify({ activeWorktree: windowsStylePath }) + "\n");
+    const result = runCli(["cleanup", SLUG, ...lifecycleArgs(f, "HEAD"), "--reason", "Windows path reference test", "--apply"]);
+    assert.equal(result.status, 3);
+    assert.match(result.stderr, /referenced by live settings/);
+    assert.equal(listingIncludes(fixtureGit(f.root, ["worktree", "list", "--porcelain"]), { worktree: f.worktree, branch: f.branch }), true);
+  } finally {
+    cleanup(f.root);
   }
 });
 
@@ -346,10 +362,11 @@ test("create and audit preserve Git output and invalid slugs report stably", () 
     const normalize = (text, root) => text.split(root).join("<ROOT>");
     assert.equal(created.status, 0);
     const inventory = JSON.parse(readFileSync(join(actualRoot, ".git", "orchestrator", "worktrees", "preserved.json"), "utf8"));
+    const preservedPath = parseWorktreeEntries(fixtureGit(actualRoot, ["worktree", "list", "--porcelain"])).find((entry) => entry.branch === "worktree/preserved")?.path;
     assert.deepEqual(inventory, {
       slug: "preserved",
       branch: "worktree/preserved",
-      path: canonicalPath(join(actualRoot, ".worktrees", "preserved")),
+      path: preservedPath,
       exists: true,
       commit: fixtureGit(actualRoot, ["rev-parse", "worktree/preserved"]).trim(),
       branch_deleted: null,
@@ -367,6 +384,7 @@ test("create and audit preserve Git output and invalid slugs report stably", () 
         ],
         results: {
           statusChecked: true,
+          settingsChecked: true,
           branchHead: fixtureGit(actualRoot, ["rev-parse", "worktree/preserved"]).trim(),
           headAligned: true,
           dirty: false,
