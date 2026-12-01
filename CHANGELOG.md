@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.7.9] - 2026-12-01
+
+### Fixed
+- **npm Tarball Republish**: Version 1.7.8 published metadata to the npm registry but the release tarball never materialized (persistent 404 with no registry incident). No code changes since 1.7.8; this patch release republishes the identical payload so `npm install pi-herdr-orchestration@1.7.9` resolves a real tarball.
+
 ## [1.7.8] - 2026-11-30
 
 ### Fixed
