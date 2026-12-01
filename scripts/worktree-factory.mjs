@@ -1,18 +1,43 @@
 #!/usr/bin/env node
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { option } from "./cli-options.mjs";
+
+// Canonical form for comparing a locally built path with a git-reported path.
+// Git resolves symlinks (macOS /var -> /private/var) and prints forward
+// slashes (Windows), while node keeps the input form. Comparison only:
+// filesystem and git invocations receive native paths unchanged.
+export function canonicalPath(value) {
+  let resolved = value;
+  try {
+    resolved = realpathSync(value);
+  } catch {
+    // Planned paths do not exist yet; fall back to the unresolved input.
+  }
+  const unified = resolved.replaceAll("\\", "/");
+  return process.platform === "win32" ? unified.toLowerCase() : unified;
+}
+
+export function parseWorktreePaths(porcelain) {
+  return porcelain
+    .split("\n")
+    .map((line) => line.replace(/\r$/, ""))
+    .filter((line) => line.startsWith("worktree "))
+    .map((line) => canonicalPath(line.slice("worktree ".length).trim()));
+}
 
 const SLUG = /^[a-z0-9][a-z0-9-]{0,47}$/;
 const DEFAULT_SETTINGS = "/root/.pi/agent/settings.json";
 
 export function buildWorktreePlan(slug, root, base = "origin/main") {
   if (typeof slug !== "string" || !SLUG.test(slug)) throw new Error("invalid worktree slug: use lowercase letters, digits and dashes");
-  const repoRoot = resolve(root);
+  const repoRoot = canonicalPath(resolve(root));
   const branch = `worktree/${slug}`;
   const path = `${repoRoot}/.worktrees/${slug}`;
-  return { branch, path, args: ["worktree", "add", "-b", branch, path, base] };
+  // Native form is kept for settings matching: user settings may record the unresolved input path.
+  const nativePath = `${resolve(root)}/.worktrees/${slug}`;
+  return { branch, path, nativePath, args: ["worktree", "add", "-b", branch, path, base] };
 }
 
 export function isRemovableWorktree({ dirty, ignored, pending, ancestor, referenced, statusChecked, headAligned }) {
@@ -178,8 +203,9 @@ function cleanupPublication(argv) {
 
 export function inspectWorktreeLifecycle({ slug, root, base = "origin/main", settingsPath = DEFAULT_SETTINGS, session, pane }) {
   const plan = buildWorktreePlan(slug, root, base);
+  const canonicalRoot = canonicalPath(resolve(root));
   const listing = gitOutput(root, ["worktree", "list", "--porcelain"]);
-  const exists = listing.stdout.includes(`worktree ${plan.path}\n`);
+  const exists = parseWorktreePaths(listing.stdout).includes(plan.path);
   const status = exists ? gitOutput(plan.path, ["status", "--porcelain=v1", "-uall", "--ignored=matching"]) : null;
   const head = exists ? gitOutput(plan.path, ["rev-parse", "HEAD"]) : null;
   const headBranch = exists ? gitOutput(plan.path, ["symbolic-ref", "--quiet", "--short", "HEAD"]) : null;
@@ -188,9 +214,11 @@ export function inspectWorktreeLifecycle({ slug, root, base = "origin/main", set
   const ancestor = gitOutput(root, ["merge-base", "--is-ancestor", plan.branch, base]).code === 0;
   const mergeable = gitOutput(root, ["merge-tree", "--write-tree", base, plan.branch]).code === 0;
   const settings = readSettings(settingsPath);
-  const relativePath = plan.path.slice(resolve(root).length + 1);
+  const relativePath = plan.path.slice(canonicalRoot.length + 1);
+  const nativeRelativePath = plan.nativePath.slice(resolve(root).length + 1);
   const escapedPath = plan.path.replaceAll("/", "\\/");
-  const referenced = settingsContainValue(settings, [plan.branch, plan.path, relativePath, escapedPath]);
+  const nativeEscapedPath = plan.nativePath.replaceAll("/", "\\/");
+  const referenced = settingsContainValue(settings, [plan.branch, plan.path, relativePath, escapedPath, plan.nativePath, nativeRelativePath, nativeEscapedPath]);
   const statusChecked = status?.code === 0;
   const statusLines = statusChecked ? status.stdout.split("\n").filter(Boolean) : [];
   const dirty = statusChecked ? statusLines.some((line) => !line.startsWith("!! ")) : null;
@@ -366,12 +394,16 @@ if (import.meta.url === `file://${process.argv[1]}`) {
         const removalBranchHead = gitOutput(root, ["rev-parse", "--verify", finalState.branch]);
         const removalSettings = readSettings(settingsPath);
         const removalPlan = buildWorktreePlan(argv[3], root, cleanupBase);
+        const removalCanonicalRoot = canonicalPath(resolve(root));
         const removalSettingsSafe = removalSettings.checked
           && !settingsContainValue(removalSettings, [
             removalPlan.branch,
             removalPlan.path,
-            removalPlan.path.slice(resolve(root).length + 1),
+            removalPlan.path.slice(removalCanonicalRoot.length + 1),
             removalPlan.path.replaceAll("/", "\\/"),
+            removalPlan.nativePath,
+            removalPlan.nativePath.slice(resolve(root).length + 1),
+            removalPlan.nativePath.replaceAll("/", "\\/"),
           ]);
         const removalStable = removalHead.code === 0
           && removalBranchHead.code === 0
