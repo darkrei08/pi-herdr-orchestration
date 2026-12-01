@@ -120,3 +120,20 @@ jobs:
             npm publish --access public --provenance
             echo "Successfully published $PACKAGE@$VERSION to npm!"
           fi
+
+      - name: Verify npm tarball is downloadable
+        env:
+          PACKAGE: ${{ steps.resolve-tag.outputs.package }}
+          VERSION: ${{ steps.resolve-tag.outputs.version }}
+        run: |
+          TARBALL="https://registry.npmjs.org/$PACKAGE/-/$PACKAGE-$VERSION.tgz"
+          for i in $(seq 1 12); do
+            if curl -fsSL --max-time 30 --connect-timeout 10 -o /dev/null "$TARBALL"; then
+              echo "Tarball verified: $TARBALL"
+              exit 0
+            fi
+            echo "Attempt $i: tarball not yet available, waiting 30s..."
+            sleep 30
+          done
+          echo "Tarball never materialized after publish: $TARBALL" >&2
+          exit 1

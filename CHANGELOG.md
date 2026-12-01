@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.7.10] - 2026-12-01
+
+### Fixed
+- **npm Tarball Verification (`/.github/workflows/publish.yml`)**: The 1.7.8 and 1.7.9 publishes reported success but their tarballs never materialized on the registry. The publish workflow now polls the tarball URL after `npm publish` and fails loudly instead of silently shipping a metadata-only version. No code changes since 1.7.9.
+
 ## [1.7.9] - 2026-12-01
 
 ### Fixed
