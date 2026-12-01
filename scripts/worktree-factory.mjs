@@ -2,6 +2,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { option } from "./cli-options.mjs";
 
 // Canonical form for comparing a locally built path with a git-reported path.
@@ -286,7 +287,7 @@ export function inspectWorktreeLifecycle({ slug, root, base = "origin/main", set
   };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const argv = process.argv;
   const command = argv[2];
   const root = resolve(option("root", process.cwd(), argv));
