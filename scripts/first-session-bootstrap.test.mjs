@@ -13,6 +13,12 @@ const shimSkip = process.platform === "win32" ? "Windows cannot spawn an extensi
 // Windows paths contain backslashes, which a RegExp reads as escapes.
 const regexpEscape = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+function gitWorktreePath(root, suffix) {
+  const porcelain = execFileSync("git", ["-C", root, "worktree", "list", "--porcelain"], { encoding: "utf8" });
+  const entry = porcelain.split("\n").find((line) => line.startsWith("worktree ") && line.trimEnd().endsWith(suffix));
+  return entry.slice("worktree ".length).trim();
+}
+
 function configureWorkflowSettings(root, value = { extensionSettings: { herdr: { enableFullyInspectableMode: true } } }) {
   mkdirSync(join(root, ".pi", "pi-extensible-workflows"), { recursive: true });
   writeFileSync(join(root, ".pi", "pi-extensible-workflows", "settings.json"), `${JSON.stringify(value)}\n`);
@@ -461,7 +467,7 @@ test("plans the focused Herdr lead tab and exact first-session checks", () => {
 
 test("reuses an existing external dev worktree and verifies its lead tab", () => {
   const root = mkdtempSync(join(tmpdir(), "first-session-idempotent-"));
-  const dev = join(realpathSync(root), "external-dev");
+  let dev = join(realpathSync(root), "external-dev");
   try {
     execFileSync("git", ["-C", root, "init", "-b", "main"], { stdio: "ignore" });
     execFileSync("git", ["-C", root, "config", "user.email", "test@example.invalid"]);
@@ -469,6 +475,7 @@ test("reuses an existing external dev worktree and verifies its lead tab", () =>
     execFileSync("git", ["-C", root, "commit", "--allow-empty", "-m", "baseline"], { stdio: "ignore" });
     configureBootstrapOrigin(root);
     execFileSync("git", ["-C", root, "worktree", "add", "-b", "dev", dev, "origin/main"], { stdio: "ignore" });
+    dev = gitWorktreePath(root, "external-dev");
     configureWorkflowSettings(root);
     const calls = [];
     let prompted = false;
@@ -503,7 +510,7 @@ test("reuses an existing external dev worktree and verifies its lead tab", () =>
 
 test("preserves the active tab in an existing Herdr workspace", () => {
   const root = mkdtempSync(join(tmpdir(), "first-session-root-tab-"));
-  const dev = join(realpathSync(root), "external-dev");
+  let dev = join(realpathSync(root), "external-dev");
   try {
     execFileSync("git", ["-C", root, "init", "-b", "main"], { stdio: "ignore" });
     execFileSync("git", ["-C", root, "config", "user.email", "test@example.invalid"]);
@@ -511,6 +518,7 @@ test("preserves the active tab in an existing Herdr workspace", () => {
     execFileSync("git", ["-C", root, "commit", "--allow-empty", "-m", "baseline"], { stdio: "ignore" });
     configureBootstrapOrigin(root);
     execFileSync("git", ["-C", root, "worktree", "add", "-b", "dev", dev, "origin/main"], { stdio: "ignore" });
+    dev = gitWorktreePath(root, "external-dev");
     configureWorkflowSettings(root);
     const calls = [];
     let prompted = false;
@@ -547,7 +555,7 @@ test("preserves the active tab in an existing Herdr workspace", () => {
 
 test("preserves the root tab when bootstrap verification fails", () => {
   const root = mkdtempSync(join(tmpdir(), "first-session-failed-response-"));
-  const dev = join(realpathSync(root), "external-dev");
+  let dev = join(realpathSync(root), "external-dev");
   try {
     execFileSync("git", ["-C", root, "init", "-b", "main"], { stdio: "ignore" });
     execFileSync("git", ["-C", root, "config", "user.email", "test@example.invalid"]);
@@ -555,6 +563,7 @@ test("preserves the root tab when bootstrap verification fails", () => {
     execFileSync("git", ["-C", root, "commit", "--allow-empty", "-m", "baseline"], { stdio: "ignore" });
     configureBootstrapOrigin(root);
     execFileSync("git", ["-C", root, "worktree", "add", "-b", "dev", dev, "origin/main"], { stdio: "ignore" });
+    dev = gitWorktreePath(root, "external-dev");
     configureWorkflowSettings(root);
     const calls = [];
     let prompted = false;
