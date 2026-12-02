@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -10,6 +10,8 @@ import { buildInitArgs, discoverRepositories } from "./init-repositories.mjs";
 const repositoryRoot = join(import.meta.dirname, "..");
 const script = join(repositoryRoot, "scripts/init-repositories.mjs");
 const shimSkip = process.platform === "win32" ? "Windows cannot spawn an extensionless /bin/sh PATH shim" : false;
+// Windows paths contain backslashes, which a RegExp reads as escapes.
+const regexpEscape = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 function installFakeHerdr(binDir) {
   const binary = join(binDir, "herdr");
@@ -95,8 +97,8 @@ test("selects main and detached origin/main checkouts and reports other baseline
     assert.deepEqual(discoverRepositories(parent), [detachedMain, main].sort());
     assert.equal(isBootstrapBaseline({ branch: "", head: "baseline", originMain: "baseline" }), true);
     assert.equal(bootstrapBaselineFailure({ branch: "", head: "baseline", originMain: "baseline" }), null);
-    assert.match(output.join("\n"), new RegExp(`SKIPPED.*${detachedOther}.*${BOOTSTRAP_BASELINE_DEFINITION}`));
-    assert.match(output.join("\n"), new RegExp(`SKIPPED.*${feature}.*${BOOTSTRAP_BASELINE_DEFINITION}`));
+    assert.match(output.join("\n"), new RegExp(`SKIPPED.*${regexpEscape(detachedOther)}.*${BOOTSTRAP_BASELINE_DEFINITION}`));
+    assert.match(output.join("\n"), new RegExp(`SKIPPED.*${regexpEscape(feature)}.*${BOOTSTRAP_BASELINE_DEFINITION}`));
   } finally {
     console.log = log;
     rmSync(parent, { recursive: true, force: true });
@@ -173,8 +175,8 @@ test("skips a repository when every checkout is outside the approved baseline", 
     console.log = (...args) => output.push(args.join(" "));
 
     assert.deepEqual(discoverRepositories(parent), []);
-    assert.match(output.join("\n"), new RegExp(`SKIPPED.*${dev}.*current branch dev`));
-    assert.match(output.join("\n"), new RegExp(`SKIPPED.*${task}.*current branch task`));
+    assert.match(output.join("\n"), new RegExp(`SKIPPED.*${regexpEscape(dev)}.*current branch dev`));
+    assert.match(output.join("\n"), new RegExp(`SKIPPED.*${regexpEscape(task)}.*current branch task`));
   } finally {
     console.log = log;
     execFileSync("git", ["-C", root, "worktree", "remove", "--force", dev], { stdio: "ignore" });
@@ -208,10 +210,10 @@ test("bootstraps from the main checkout when an external dev worktree already ex
     });
     assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
     const state = JSON.parse(readFileSync(statePath, "utf8"));
-    assert.equal(state.cwd, dev);
+    assert.equal(realpathSync(state.cwd), realpathSync(dev));
     assert.equal(state.label, "repo-dev");
     assert.equal(JSON.parse(readFileSync(join(repository, ".pi", "workflow-owner.json"), "utf8")).workflowOwner, "pi-herdr-orchestrator");
-    assert.match(execFileSync("git", ["-C", repository, "worktree", "list", "--porcelain"], { encoding: "utf8" }), new RegExp(`worktree ${dev.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\\\$&")}`));
+    assert.match(execFileSync("git", ["-C", repository, "worktree", "list", "--porcelain"], { encoding: "utf8" }), new RegExp(`worktree ${regexpEscape(realpathSync(dev))}`));
   } finally {
     execFileSync("git", ["-C", repository, "worktree", "remove", "--force", dev], { stdio: "ignore" });
     rmSync(parent, { recursive: true, force: true });

@@ -86,7 +86,8 @@ function runInit({ dir, binDir, logPath, sqzLogPath, herdrLogPath, herdrListPath
       SQZ_LOG: sqzLogPath,
       HERDR_LOG: herdrLogPath,
       HERDR_LIST: herdrListPath,
-      ...(options.home ? { HOME: options.home } : {}),
+      // os.homedir() reads HOME on POSIX and USERPROFILE on Windows.
+      ...(options.home ? { HOME: options.home, USERPROFILE: options.home } : {}),
     },
     encoding: "utf8",
   });

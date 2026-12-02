@@ -10,6 +10,8 @@ import { canonicalPath, inspectWorktreeLifecycle, parseWorktreeEntries } from ".
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "worktree-factory.mjs");
 const SLUG = "lifecycle-candidate";
+// This test needs a POSIX PATH and an extensionless /bin/sh git shim; Windows supports neither.
+const shimSkip = process.platform === "win32" ? "Windows cannot spawn an extensionless /bin/sh PATH shim" : false;
 
 // Compare a git-reported listing with locally built identifiers: git resolves
 // symlinks and prints forward slashes, node keeps the input form, and on
@@ -407,7 +409,7 @@ test("authorized promotion fast-forwards a task branch through dev to main", () 
   }
 });
 
-test("promotion refuses when the target worktree switches branch after inspection", () => {
+test("promotion refuses when the target worktree switches branch after inspection", { skip: shimSkip }, () => {
   const root = mkdtempSync(join(tmpdir(), "worktree-promotion-switch-"));
   const bin = mkdtempSync(join(tmpdir(), "worktree-promotion-bin-"));
   const marker = join(bin, "switched");

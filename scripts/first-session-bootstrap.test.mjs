@@ -1,13 +1,17 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import test from "node:test";
 import { assertBootstrapBaseline, BOOTSTRAP_BASELINE_DEFINITION, bootstrapRepository, buildBootstrapPlan, buildDevWorktreePlan, buildTabLabel, UI_MARKER } from "./first-session-bootstrap.mjs";
+import { canonicalPath } from "./worktree-factory.mjs";
 
 // Windows cannot spawn the extensionless /bin/sh shim these tests install on PATH.
 const shimSkip = process.platform === "win32" ? "Windows cannot spawn an extensionless /bin/sh PATH shim" : false;
+
+// Windows paths contain backslashes, which a RegExp reads as escapes.
+const regexpEscape = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 function configureWorkflowSettings(root, value = { extensionSettings: { herdr: { enableFullyInspectableMode: true } } }) {
   mkdirSync(join(root, ".pi", "pi-extensible-workflows"), { recursive: true });
@@ -50,7 +54,10 @@ function snapshot(directory) {
 
 function bootstrapFixture(mutateOnPrompt = () => {}, prepareBeforePrompt = () => {}) {
   const root = mkdtempSync(join(tmpdir(), "first-session-bootstrap-state-"));
-  const dev = join(root, ".worktrees", "dev");
+  // A real Herdr transport reports the canonical worktree path, not the symlinked
+  // tmpdir spelling; the pane prints it in native form, as a shell `pwd` does.
+  const dev = `${canonicalPath(root)}/.worktrees/dev`;
+  const devNative = resolve(dev);
   execFileSync("git", ["-C", root, "init", "-b", "main"], { stdio: "ignore" });
   execFileSync("git", ["-C", root, "config", "user.email", "test@example.invalid"]);
   execFileSync("git", ["-C", root, "config", "user.name", "Test"]);
@@ -91,7 +98,7 @@ function bootstrapFixture(mutateOnPrompt = () => {}, prepareBeforePrompt = () =>
     if (args[0] === "tab" && args[1] === "get") return { tab: { tab_id: "w1:t1", label: tabLabel, focused: true, workspace_id: "w1" } };
     if (args[0] === "pane" && args[1] === "list") return { panes: [{ pane_id: "w1:p1", tab_id: "w1:t1", workspace_id: "w1", cwd: dev, revision: prompted ? 2 : 1 }] };
     if (args[0] === "pane" && args[1] === "read") {
-      return { text: prompted ? `${token}\n${dev}\ndev\n${token}_END\n${UI_MARKER}` : `${dev}\n${UI_MARKER}` };
+      return { text: prompted ? `${token}\n${devNative}\ndev\n${token}_END\n${UI_MARKER}` : `${devNative}\n${UI_MARKER}` };
     }
     return {};
   };
@@ -99,10 +106,12 @@ function bootstrapFixture(mutateOnPrompt = () => {}, prepareBeforePrompt = () =>
 }
 
 test("plans the shared dev worktree from origin/main", () => {
-  assert.deepEqual(buildDevWorktreePlan("/repo"), {
+  const root = resolve("/repo");
+  const dev = `${canonicalPath(root)}/.worktrees/dev`;
+  assert.deepEqual(buildDevWorktreePlan(root), {
     branch: "dev",
-    path: "/repo/.worktrees/dev",
-    args: ["worktree", "add", "-b", "dev", "/repo/.worktrees/dev", "origin/main"],
+    path: dev,
+    args: ["worktree", "add", "-b", "dev", dev, "origin/main"],
   });
 });
 
@@ -181,7 +190,7 @@ test("standalone bootstrap refuses a same-label foreign workspace before mutatio
     const before = snapshot(root);
     const apply = spawnSync(process.execPath, [import.meta.dirname + "/first-session-bootstrap.mjs", "--apply", "--dir", root, "--name", "shared-project"], { encoding: "utf8", env });
     assert.equal(apply.status, 1);
-    assert.match(apply.stderr, new RegExp(`target ${root}.*${foreign}`));
+    assert.match(apply.stderr, new RegExp(`target ${regexpEscape(root)}.*${regexpEscape(foreign)}`));
     assert.deepEqual(snapshot(root), before);
     assert.equal(readFileSync(join(binDir, "herdr.log"), "utf8"), "workspace list\n");
 
@@ -189,7 +198,7 @@ test("standalone bootstrap refuses a same-label foreign workspace before mutatio
     const dryRun = spawnSync(process.execPath, [import.meta.dirname + "/first-session-bootstrap.mjs", "--dir", root, "--name", "shared-project"], { encoding: "utf8", env });
     assert.equal(dryRun.status, 1);
     assert.match(dryRun.stdout, /PLAN: bootstrap shared-project/);
-    assert.match(dryRun.stderr, new RegExp(`target ${root}.*${foreign}`));
+    assert.match(dryRun.stderr, new RegExp(`target ${regexpEscape(root)}.*${regexpEscape(foreign)}`));
     assert.deepEqual(snapshot(root), dryRunBefore);
     assert.equal(readFileSync(join(binDir, "herdr.log"), "utf8"), "workspace list\nworkspace list\n");
   } finally {
@@ -218,7 +227,7 @@ test("does not reuse a workspace through pane cwd fallback", () => {
       return {};
     };
     const before = snapshot(root);
-    assert.throws(() => bootstrapRepository({ targetDir: root, projectName: "shared-project", run }), new RegExp(`target ${root}.*${foreign}`));
+    assert.throws(() => bootstrapRepository({ targetDir: root, projectName: "shared-project", run }), new RegExp(`target ${regexpEscape(root)}.*${regexpEscape(foreign)}`));
     assert.deepEqual(snapshot(root), before);
     assert.equal(calls.some((args) => args[0] === "workspace" && args[1] === "create"), false);
     assert.equal(calls.some((args) => args[0] === "pane" && args[1] === "list"), false);
@@ -452,7 +461,7 @@ test("plans the focused Herdr lead tab and exact first-session checks", () => {
 
 test("reuses an existing external dev worktree and verifies its lead tab", () => {
   const root = mkdtempSync(join(tmpdir(), "first-session-idempotent-"));
-  const dev = join(root, "external-dev");
+  const dev = join(realpathSync(root), "external-dev");
   try {
     execFileSync("git", ["-C", root, "init", "-b", "main"], { stdio: "ignore" });
     execFileSync("git", ["-C", root, "config", "user.email", "test@example.invalid"]);
@@ -494,7 +503,7 @@ test("reuses an existing external dev worktree and verifies its lead tab", () =>
 
 test("preserves the active tab in an existing Herdr workspace", () => {
   const root = mkdtempSync(join(tmpdir(), "first-session-root-tab-"));
-  const dev = join(root, "external-dev");
+  const dev = join(realpathSync(root), "external-dev");
   try {
     execFileSync("git", ["-C", root, "init", "-b", "main"], { stdio: "ignore" });
     execFileSync("git", ["-C", root, "config", "user.email", "test@example.invalid"]);
@@ -538,7 +547,7 @@ test("preserves the active tab in an existing Herdr workspace", () => {
 
 test("preserves the root tab when bootstrap verification fails", () => {
   const root = mkdtempSync(join(tmpdir(), "first-session-failed-response-"));
-  const dev = join(root, "external-dev");
+  const dev = join(realpathSync(root), "external-dev");
   try {
     execFileSync("git", ["-C", root, "init", "-b", "main"], { stdio: "ignore" });
     execFileSync("git", ["-C", root, "config", "user.email", "test@example.invalid"]);
