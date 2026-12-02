@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Test Discovery (`scripts/test-all.mjs`, `package.json`)**: `npm test` ran a hand-maintained list of 31 files while the repository tracks 33 test files, so `scripts/graph-plan-rust.test.mjs` and `skills/pi-herdr-orchestrator/scripts/execution-graph.test.mjs` never executed and any new test file was silently excluded. The test command now discovers every tracked or untracked `*.test.mjs` through `git ls-files` and passes the full list to `node --test`; `scripts/test-all.test.mjs` fails when a tracked test file is not discovered.
+
 ## [1.8.2] - 2026-12-02
 
 ### Fixed
