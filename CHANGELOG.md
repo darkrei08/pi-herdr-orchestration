@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.8.1] - 2026-12-02
+
+### Fixed
+- **Cross-Platform Path Comparison (`scripts/first-session-bootstrap.mjs`)**: the first-session verification compared the pane's echoed `pwd` with the native `resolve()` spelling, so a forward-slash worktree path (what Git itself reports on Windows) never matched, and the prompt poll consumed its whole 60s deadline before reporting a false negative. The echoed text and the expected path are now normalized (separators and case) before the containment check.
+
 ## [1.8.0] - 2026-12-02
 
 ### Added
