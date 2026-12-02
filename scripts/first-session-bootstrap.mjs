@@ -392,18 +392,24 @@ function existingLead(run, workspaceId, cwd, label, agent, timeoutMs) {
   return { tabId: candidate.tab_id, paneId: pane.pane_id, agent: existingAgent, reused: true };
 }
 
+// A shell prints the path in its own form (Git Bash: /d/repo, PowerShell: D:\repo),
+// so compare the echoed text and the expected path on the same normalized shape.
+function responseHasPath(response, cwd) {
+  const normalized = process.platform === "win32" ? response.replaceAll("\\", "/").toLowerCase() : response;
+  return normalized.includes(canonicalPath(cwd));
+}
+
 function responseHasBranch(response, branch) {
   return response.split("\n").some((line) => line.split(/[│┃]/, 1)[0].trim() === branch);
 }
 
 function verifyBootstrap(cwd, paneOutput, responseOutput, tabVerification) {
   const branch = git(cwd, ["branch", "--show-current"]).trim();
-  const pwd = resolve(cwd);
   const observedPane = terminalText(paneOutput);
   const observedResponse = terminalText(responseOutput);
   const marker = observedPane.includes(UI_MARKER);
   return {
-    pwd: observedResponse.includes(pwd),
+    pwd: responseHasPath(observedResponse, cwd),
     branch: branch === "dev" && responseHasBranch(observedResponse, "dev"),
     marker,
     tui: marker,
@@ -435,7 +441,7 @@ function readPromptResponse(run, paneId, cwd, token, baselineRevision, baselineO
     const fresh = (current?.revision ?? 0) > baselineRevision || !baselineOutput.includes(token);
     if (fresh && start >= 0 && end > start) {
       response = text.slice(start + token.length, end);
-      if (response.includes(resolve(cwd)) && responseHasBranch(response, "dev")) return { pane, response };
+      if (responseHasPath(response, cwd) && responseHasBranch(response, "dev")) return { pane, response };
     }
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(250, Math.max(1, deadline - Date.now())));
   }
