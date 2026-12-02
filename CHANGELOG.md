@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-02
+
+### Added
+- **Repository-Wide Bootstrap (`scripts/first-session-bootstrap.mjs`, `scripts/init-repositories.mjs`)**: initialization is generalized from one repository to any repository. Per-repository tab and lead identity are derived, linked worktrees are deduplicated by common Git directory, an external dev worktree is reused only when it is on the baseline, and `npm run init-repos -- --parent <dir>` scans and plans every repository under a bounded parent.
+
+### Fixed
+- **Bootstrap Baseline Gate**: one exported baseline definition and predicate now serve the guard, the single-repository initializer and the bulk wrapper: branch `main`, or a detached HEAD at `refs/remotes/origin/main`. Documentation states the same definition, so a detached baseline checkout is no longer described as refused while being accepted.
+- **Settings Preservation**: an explicit `enableFullyInspectableMode` other than `true` and an `extensionSettings` value that is not a plain object are rejected before mutation instead of being silently rewritten.
+- **Workspace Identity**: Herdr workspace reuse requires repository path identity, so a workspace with the same label in another repository is a conflict, not a match.
+- **Post-Prompt Verification**: the bootstrap re-derives HEAD and working-tree state after the lead prompt, including ignored paths, and fails with the changed paths when HEAD moved, a tracked or untracked path changed, or the lead committed. Pre-existing dirty state is not attributed to the lead, and a pass is evidence rather than trust.
+- **Skill Registry Completion**: an incomplete registry is completed instead of accepted. Catalog paths become portable, missing documented skills are appended in place, a malformed catalog row is replaced by its canonical row, and operator rows and notes stay verbatim.
+- **Dry-Run Truthfulness**: a dry run reports an unavailable or conflicting Herdr as `BLOCKED` and exits non-zero instead of printing a plan as success.
+- **Worktree Lifecycle (`scripts/worktree-factory.mjs`)**: lifecycle inspection and cleanup default to the dev baseline; `create` exits before planning when `--base` is neither `origin/main` nor `dev`; promotion re-reads the target worktree branch and HEAD immediately before the fast-forward merge; cleanup rechecks live settings against the registered branch and path.
+
+### Tests
+- **Bootstrap and Discovery (`scripts/first-session-bootstrap.test.mjs`, `scripts/init-repositories.test.mjs`, `skills/pi-herdr-orchestrator/scripts/init-repository.test.mjs`)**: 334/334 tests passing, lint clean, `check:strict` with zero required failures.
+
 ## [1.7.11] - 2026-12-01
 
 ### Fixed
