@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.8.2] - 2026-12-02
+
+### Fixed
+- **Registry Host Package Resolution (`package.json`)**: declare Pi host-provided packages as wildcard peer dependencies so registry-installed extensions resolve the same host module roots as git-installed packages.
+
 ## [1.8.1] - 2026-12-02
 
 ### Fixed

@@ -1,6 +1,6 @@
 {
   "name": "pi-herdr-orchestration",
-  "version": "1.8.1",
+  "version": "1.8.2",
   "description": "Deterministic multi-agent repository orchestration for Pi, Herdr, and AI coding agents",
   "type": "module",
   "main": "skills/pi-herdr-orchestrator/scripts/check-environment.mjs",
@@ -75,6 +75,13 @@
   },
   "author": "darkrei08",
   "license": "MIT",
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-agent-core": "*",
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*",
+    "typebox": "*"
+  },
   "files": [
     ".pi/pi-extensible-workflows/settings.json",
     "CHANGELOG.md",
