@@ -15,9 +15,13 @@ npx skills add darkrei08/pi-herdr-orchestration --skill pi-herdr-orchestrator --
 node skills/pi-herdr-orchestrator/scripts/bootstrap-dependencies.mjs
 node skills/pi-herdr-orchestrator/scripts/bootstrap-dependencies.mjs --apply
 
-# 3. Initialize the target repository
+# 3. Initialize and bootstrap one existing Git repository with origin/main
 node skills/pi-herdr-orchestrator/scripts/init-repository.mjs
-node skills/pi-herdr-orchestrator/scripts/init-repository.mjs --apply
+node skills/pi-herdr-orchestrator/scripts/init-repository.mjs --apply --bootstrap
+
+# Or initialize every deduplicated repository under a bounded parent directory
+node scripts/init-repositories.mjs --parent /path/to/repos
+node scripts/init-repositories.mjs --parent /path/to/repos --apply --bootstrap
 ```
 
 The bootstrap defaults to a read-only dry run. `--apply` is required for mutations. It prints a compact plan, detects commands and configuration before installing, inherits stdio for real installers, and exits nonzero only for an apply-time command failure or required postcondition failure. It covers Gentle AI/Engram, Guardian Angel and Herdr in addition to the context and reduction tools. It refuses the full Wizard-AI setup when Gentle or PiWorkflow already owns an overlapping responsibility.
@@ -26,15 +30,17 @@ The bootstrap defaults to a read-only dry run. `--apply` is required for mutatio
 
 Every repository managed by Pi Herdr Orchestrator must be initialized using `init-repository.mjs --apply`. This script provisions:
 
-- **Git Baseline:** Ensures a Git repository exists on branch `main` and creates `.worktrees/`.
+- **Git Baseline:** A checkout is on the baseline when its branch is main, or its HEAD is detached at refs/remotes/origin/main; anything else is not the baseline and is refused before mutation. Non-Git directories are initialized on branch `main`; existing Git repositories report the actual branch or commit when refused. Creates `.worktrees/` after this baseline check.
 - **Gitignore Policies:** Ensures `.worktrees/`, `.codegraph/`, and `.atl/` are excluded from Git.
 - **Engram Memory Identity:** Establishes `.git/engram-project-identity.json` with a dedicated UUID and project name so memories are strictly scoped.
 - **Guardian Angel Gate:** Generates `.gga` configuration and baseline repository `AGENTS.md` guidelines.
 - **CodeGraph:** Optionally creates a worktree-local `.codegraph` index when explicitly requested.
 - **Token Compression:** Deploys local `sqz` and `rtk` hooks to compress terminal and tool outputs.
 - **Herdr Workspace:** Registers a named Herdr workspace pointing to the repository path and uses it for ordered workflow dispatch when fully inspectable mode is active.
-- **PiWorkflow + Herdr transport:** Writes trusted `.pi/pi-extensible-workflows/settings.json` with `extensionSettings.herdr.enableFullyInspectableMode: true`, preserving existing settings so workflow agents launch as ordered numbered tabs. A runtime that reports sibling panes or local sessions keeps that identity and makes no ordering claim.
-- **Skill Registry:** Renders `.atl/skill-registry.md` to catalog all accessible agent skills.
+- **PiWorkflow + Herdr transport:** Writes trusted `.pi/pi-extensible-workflows/settings.json` with `extensionSettings.herdr.enableFullyInspectableMode: true`, preserving existing settings so workflow agents launch as ordered numbered tabs. Invalid existing settings block `--bootstrap` without rewriting them. An explicitly present `extensionSettings.herdr.enableFullyInspectableMode` value other than `true` is misconfigured and blocks initialization before any mutation; an absent value is enabled during initialization. A runtime that reports sibling panes or local sessions keeps that identity and makes no ordering claim.
+- **Workflow ownership:** Writes `.pi/workflow-owner.json` only when absent; the shared first-session bootstrap also checks this marker, and a conflicting or invalid existing owner is `BLOCKED` and remains unchanged until manual takeover approval.
+- **First-session bootstrap (`--bootstrap`):** Requires an existing Git repository with an `origin` remote and resolvable `origin/main`; it fails closed before mutation when that baseline is missing. With a valid baseline, it creates or reuses a `dev` checkout from `origin/main` (including an existing external Git worktree when the baseline is valid, but never the repository root), creates or reuses the `<repository-slug>-dev` tab with `--focus`, starts or reuses the repository-specific Pi lead, rechecks tab/workspace/pane/agent identity after prompting, verifies `pwd` and `git branch --show-current`, and checks the pane for the exact marker `↓ Jump to latest message · Ctrl+End`. The successful result records the `dev` branch, absolute worktree path, current worktree commit and publication state `NOT PUBLISHED`. A root tab created by this bootstrap is closed only after all checks pass; existing workspace tabs remain untouched, and a failed check is reported as `BLOCKED`.
+- **Skill Registry:** Renders `.atl/skill-registry.md` to catalog all accessible agent skills using the project-relative path and the current user's home directory, rather than a Linux-specific absolute path. An existing registry is completed to that catalog: a catalog row with a non-portable path is rewritten to the portable locator, missing catalog skills are appended after the existing table, and rows the operator added stay verbatim and in place. The status line reports how many paths were rewritten and how many skills were appended; a registry that already matches is left untouched.
 
 ## Ownership and managers
 

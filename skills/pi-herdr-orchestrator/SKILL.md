@@ -19,7 +19,7 @@ Act as the control session for the current repository. Respect the user's actual
 1. Read repository instructions (`AGENTS.md` and project documentation), identify the requested scope, and inspect Git state before edits.
 2. Discover Pi, PiWorkflow, Pi compaction extensions, Gentle AI/Engram, Wizard-AI, Guardian Angel, Herdr, the issue/PR provider CLI, Docker/Compose, browser tools, installed skills (Engineering Excellence, Matt Pocock, Gentle AI, project-local), runtimes and checks. Herdr core, the socket-API protocol, the desktop client presence and the Heeler plugin/host-helper are detected read-only, with the upstream ownership boundary in [clients.md](references/clients.md). Classify them as installed, missing or incompatible; run `node skills/pi-herdr-orchestrator/scripts/check-environment.mjs --strict` (or `npm run check:strict`) when available. See [bootstrap.md](references/bootstrap.md) and [dependencies.md](references/dependencies.md).
 3. If missing runtimes, tools, or skill suites are detected, report the exact missing prerequisites and ask the operator before running the dependency bootstrap: `node scripts/bootstrap-dependencies.mjs --apply` (or `npm run bootstrap:apply`). Never install runtimes, CLI tools, or global skill suites without that explicit authorization. When authorized, the bootstrap respects compaction ownership (preserving `pi-codex-context`) and prevents overlapping manager components.
-4. **Mandatory Per-Repository Initialization:** After explicit operator authorization for repository initialization, every repository or project managed by this orchestrator must be initialized before task execution by running `node scripts/init-repository.mjs --apply` (or `npm run init-repo:apply`). If authorization is absent, report `BLOCKED` and do not apply changes. This ensures:
+4. **Mandatory Per-Repository Initialization:** After explicit operator authorization for repository initialization, every repository or project managed by this orchestrator must be initialized before task execution by running `node scripts/init-repository.mjs --apply --bootstrap` (or `npm run init-repo:apply -- --bootstrap`); use `node scripts/init-repositories.mjs --parent <directory> --apply --bootstrap` for a bounded set of repositories. If authorization is absent, report `BLOCKED` and do not apply changes. This ensures:
    - Git repository baseline and branch detection.
    - Isolated `.worktrees/` directory materialization and entry in `.gitignore`.
    - Engram project-scoped memory identity (`.git/engram-project-identity.json`).
@@ -27,6 +27,7 @@ Act as the control session for the current repository. Respect the user's actual
    - Optional worktree-local CodeGraph indexing when `--codegraph` is requested.
    - Context and output reduction hooks via `sqz` and `rtk`.
    - Herdr workspace registration (`herdr workspace create`) as the ordered host for numbered, labeled workflow agent tabs.
+   - A repository-wide `dev` checkout from `origin/main`, `.pi/workflow-owner.json`, and a verified focused `<repository-slug>-dev` Pi lead tab when `--bootstrap` is requested.
    - Skill registry indexing (`.atl/skill-registry.md`).
 5. If Wizard-AI is installed or the repository exposes it, discover its context stack and compatibility layer. See [wizard-ai.md](references/wizard-ai.md).
 6. If installed, use Guardian Angel (GGA) as a provider-agnostic commit/PR quality gate after tests and before `READY`. See [guardian-angel.md](references/guardian-angel.md).
@@ -47,14 +48,14 @@ When PiWorkflow is available, invoke a named workflow (`name` plus `script`) wit
 ```javascript
 const mcpExtensions = ["!*", "builtin:codemode", "builtin:tool-search", "builtin:mcp"];
 const results = await parallel("dispatch", {
-  scout: () => agent("Map the repository and return evidence.", {
+  scout: () => agent("Ticket B1. Scope: discover the implementation path and existing checks for the requested behavior. Allowed files: none (read-only). Forbidden: writing any file, all repository changes, and git add, commit, merge, push, tag, branch deletion, or worktree removal. Verify exactly with: git status --short && find src/ test/ -maxdepth 2 -type f. Report back with findings, relevant paths, command results, test evidence, and an explicit NOT RUN statement for anything not run.", {
     role: "scout",
     label: "#1 [CHIEF/SCOUT] Discovery",
     skills: ["!*", "pi-herdr-orchestrator", "engineering-excellence", "diagnosing-bugs"],
     extensions: mcpExtensions,
     worktree: "scout",
   }),
-  build: () => agent("Implement the bounded task and verify it.", {
+  build: () => agent("Ticket B2. Scope: implement the bounded behavior change in the selected module. Allowed files: src/parser.js and test/parser.test.js. Forbidden: every other file, including src/other.js, docs/**, and configuration files, plus git add, commit, merge, push, tag, branch deletion, or worktree removal. Verify exactly with: npm test && npm run lint && git diff --check. Report back with changed files, line ranges, command results, test evidence, and an explicit NOT RUN statement for anything not run.", {
     role: "developer",
     label: "#2 [CHIEF/BUILD] Implementation",
     skills: ["!*", "pi-herdr-orchestrator", "engineering-excellence", "tdd"],
