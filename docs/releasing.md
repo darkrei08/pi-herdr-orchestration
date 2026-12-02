@@ -45,6 +45,22 @@ npm trust list "$(node -p "require('./package.json').name")"
 
 Do not create a bypass-2FA granular access token for this. GitHub's npm security changes restrict those tokens for account/package management and are deprecating their use for direct publishing; OIDC is the durable path.
 
+## Branch protection
+
+`main` and `dev` are protected on GitHub so the policy above is enforced by the host, not by habit. Both carry the same rules:
+
+- required status checks `test (ubuntu-latest)`, `test (macos-latest)` and `test (windows-latest)`, with "Require branches to be up to date before merging";
+- no force push, no branch deletion;
+- linear history is not required, because a deliberate `--no-ff` merge from `dev` to `main` is allowed;
+- administrators keep the bypass, because the documented release path is a direct fast-forward of `dev` into `main` after the checks pass. Tighten this to PR-only by setting `enforce_admins` to `true` and requiring pull request reviews; do that only together with a change to this runbook.
+
+Reproduce or audit the settings with:
+
+```bash
+gh api repos/OWNER/REPOSITORY/branches/main/protection
+gh api repos/OWNER/REPOSITORY/branches/dev/protection
+```
+
 ## Normal releases
 
 The integration branch is `dev` and the release branch is `main`. A release is the moment `dev` becomes `main`; before that moment nothing on `main` may exist that `dev` lacks.
