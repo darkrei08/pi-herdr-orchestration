@@ -6,6 +6,9 @@ import { join } from "node:path";
 import test from "node:test";
 import { assertBootstrapBaseline, BOOTSTRAP_BASELINE_DEFINITION, bootstrapRepository, buildBootstrapPlan, buildDevWorktreePlan, buildTabLabel, UI_MARKER } from "./first-session-bootstrap.mjs";
 
+// Windows cannot spawn the extensionless /bin/sh shim these tests install on PATH.
+const shimSkip = process.platform === "win32" ? "Windows cannot spawn an extensionless /bin/sh PATH shim" : false;
+
 function configureWorkflowSettings(root, value = { extensionSettings: { herdr: { enableFullyInspectableMode: true } } }) {
   mkdirSync(join(root, ".pi", "pi-extensible-workflows"), { recursive: true });
   writeFileSync(join(root, ".pi", "pi-extensible-workflows", "settings.json"), `${JSON.stringify(value)}\n`);
@@ -161,7 +164,7 @@ test("assertBootstrapBaseline rejects non-main and detached-elsewhere checkouts"
   }
 });
 
-test("standalone bootstrap refuses a same-label foreign workspace before mutation", () => {
+test("standalone bootstrap refuses a same-label foreign workspace before mutation", { skip: shimSkip }, () => {
   const root = mkdtempSync(join(tmpdir(), "first-session-workspace-conflict-"));
   const binDir = mkdtempSync(join(tmpdir(), "first-session-workspace-conflict-bin-"));
   const foreign = join(root, "foreign-checkout");
