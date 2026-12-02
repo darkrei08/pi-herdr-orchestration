@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Documentation
+- **Dependency Pins (`README.md`)**: the README pinned `pi-extensible-workflows` v6.3.0 and `@piewf/pi-ext-roles` v0.2.0 while the installed runtime resolves 6.4.0 and 0.2.1, and the roles section named a preparation hook (`registerRolePreparationHook`) that the package does not export. The pins now match the installed versions and the adapter is described as the isolated `@piewf/pi-ext-roles/workflow` export that registers `agentPreparationHooks.roles`.
+
 ## [1.8.2] - 2026-12-02
 
 ### Fixed
