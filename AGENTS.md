@@ -13,13 +13,30 @@ Local commit creation and remote publication are separate phases. Create one cle
 
 Record the branch, worktree path, commit, checks, and publication state for each work unit. Preserve unrelated dirty trees, worktrees, hooks, and local configuration. This inventory must support later review of commits, PRs, and issues without requiring immediate push or merge.
 
+## Branch, worktree and release policy
+
+Every Pi session, including one started from Herdr, starts from the `dev` integration baseline. Work happens in a separate worktree on a task branch; nothing is committed straight onto `dev` from a shared checkout.
+
+1. `main` never contains a commit absent from `dev`. A non-empty `git log dev..main` is a defect, not a difference of opinion.
+2. Every task starts from `origin/dev` in its own worktree and its own branch. No branch is ever checked out in two worktrees.
+3. A task branch is rebased on `origin/dev` before merge. A released commit is never rebased and a published tag is never moved.
+4. A task branch merges into `dev` only after that branch's checks pass, and `dev` requires a baseline that contains `origin/dev`.
+5. `dev` reaches `main` only by fast-forward or by an explicit `--no-ff` merge commit. Never squash and never rebase-merge `dev` into `main`.
+6. `main` and `dev` are protected: required checks, no force push, no deletion.
+7. The version bump and the `CHANGELOG.md` entry are made on `dev` before the release merge, never on `main`.
+8. A release tag is annotated, named `vX.Y.Z`, created on `main` after the merge, and equal to `package.json`. The release workflow verifies the pair.
+9. Publishing runs only from the tag-triggered workflow. A normal release never runs a local `npm publish`; the single documented exception is the one-time package bootstrap for a package npm does not know yet, described in `docs/releasing.md`.
+10. An urgent fix on `main` is merged back into `dev` in the same session, and `git log dev..main` is asserted empty afterwards.
+
+Local commit creation and remote publication stay separate phases: a task branch is committed locally once its checks pass, and push, pull request, merge to `dev`, merge to `main` and issue closure happen only on an explicit publication decision. A session that is told to publish performs the merges in that order and verifies each one before the next.
+
 ## Master orchestration
 
-When coordinating repository work, act as `[MASTER] Pi Herdr Orchestrator` and use GitHub issue #90 as the work map. Keep the master worktree control-only: do not write code there. Start every mapped ticket from `origin/main` by creating an isolated worktree, a dedicated branch, and one child Pi session for that ticket. Every worker brief must include the ticket ID, scope, allowed files, forbidden files, verification commands, and an explicit report-back clause.
+When coordinating repository work, act as `[MASTER] Pi Herdr Orchestrator` and use GitHub issue #90 as the work map. Keep the master worktree control-only: do not write code there. Start every mapped ticket from `origin/dev` by creating an isolated worktree, a dedicated branch, and one child Pi session for that ticket. Every worker brief must include the ticket ID, scope, allowed files, forbidden files, verification commands, and an explicit report-back clause.
 
 ### Goal ticket execution
 
-When Goal-based targeted execution is requested, create one child `P agent` for each approved ticket. Put the exact `Pain Header` in every P agent brief and state that the work is measured against `main`. Give each ticket its own worktree and dedicated branch created from `origin/main`; keep the branch in `DEVELOPMENT` with the next action `waiting for explicit merge authorization` after verification. The master records the ticket, agent, branch, worktree and checks. A P agent never merges, publishes, deletes its branch or removes its worktree; merge happens only after a separate explicit authorization.
+When Goal-based targeted execution is requested, create one child `P agent` for each approved ticket. Put the exact `Pain Header` in every P agent brief and state that the work is measured against `dev`. Give each ticket its own worktree and dedicated branch created from `origin/dev`; keep the branch in `DEVELOPMENT` with the next action `waiting for explicit merge authorization` after verification. The master records the ticket, agent, branch, worktree and checks. A P agent never merges, publishes, deletes its branch or removes its worktree; merge happens only after a separate explicit authorization.
 
 <!-- BEGIN sqz-agents-guidance (auto-installed by sqz init; remove this block to disable) -->
 

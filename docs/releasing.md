@@ -15,11 +15,11 @@ The current package identity is the unscoped `pi-herdr-orchestration`. Do not ru
    ```
 
    `npm auth login` is not a login command; `npm auth` is an alias for package-owner operations.
-3. Ensure the intended package name and version are committed on the release branch. The workflow rejects a tag that does not equal `v<package.json version>`.
+3. Ensure the intended package name and version are committed on `dev` before the release merge. The workflow rejects a tag that does not equal `v<package.json version>`.
 
-## Package bootstrap
+## Package bootstrap (one-time exception)
 
-npm requires the package to exist before a trusted publisher can be configured. Bootstrap the first version once from a clean, reviewed release checkout using the interactive npm login above:
+npm requires the package to exist before a trusted publisher can be configured, so the first version of a new package is the single documented exception to the rule that publishing runs only from the tag-triggered workflow. For `pi-herdr-orchestration` this step is already complete and must not be repeated. Bootstrap a first version once, from a clean, reviewed release checkout using the interactive npm login above:
 
 ```bash
 PACKAGE=$(node -p "require('./package.json').name")
@@ -28,6 +28,8 @@ npm pack --dry-run
 npm publish --access public
 npm view "$PACKAGE@$VERSION" version
 ```
+
+This one-time bootstrap is the only local `npm publish` this repository permits, and it exists only because npm cannot grant a trusted publisher to a package that does not exist yet. Every later release publishes from the tag-triggered workflow.
 
 After the first version is visible, configure GitHub Actions as the trusted publisher. This command requires npm 11.15+, account-level 2FA, and write access:
 
@@ -45,8 +47,10 @@ Do not create a bypass-2FA granular access token for this. GitHub's npm security
 
 ## Normal releases
 
-1. Update `package.json` and `CHANGELOG.md` on a clean reviewed branch.
-2. Run the repository checks:
+The integration branch is `dev` and the release branch is `main`. A release is the moment `dev` becomes `main`; before that moment nothing on `main` may exist that `dev` lacks.
+
+1. Update `package.json` and `CHANGELOG.md` on `dev`, through a task worktree and a task branch merged into `dev` after that branch's checks pass.
+2. Run the repository checks on the merged `dev` commit:
 
    ```bash
    npm test
@@ -55,8 +59,17 @@ Do not create a bypass-2FA granular access token for this. GitHub's npm security
    git diff --check
    ```
 
-3. Merge the reviewed change to `main`.
-4. Create and push an annotated tag matching the package version:
+3. Assert the integration branch contains the release branch:
+
+   ```bash
+   git fetch origin
+   git log --oneline origin/dev..origin/main
+   ```
+
+   Any output is a defect: reconcile it before releasing, never tag over it.
+
+4. Merge `dev` into `main` by fast-forward or an explicit `--no-ff` merge commit. Never squash and never rebase-merge `dev` into `main`: both rewrite the commits `main` is supposed to contain and orphan the release tag from `dev`.
+5. Create and push an annotated tag matching the package version:
 
    ```bash
    VERSION=$(node -p "require('./package.json').version")
@@ -64,12 +77,16 @@ Do not create a bypass-2FA granular access token for this. GitHub's npm security
    git push origin "v$VERSION"
    ```
 
-5. The workflow validates the tag/version pair, creates or updates the GitHub Release, and runs `npm publish --access public --provenance` using GitHub OIDC. No `NPM_TOKEN` secret or local publish is used for steady-state releases.
-6. Verify the public package:
+6. The workflow validates the tag/version pair, creates or updates the GitHub Release, and runs `npm publish --access public --provenance` using GitHub OIDC. No `NPM_TOKEN` secret or local publish is used for steady-state releases.
+7. Verify the public package:
 
    ```bash
    npm view "$(node -p "require('./package.json').name")@$(node -p "require('./package.json').version")" version
    ```
+
+### Hotfix releases
+
+Cut the fix in its own worktree from `origin/main`. This hotfix is the one task type that starts from the release baseline instead of `origin/dev`, because the released code must not wait for `dev`. Merge it to `main`, tag the patch release, then merge `main` back into `dev` in the same session and assert that `git log --oneline origin/dev..origin/main` prints nothing. A hotfix left only on `main` is drift, and the next release silently reverts it.
 
 ## Reusable setup for another npm project
 
@@ -81,9 +98,6 @@ npm whoami --registry=https://registry.npmjs.org/
 npm install --global 'npm@^11.15.0'
 
 PACKAGE=$(node -p "require('./package.json').name")
-VERSION=$(node -p "require('./package.json').version")
-npm pack --dry-run
-npm publish --access public
 npm trust github "$PACKAGE" \
   --file publish.yml \
   --repo OWNER/REPOSITORY \
@@ -91,6 +105,8 @@ npm trust github "$PACKAGE" \
   --yes
 npm trust list "$PACKAGE"
 ```
+
+A brand-new package still needs its first version on the registry before this trusted-publisher setup can be created. That first version is the one-time bootstrap exception documented in [Package bootstrap](#package-bootstrap-one-time-exception); after it, every version publishes from the tag-triggered workflow and never from a maintainer shell.
 
 The project's workflow must also contain:
 

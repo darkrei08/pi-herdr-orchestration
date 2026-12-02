@@ -2,13 +2,13 @@
 
 ## Baseline
 
-Use the current `origin/main` as the factory baseline. Do not branch from local `main` unless it has been deliberately reconciled with the remote baseline; compare refs with `git rev-parse main origin/main` before changing the baseline.
+Task worktrees start from `origin/dev`, the integration baseline every Pi session shares. Branch from `origin/dev`, never from a local `dev` or `main`: a local branch may be stale, and reconciling it is a separate deliberate act, not part of starting work. `origin/main` is the release baseline: it is the containment reference for cleanup and the source of hotfix branches, never the start of ordinary task work.
 
 ## Repository-wide development worktree
 
-Initialize a repository with `node scripts/init-repo.mjs --apply --bootstrap` (or initialize every deduplicated repository under an explicitly bounded parent with `node scripts/init-repositories.mjs --parent <directory> --apply --bootstrap`). The initializer creates or reuses `.worktrees/dev` on the shared `dev` branch from `origin/main`, enables fully inspectable Herdr transport, writes `.pi/workflow-owner.json`, and verifies the `<repository-slug>-dev` Pi tab. It rejects a `dev` branch checked out in the repository root; an external `dev` worktree is accepted only when `origin/main` is an ancestor. The focused tab label is `<repository-slug>-dev`; the bootstrap check is blocked unless the current lead response reports `pwd` and `git branch --show-current` between a fresh nonce pair, the agent identity matches the verified pane/tab/workspace/cwd, and the pane contains the exact marker `↓ Jump to latest message · Ctrl+End`. A root tab created by this bootstrap is closed only after all checks pass; an existing workspace's active tab is never treated as that disposable root tab. Invalid PiWorkflow settings block `--bootstrap` without rewriting them. Recursive discovery deduplicates Git worktrees by common Git directory, prefers a `main` checkout over an external `dev` checkout for the initializer target, and skips managed `.worktrees` directories. Windows and Proxmox/LXC verification require their own authorized runtime checks and are not implied by this command.
+Initialize a repository with `node scripts/init-repo.mjs --apply --bootstrap` (or initialize every deduplicated repository under an explicitly bounded parent with `node scripts/init-repositories.mjs --parent <directory> --apply --bootstrap`). The initializer creates or reuses `.worktrees/dev` on the shared `dev` branch from `origin/main`, enables fully inspectable Herdr transport, writes `.pi/workflow-owner.json`, and verifies the `<repository-slug>-dev` Pi tab. Creating the `dev` worktree from `origin/main` is what establishes the integration branch; it is not a task baseline and does not relax the rule that task work starts from `origin/dev`. It rejects a `dev` branch checked out in the repository root; an external `dev` worktree is accepted only when `origin/main` is an ancestor. The focused tab label is `<repository-slug>-dev`; the bootstrap check is blocked unless the current lead response reports `pwd` and `git branch --show-current` between a fresh nonce pair, the agent identity matches the verified pane/tab/workspace/cwd, and the pane contains the exact marker `↓ Jump to latest message · Ctrl+End`. A root tab created by this bootstrap is closed only after all checks pass; an existing workspace's active tab is never treated as that disposable root tab. Invalid PiWorkflow settings block `--bootstrap` without rewriting them. Recursive discovery deduplicates Git worktrees by common Git directory, prefers a `main` checkout over an external `dev` checkout for the initializer target, and skips managed `.worktrees` directories. Windows and Proxmox/LXC verification require their own authorized runtime checks and are not implied by this command.
 
-Task worktrees may then start from `dev` when the task is part of the stabilized development stream:
+Task worktrees start from `origin/dev`, the shared integration baseline:
 
 ```bash
 npm run worktree:create -- runtime-fix
@@ -35,7 +35,7 @@ Create it before the first write:
 
 ```bash
 npm run worktree:create -- runtime-fix
-# task branches default to the shared dev integration branch; use --base origin/main only for a deliberate baseline fork
+# task branches start from origin/dev, the shared integration branch; use --base origin/main only for a deliberate hotfix or baseline fork
 ```
 
 Then create or assign the dedicated Pi/Herdr session with this worktree as its `cwd`; pass its session and pane IDs to `status --session <id> --pane <id>`. The script verifies the base ref exists and delegates to `git worktree add -b ... dev` by default; pass `--base origin/main` only for a deliberate baseline fork. Never write into the root worktree or into another agent's worktree.

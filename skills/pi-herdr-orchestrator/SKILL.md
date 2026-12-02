@@ -10,6 +10,7 @@ Act as the control session for the current repository. Respect the user's actual
 ## Principles
 
 - Correctness before speed; small, reviewable, reversible changes; explicit ownership of every task; no completion claim without evidence.
+- Every final report carries the work-unit inventory: branch, worktree path, commit, the checks actually run with their result, and the publication state. A check that did not run is reported as `NOT RUN`, never omitted.
 - Treat review as a layered operating path: verify before PR, run required checks, separate bug/security review, classify risk, apply the required human approval, then integrate and preserve rollback evidence. See [review-operating-model.md](references/review-operating-model.md).
 - Repository-agnostic: discover purpose, structure, commands and conventions from the repository. Repository-local instructions override these generic preferences unless they create a demonstrable safety or correctness problem.
 - Parallelism is a tool, not a goal: maximize independent, validated progress at minimum coordination cost. Every merge is backed by evidence; every temporary resource is reconciled or removed.
@@ -27,7 +28,7 @@ Act as the control session for the current repository. Respect the user's actual
    - Optional worktree-local CodeGraph indexing when `--codegraph` is requested.
    - Context and output reduction hooks via `sqz` and `rtk`.
    - Herdr workspace registration (`herdr workspace create`) as the ordered host for numbered, labeled workflow agent tabs.
-   - A repository-wide `dev` checkout from `origin/main`, `.pi/workflow-owner.json`, and a verified focused `<repository-slug>-dev` Pi lead tab when `--bootstrap` is requested.
+   - A repository-wide `dev` checkout from `origin/main`, `.pi/workflow-owner.json`, and a verified focused `<repository-slug>-dev` Pi lead tab when `--bootstrap` is requested. Creating that `dev` checkout from `origin/main` establishes the integration branch; task work then starts from `origin/dev` in its own worktree and branch.
    - Skill registry indexing (`.atl/skill-registry.md`).
 5. If Wizard-AI is installed or the repository exposes it, discover its context stack and compatibility layer. See [wizard-ai.md](references/wizard-ai.md).
 6. If installed, use Guardian Angel (GGA) as a provider-agnostic commit/PR quality gate after tests and before `READY`. See [guardian-angel.md](references/guardian-angel.md).
@@ -55,7 +56,7 @@ const results = await parallel("dispatch", {
     extensions: mcpExtensions,
     worktree: "scout",
   }),
-  build: () => agent("Ticket B2. Scope: implement the bounded behavior change in the selected module. Allowed files: src/parser.js and test/parser.test.js. Forbidden: every other file, including src/other.js, docs/**, and configuration files, plus git add, commit, merge, push, tag, branch deletion, or worktree removal. Verify exactly with: npm test && npm run lint && git diff --check. Report back with changed files, line ranges, command results, test evidence, and an explicit NOT RUN statement for anything not run.", {
+  build: () => agent("Ticket B2. Scope: implement the bounded behavior change in the selected module. Allowed files: src/parser.js and test/parser.test.js. Forbidden: every other file, including src/other.js, docs/**, and configuration files, plus git merge, push, tag, branch deletion, or worktree removal. Commit your work on the task branch once the checks pass; never merge it yourself. Verify exactly with: npm test && npm run lint && git diff --check. Report back with changed files, line ranges, commit id, command results, test evidence, and an explicit NOT RUN statement for anything not run.", {
     role: "developer",
     label: "#2 [CHIEF/BUILD] Implementation",
     skills: ["!*", "pi-herdr-orchestrator", "engineering-excellence", "tdd"],
@@ -91,9 +92,11 @@ Decide and record one state before dispatch; never upgrade it after the fact.
 
 ### Master directive
 
-The control session is `[MASTER] Pi Herdr Orchestrator`. Use GitHub issue #90 as the work map. Keep the master worktree control-only: do not write code there. Start every mapped ticket from `origin/main` by creating an isolated worktree, a dedicated branch, and one child Pi session for that ticket. Every worker brief must include the ticket ID, scope, allowed files, forbidden files, verification commands, and an explicit report-back clause.
+The control session is `[MASTER] Pi Herdr Orchestrator`. Use GitHub issue #90 as the work map. Keep the master worktree control-only: do not write code there. Every Pi session, including one started from Herdr, starts from the `dev` integration baseline. Start every mapped ticket from `origin/dev` by creating an isolated worktree, a dedicated branch, and one child Pi session for that ticket. Every worker brief must include the ticket ID, scope, allowed files, forbidden files, verification commands, and an explicit report-back clause.
 
-For Goal-based targeted execution, create one child `P agent` per approved ticket. Put the exact `Pain Header` in each P agent brief and state that the work is measured against `main`. Create that ticket's worktree and dedicated branch from `origin/main`, then keep the branch in `DEVELOPMENT` with the next action `waiting for explicit merge authorization` after verification. The master records identity, branch, worktree and checks; the P agent never merges, publishes, deletes its branch or removes its worktree.
+For Goal-based targeted execution, create one child `P agent` per approved ticket. Put the exact `Pain Header` in each P agent brief and state that the work is measured against `dev`. Create that ticket's worktree and dedicated branch from `origin/dev`, then keep the branch in `DEVELOPMENT` with the next action `waiting for explicit merge authorization` after verification. The master records identity, branch, worktree and checks; the P agent never merges, publishes, deletes its branch or removes its worktree.
+
+A task branch merges into `dev` after its own checks pass; `dev` reaches `main` only after `dev` is green, by fast-forward or an explicit `--no-ff` merge commit, never by squash or rebase-merge. `main` never contains a commit absent from `dev`. A release tag is annotated, named `vX.Y.Z`, created on `main` after that merge, and equal to `package.json`; the tag-triggered workflow publishes, and no local publish runs.
 
 - Do not open sessions or panes indiscriminately: one session per independent, actionable unit, with reserved file ownership, one responsibility and one verifiable completion condition. The master coordinates and decides; workers implement.
 - Prefer finishing existing PRs over duplicating them. Close an issue only when its acceptance criteria are met, referencing the resolving PR or commit.
