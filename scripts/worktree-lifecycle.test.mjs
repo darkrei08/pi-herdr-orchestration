@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { createIsolatedCommitCandidate, fixtureGit } from "./isolated-commit-fixture.mjs";
-import { canonicalPath, parseWorktreeEntries } from "./worktree-factory.mjs";
+import { canonicalPath, inspectWorktreeLifecycle, parseWorktreeEntries } from "./worktree-factory.mjs";
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "worktree-factory.mjs");
 const SLUG = "lifecycle-candidate";
@@ -295,6 +295,19 @@ test("cleanup --delete-branch never removes a remote branch", () => {
   }
 });
 
+test("create refuses a base that is not origin/main or dev before mutating", () => {
+  const f = fixture();
+  try {
+    const before = fixtureGit(f.root, ["worktree", "list", "--porcelain"]);
+    const result = runCli(["create", "invalid-base-candidate", "--root", f.root, "--base", f.branch, "--settings", f.settings]);
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /requires --base origin\/main/);
+    assert.equal(fixtureGit(f.root, ["worktree", "list", "--porcelain"]), before);
+  } finally {
+    cleanup(f.root);
+  }
+});
+
 test("cleanup refuses a self-referential base", () => {
   const f = fixture();
   try {
@@ -337,6 +350,132 @@ test("merge-check reports conflicts for diverged branches", () => {
     assert.deepEqual(result.blockers, ["merge tree reported conflicts or invalid refs"]);
   } finally {
     cleanup(f.root);
+  }
+});
+
+test("programmatic lifecycle inspection defaults to dev for task worktrees", () => {
+  const root = mkdtempSync(join(tmpdir(), "worktree-default-lifecycle-"));
+  const task = join(root, "task");
+  const settings = join(root, "settings.json");
+  const slug = "default-lifecycle";
+  try {
+    fixtureGit(root, ["init", "-b", "main"]);
+    writeFileSync(join(root, "README.md"), "# default lifecycle\n");
+    fixtureGit(root, ["add", "README.md"]);
+    fixtureGit(root, ["commit", "-m", "baseline"]);
+    fixtureGit(root, ["branch", "origin/main"]);
+    fixtureGit(root, ["checkout", "-b", "dev"]);
+    writeFileSync(join(root, "dev.txt"), "dev\n");
+    fixtureGit(root, ["add", "dev.txt"]);
+    fixtureGit(root, ["commit", "-m", "dev baseline"]);
+    fixtureGit(root, ["worktree", "add", "-b", `worktree/${slug}`, task, "dev"]);
+    writeFileSync(settings, "{}\n");
+
+    const state = inspectWorktreeLifecycle({ slug, root, settingsPath: settings });
+
+    assert.equal(state.base, "dev");
+    assert.equal(state.pending, 0);
+    assert.equal(state.ancestor, true);
+    assert.deepEqual(state.blockers, []);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test("authorized promotion fast-forwards a task branch through dev to main", () => {
+  const root = mkdtempSync(join(tmpdir(), "worktree-promotion-"));
+  const task = join(root, "task");
+  try {
+    fixtureGit(root, ["init", "-b", "main"]);
+    writeFileSync(join(root, "README.md"), "# promotion\n");
+    fixtureGit(root, ["add", "-A"]);
+    fixtureGit(root, ["commit", "-m", "baseline"]);
+    fixtureGit(root, ["branch", "origin/main"]);
+    fixtureGit(root, ["branch", "dev"]);
+    fixtureGit(root, ["worktree", "add", "-b", "worktree/promotion", task, "dev"]);
+    writeFileSync(join(task, "change.txt"), "task\n");
+    fixtureGit(task, ["add", "change.txt"]);
+    fixtureGit(task, ["commit", "-m", "task"]);
+    fixtureGit(root, ["worktree", "remove", task]);
+    const intoDev = runCli(["promote", "--root", root, "--source", "worktree/promotion", "--target", "dev", "--apply"]);
+    assert.equal(intoDev.status, 0, intoDev.stderr);
+    const intoMain = runCli(["promote", "--root", root, "--source", "dev", "--target", "main", "--apply"]);
+    assert.equal(intoMain.status, 0, intoMain.stderr);
+    assert.equal(fixtureGit(root, ["rev-parse", "main"]), fixtureGit(root, ["rev-parse", "worktree/promotion"]));
+  } finally {
+    cleanup(root);
+  }
+});
+
+test("promotion refuses when the target worktree switches branch after inspection", () => {
+  const root = mkdtempSync(join(tmpdir(), "worktree-promotion-switch-"));
+  const bin = mkdtempSync(join(tmpdir(), "worktree-promotion-bin-"));
+  const marker = join(bin, "switched");
+  try {
+    fixtureGit(root, ["init", "-b", "main"]);
+    writeFileSync(join(root, "README.md"), "# promotion switch\n");
+    fixtureGit(root, ["add", "-A"]);
+    fixtureGit(root, ["commit", "-m", "baseline"]);
+    fixtureGit(root, ["branch", "other"]);
+    fixtureGit(root, ["checkout", "-q", "-b", "dev"]);
+    writeFileSync(join(root, "dev-only.txt"), "dev\n");
+    fixtureGit(root, ["add", "dev-only.txt"]);
+    fixtureGit(root, ["commit", "-m", "dev work"]);
+    fixtureGit(root, ["checkout", "-q", "main"]);
+    const mainHead = fixtureGit(root, ["rev-parse", "main"]);
+    const realGit = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+    // Switch the target worktree away from main on the status call, after the
+    // listing that promotion trusts.
+    writeFileSync(join(bin, "git"), `#!/bin/sh\ncase "$*" in\n  *"status --porcelain"*)\n    if [ ! -f "${marker}" ]; then\n      touch "${marker}"\n      "${realGit}" -C "${root}" checkout -q other\n    fi\n    ;;\nesac\nexec "${realGit}" "$@"\n`);
+    chmodSync(join(bin, "git"), 0o755);
+    const result = spawnSync(process.execPath, [SCRIPT, "promote", "--root", root, "--source", "dev", "--target", "main", "--apply"], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+    });
+    assert.equal(result.status, 3, result.stderr);
+    assert.match(result.stderr, /switched branch or HEAD/);
+    assert.equal(fixtureGit(root, ["rev-parse", "main"]), mainHead);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(bin, { recursive: true, force: true });
+  }
+});
+
+test("rejects non-fast-forward promotion without moving main", () => {
+  const root = mkdtempSync(join(tmpdir(), "worktree-promotion-non-ff-"));
+  try {
+    fixtureGit(root, ["init", "-b", "main"]);
+    writeFileSync(join(root, "README.md"), "# non ff\n");
+    fixtureGit(root, ["add", "-A"]);
+    fixtureGit(root, ["commit", "-m", "baseline"]);
+    fixtureGit(root, ["branch", "dev"]);
+    writeFileSync(join(root, "main-only.txt"), "main\n");
+    fixtureGit(root, ["add", "main-only.txt"]);
+    fixtureGit(root, ["commit", "-m", "main only"]);
+    const mainHead = fixtureGit(root, ["rev-parse", "main"]);
+    const result = runCli(["promote", "--root", root, "--source", "dev", "--target", "main", "--apply"]);
+    assert.equal(result.status, 3, result.stderr);
+    assert.match(result.stderr, /target is not an ancestor/);
+    assert.equal(fixtureGit(root, ["rev-parse", "main"]), mainHead);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test("create defaults task worktrees to the dev integration branch", () => {
+  const root = mkdtempSync(join(tmpdir(), "worktree-default-dev-"));
+  try {
+    fixtureGit(root, ["init", "-b", "main"]);
+    writeFileSync(join(root, "README.md"), "# default dev\n");
+    fixtureGit(root, ["add", "-A"]);
+    fixtureGit(root, ["commit", "-m", "baseline"]);
+    fixtureGit(root, ["branch", "origin/main"]);
+    fixtureGit(root, ["branch", "dev"]);
+    const result = runCli(["create", "default-dev", "--root", root]);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(parseWorktreeEntries(fixtureGit(root, ["worktree", "list", "--porcelain"])).find((entry) => entry.branch === "worktree/default-dev")?.path !== undefined, true);
+  } finally {
+    cleanup(root);
   }
 });
 

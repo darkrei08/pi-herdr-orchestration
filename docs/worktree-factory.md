@@ -4,6 +4,25 @@
 
 Use the current `origin/main` as the factory baseline. Do not branch from local `main` unless it has been deliberately reconciled with the remote baseline; compare refs with `git rev-parse main origin/main` before changing the baseline.
 
+## Repository-wide development worktree
+
+Initialize a repository with `node scripts/init-repo.mjs --apply --bootstrap` (or initialize every deduplicated repository under an explicitly bounded parent with `node scripts/init-repositories.mjs --parent <directory> --apply --bootstrap`). The initializer creates or reuses `.worktrees/dev` on the shared `dev` branch from `origin/main`, enables fully inspectable Herdr transport, writes `.pi/workflow-owner.json`, and verifies the `<repository-slug>-dev` Pi tab. It rejects a `dev` branch checked out in the repository root; an external `dev` worktree is accepted only when `origin/main` is an ancestor. The focused tab label is `<repository-slug>-dev`; the bootstrap check is blocked unless the current lead response reports `pwd` and `git branch --show-current` between a fresh nonce pair, the agent identity matches the verified pane/tab/workspace/cwd, and the pane contains the exact marker `↓ Jump to latest message · Ctrl+End`. A root tab created by this bootstrap is closed only after all checks pass; an existing workspace's active tab is never treated as that disposable root tab. Invalid PiWorkflow settings block `--bootstrap` without rewriting them. Recursive discovery deduplicates Git worktrees by common Git directory, prefers a `main` checkout over an external `dev` checkout for the initializer target, and skips managed `.worktrees` directories. Windows and Proxmox/LXC verification require their own authorized runtime checks and are not implied by this command.
+
+Task worktrees may then start from `dev` when the task is part of the stabilized development stream:
+
+```bash
+npm run worktree:create -- runtime-fix
+npm run worktree:status -- runtime-fix
+```
+
+Promotion is explicit and requires `--apply`; the command never pushes:
+
+```bash
+npm run worktree:promote -- --source worktree/runtime-fix --target dev --apply
+npm run worktree:promote -- --source dev --target main --apply
+npm run worktree:promote-check
+```
+
 ## One unit, one worktree
 
 One ticket or agent session gets:
@@ -16,9 +35,10 @@ Create it before the first write:
 
 ```bash
 npm run worktree:create -- runtime-fix
+# task branches default to the shared dev integration branch; use --base origin/main only for a deliberate baseline fork
 ```
 
-Then create or assign the dedicated Pi/Herdr session with this worktree as its `cwd`; pass its session and pane IDs to `status --session <id> --pane <id>`. The script verifies the base ref exists and delegates to `git worktree add -b ... origin/main`. Never write into the root worktree or into another agent's worktree.
+Then create or assign the dedicated Pi/Herdr session with this worktree as its `cwd`; pass its session and pane IDs to `status --session <id> --pane <id>`. The script verifies the base ref exists and delegates to `git worktree add -b ... dev` by default; pass `--base origin/main` only for a deliberate baseline fork. Never write into the root worktree or into another agent's worktree.
 
 ## Before merge or discard
 
@@ -42,6 +62,7 @@ The audit prints `git worktree list --porcelain`. For each path also check `git 
 The lifecycle commands extend, but do not replace, `create` and `audit`:
 
 ```bash
+npm run worktree:status -- runtime-fix
 npm run worktree:status -- runtime-fix --base origin/main
 npm run worktree:status -- runtime-fix --session <session-id> --pane <pane-id>
 npm run worktree:merge-check -- runtime-fix --base origin/main
@@ -59,7 +80,7 @@ Assumptions from the current code:
 - A `Master session` owns creation, assignment and cleanup. A task `agent` owns only its assigned work.
 - The repository Git worktree is the source of truth for branch and worktree state. TaskView and Herdr App are projections.
 - Session and pane creation/teardown and identity validation are host-owned; this repository records the supplied `--session` and `--pane` values but does not start, stop or validate sessions.
-- Merge execution and `git push` remain external, separately authorized actions. `--apply` on `merge-check` does not exist; only a read-only merge check is provided.
+- `promote --apply` is the authorized local fast-forward operation from `worktree/<slug>` to `dev` and from `dev` to `main`; it rejects non-ancestor targets immediately before applying and never pushes. `promote-check` remains the read-only `git merge-tree --write-tree origin/main dev` check. Remote publication and any merge to a remote-tracking ref remain external.
 - Live settings default to `/root/.pi/agent/settings.json`; pass `--settings PATH` for another file.
 
 The lifecycle tests create temporary Git repositories and verify dry-run, refusal, worktree removal, local branch retention, local branch deletion and session identity without touching a real remote.

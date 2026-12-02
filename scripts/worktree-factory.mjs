@@ -67,7 +67,7 @@ export function parseWorktreeBranches(porcelain) {
 const SLUG = /^[a-z0-9][a-z0-9-]{0,47}$/;
 const DEFAULT_SETTINGS = join(homedir(), ".pi/agent/settings.json");
 
-export function buildWorktreePlan(slug, root, base = "origin/main") {
+export function buildWorktreePlan(slug, root, base = "dev") {
   if (typeof slug !== "string" || !SLUG.test(slug)) throw new Error("invalid worktree slug: use lowercase letters, digits and dashes");
   const repoRoot = canonicalPath(resolve(root));
   const branch = `worktree/${slug}`;
@@ -75,6 +75,25 @@ export function buildWorktreePlan(slug, root, base = "origin/main") {
   // Native form is kept for settings matching: user settings may record the unresolved input path.
   const nativePath = resolve(root, ".worktrees", slug);
   return { branch, path, nativePath, args: ["worktree", "add", "-b", branch, path, base] };
+}
+
+export function buildDevelopmentPlan(root, base = "origin/main") {
+  if (base !== "origin/main") throw new Error("development worktree requires origin/main");
+  const repoRoot = canonicalPath(resolve(root));
+  const path = `${repoRoot}/.worktrees/dev`;
+  return { branch: "dev", path, args: ["worktree", "add", "-b", "dev", path, base] };
+}
+
+export function buildPromotionCheckPlan(source = "dev", target = "origin/main") {
+  if (source !== "dev" || target !== "origin/main") throw new Error("promotion check requires dev and origin/main");
+  return { source, target, args: ["merge-tree", "--write-tree", target, source] };
+}
+
+export function buildPromotionPlan(source, target) {
+  const taskBranch = /^worktree\/[a-z0-9][a-z0-9-]{0,47}$/;
+  const valid = (source === "dev" && target === "main") || (taskBranch.test(source) && target === "dev");
+  if (!valid) throw new Error("promotion requires worktree/<slug> -> dev or dev -> main");
+  return { source, target, check: ["merge-tree", "--write-tree", target, source] };
 }
 
 export function isRemovableWorktree({ dirty, ignored, pending, ancestor, referenced, statusChecked, headAligned }) {
@@ -145,6 +164,7 @@ export function settingsContainValue(settings, values) {
 }
 
 function recordWorktreeState(root, state, publication = null, fresh = false) {
+  const base = state.base ?? "origin/main";
   const commonDir = resolve(root, git(root, ["rev-parse", "--git-common-dir"]).trim());
   const directory = join(commonDir, "orchestrator", "worktrees");
   const file = join(directory, `${state.slug}.json`);
@@ -157,13 +177,13 @@ function recordWorktreeState(root, state, publication = null, fresh = false) {
       previous = {};
     }
   }
-  const canonicalPendingResult = gitOutput(root, ["rev-list", "--count", `origin/main..${state.branch}`]);
+  const canonicalPendingResult = gitOutput(root, ["rev-list", "--count", `${base}..${state.branch}`]);
   const canonicalPending = canonicalPendingResult.code === 0 ? parseCount(canonicalPendingResult.stdout) : null;
   const canonicalContained = state.headAligned === true
     && canonicalPending === 0
-    && gitOutput(root, ["merge-base", "--is-ancestor", state.branch, "origin/main"]).code === 0;
+    && gitOutput(root, ["merge-base", "--is-ancestor", state.branch, base]).code === 0;
   const previousCommitContained = previous.commit
-    && gitOutput(root, ["merge-base", "--is-ancestor", previous.commit, "origin/main"]).code === 0;
+    && gitOutput(root, ["merge-base", "--is-ancestor", previous.commit, base]).code === 0;
   const cleanupAfterRemoval = state.exists === false
     && state.head === null
     && previous.publication === "CONTAINED"
@@ -250,7 +270,7 @@ function cleanupPublication(argv) {
   return publication;
 }
 
-export function inspectWorktreeLifecycle({ slug, root, base = "origin/main", settingsPath = DEFAULT_SETTINGS, session, pane }) {
+export function inspectWorktreeLifecycle({ slug, root, base = "dev", settingsPath = DEFAULT_SETTINGS, session, pane }) {
   const plan = buildWorktreePlan(slug, root, base);
   const canonicalRoot = canonicalPath(resolve(root));
   const listing = gitOutput(root, ["worktree", "list", "--porcelain"]);
@@ -336,21 +356,21 @@ export function inspectWorktreeLifecycle({ slug, root, base = "origin/main", set
   };
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const argv = process.argv;
   const command = argv[2];
   const root = resolve(option("root", process.cwd(), argv));
-  const base = option("base", "origin/main", argv);
+  const base = option("base", command === "cleanup" ? "origin/main" : "dev", argv);
   const settingsPath = option("settings", DEFAULT_SETTINGS, argv);
   if (command === "create") {
-    const creationBase = "origin/main";
-    if (base !== creationBase) {
-      process.stderr.write("create requires --base origin/main; worktree tickets start from the canonical baseline\n");
-      process.exitCode = 2;
+    const creationBase = base;
+    if (creationBase !== "origin/main" && creationBase !== "dev") {
+      process.stderr.write("create requires --base origin/main or --base dev\n");
+      process.exit(2);
     }
     let plan;
     try {
-      plan = base === creationBase ? buildWorktreePlan(argv[3], root, creationBase) : null;
+      plan = buildWorktreePlan(argv[3], root, creationBase);
     } catch (error) {
       process.stderr.write(`${error.message}\n`);
       process.exitCode = 2;
@@ -365,8 +385,8 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   } else if (command === "audit") {
     process.stdout.write(git(root, ["worktree", "list", "--porcelain"]));
   } else if (command === "status") {
-    if (base !== "origin/main") {
-      process.stderr.write("status requires --base origin/main; lifecycle checks use the canonical baseline\n");
+    if (base !== "origin/main" && base !== "dev") {
+      process.stderr.write("status requires --base origin/main or --base dev\n");
       process.exitCode = 2;
     } else {
       const state = inspectWorktreeLifecycle({
@@ -382,14 +402,91 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
       process.stdout.write(`${JSON.stringify(state, null, 2)}\n`);
     }
   } else if (command === "merge-check") {
-    if (base !== "origin/main") {
-      process.stderr.write("merge-check requires --base origin/main; lifecycle checks use the canonical baseline\n");
+    if (base !== "origin/main" && base !== "dev") {
+      process.stderr.write("merge-check requires --base origin/main or --base dev\n");
       process.exitCode = 2;
     } else {
       const state = inspectWorktreeLifecycle({ slug: argv[3], root, base, settingsPath });
       recordWorktreeState(root, state);
       const blockers = state.mergeable ? [] : ["merge tree reported conflicts or invalid refs"];
       process.stdout.write(`${JSON.stringify({ slug: argv[3], base, mergeable: state.mergeable, blockers }, null, 2)}\n`);
+    }
+  } else if (command === "promote-check") {
+    const promotion = buildPromotionCheckPlan();
+    const result = gitOutput(root, promotion.args);
+    process.stdout.write(`${JSON.stringify({ ...promotion, mergeable: result.code === 0, stderr: result.stderr.trim() }, null, 2)}\n`);
+    if (result.code !== 0) process.exitCode = 3;
+  } else if (command === "promote") {
+    const source = option("source", "dev", argv);
+    const target = option("target", "main", argv);
+    const apply = argv.includes("--apply");
+    let promotion;
+    try {
+      promotion = buildPromotionPlan(source, target);
+    } catch (error) {
+      process.stderr.write(`${error.message}\n`);
+      process.exitCode = 2;
+    }
+    if (promotion) {
+      const sourceHead = gitOutput(root, ["rev-parse", "--verify", promotion.source]);
+      const targetHead = gitOutput(root, ["rev-parse", "--verify", promotion.target]);
+      const merge = gitOutput(root, promotion.check);
+      const fastForward = gitOutput(root, ["merge-base", "--is-ancestor", promotion.target, promotion.source]);
+      if (sourceHead.code !== 0 || targetHead.code !== 0) {
+        process.stderr.write("promotion refused: source or target ref does not exist\n");
+        process.exitCode = 3;
+      } else if (merge.code !== 0) {
+        process.stderr.write(`promotion refused: merge-tree reported conflicts${merge.stderr.trim() ? `: ${merge.stderr.trim()}` : ""}\n`);
+        process.exitCode = 3;
+      } else if (fastForward.code !== 0) {
+        process.stderr.write("promotion refused: target is not an ancestor of source\n");
+        process.exitCode = 3;
+      } else if (!apply) {
+        process.stdout.write(`${JSON.stringify({ ...promotion, applied: false, mergeable: true }, null, 2)}\n`);
+      } else {
+        const entries = parseWorktreeEntries(git(root, ["worktree", "list", "--porcelain"]));
+        const targetWorktree = entries.find((entry) => entry.branch === promotion.target);
+        if (targetWorktree) {
+          const status = gitOutput(targetWorktree.path, ["status", "--porcelain=v1", "-uall", "--ignored=matching"]);
+          if (status.code !== 0 || status.stdout.trim()) {
+            process.stderr.write("promotion refused: target worktree is dirty or unreadable\n");
+            process.exitCode = 3;
+          } else {
+            const latestSource = gitOutput(root, ["rev-parse", "--verify", promotion.source]);
+            const latestTarget = gitOutput(root, ["rev-parse", "--verify", promotion.target]);
+            const latestFastForward = latestSource.code === 0 && latestTarget.code === 0
+              ? gitOutput(root, ["merge-base", "--is-ancestor", latestTarget.stdout.trim(), latestSource.stdout.trim()])
+              : { code: 1 };
+            if (latestFastForward.code !== 0) {
+              process.stderr.write("promotion refused: target is not an ancestor of source\n");
+              process.exitCode = 3;
+            } else {
+              const currentBranch = gitOutput(targetWorktree.path, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+              const currentHead = gitOutput(targetWorktree.path, ["rev-parse", "--verify", "HEAD"]);
+              if (currentBranch.code !== 0 || currentBranch.stdout.trim() !== promotion.target || currentHead.code !== 0 || currentHead.stdout.trim() !== latestTarget.stdout.trim()) {
+                process.stderr.write("promotion refused: target worktree switched branch or HEAD since inspection\n");
+                process.exitCode = 3;
+              } else {
+                git(targetWorktree.path, ["merge", "--ff-only", promotion.source]);
+                process.stdout.write(`${JSON.stringify({ ...promotion, applied: true, targetWorktree: targetWorktree.path }, null, 2)}\n`);
+              }
+            }
+          }
+        } else {
+          const latestSource = gitOutput(root, ["rev-parse", "--verify", promotion.source]);
+          const latestTarget = gitOutput(root, ["rev-parse", "--verify", promotion.target]);
+          const latestFastForward = latestSource.code === 0 && latestTarget.code === 0
+            ? gitOutput(root, ["merge-base", "--is-ancestor", latestTarget.stdout.trim(), latestSource.stdout.trim()])
+            : { code: 1 };
+          if (latestFastForward.code !== 0) {
+            process.stderr.write("promotion refused: target is not an ancestor of source\n");
+            process.exitCode = 3;
+          } else {
+            git(root, ["update-ref", `refs/heads/${promotion.target}`, latestSource.stdout.trim(), latestTarget.stdout.trim()]);
+            process.stdout.write(`${JSON.stringify({ ...promotion, applied: true }, null, 2)}\n`);
+          }
+        }
+      }
     }
   } else if (command === "cleanup") {
     const apply = argv.includes("--apply");
@@ -456,6 +553,10 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
         const removalSettingsSafe = removalSettings.checked
           && !settingsContainValue(removalSettings, [
             removalPlan.branch,
+            finalState.branch,
+            finalState.path,
+            finalState.path.slice(removalCanonicalRoot.length + 1),
+            finalState.path.replaceAll("/", "\\/"),
             removalPlan.path,
             removalPlan.path.slice(removalCanonicalRoot.length + 1),
             removalPlan.path.replaceAll("/", "\\/"),

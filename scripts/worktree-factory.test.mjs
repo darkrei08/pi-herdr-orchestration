@@ -1,18 +1,58 @@
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
 import test from "node:test";
-import { buildWorktreePlan, canonicalPath, isRemovableWorktree, parseWorktreeBranches, parseWorktreeEntries, settingsContainValue } from "./worktree-factory.mjs";
+import { buildDevelopmentPlan, buildPromotionCheckPlan, buildPromotionPlan, buildWorktreePlan, canonicalPath, isRemovableWorktree, parseWorktreeBranches, parseWorktreeEntries, settingsContainValue } from "./worktree-factory.mjs";
 
 const repoRoot = resolve("/repo");
 const expectedPath = canonicalPath(`${repoRoot}/.worktrees/runtime-fix`);
 
-test("plans an isolated worktree from origin/main with deterministic names", () => {
+test("plans an isolated worktree from dev with deterministic names", () => {
   assert.deepEqual(buildWorktreePlan("runtime-fix", "/repo"), {
     branch: "worktree/runtime-fix",
     path: expectedPath,
     nativePath: resolve(repoRoot, ".worktrees", "runtime-fix"),
-    args: ["worktree", "add", "-b", "worktree/runtime-fix", expectedPath, "origin/main"],
+    args: ["worktree", "add", "-b", "worktree/runtime-fix", expectedPath, "dev"],
   });
+});
+
+test("plans the shared dev integration worktree from origin/main", () => {
+  assert.deepEqual(buildDevelopmentPlan("/repo"), {
+    branch: "dev",
+    path: expectedPath.replace("runtime-fix", "dev"),
+    args: ["worktree", "add", "-b", "dev", expectedPath.replace("runtime-fix", "dev"), "origin/main"],
+  });
+});
+
+test("plans a read-only dev to main promotion check", () => {
+  assert.deepEqual(buildPromotionCheckPlan(), {
+    source: "dev",
+    target: "origin/main",
+    args: ["merge-tree", "--write-tree", "origin/main", "dev"],
+  });
+});
+
+test("plans authorized fast-forward promotion from task branch to dev and dev to main", () => {
+  assert.deepEqual(buildPromotionPlan("worktree/runtime-fix", "dev"), {
+    source: "worktree/runtime-fix",
+    target: "dev",
+    check: ["merge-tree", "--write-tree", "dev", "worktree/runtime-fix"],
+  });
+  assert.deepEqual(buildPromotionPlan("dev", "main"), {
+    source: "dev",
+    target: "main",
+    check: ["merge-tree", "--write-tree", "main", "dev"],
+  });
+});
+
+test("rejects promotion paths that bypass dev", () => {
+  assert.throws(() => buildPromotionPlan("worktree/runtime-fix", "main"), /worktree\/<slug> -> dev/);
+  assert.throws(() => buildPromotionPlan("main", "dev"), /worktree\/<slug> -> dev/);
+});
+
+test("allows task worktrees to start from the dev integration branch", () => {
+  assert.deepEqual(buildWorktreePlan("runtime-fix", "/repo", "dev").args, [
+    "worktree", "add", "-b", "worktree/runtime-fix", expectedPath, "dev",
+  ]);
 });
 
 test("rejects invalid worktree slugs", () => {
