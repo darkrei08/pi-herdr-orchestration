@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Documentation
+- **Pi Runtime Compatibility (`docs/pi-runtime-1.7.0-compatibility.md`)**: the recorded compatibility baseline still described Pi 1.5.2 and `pi-vcc` 0.11.2. The new audit records the installed Pi 1.7.0 line, proves the loaded `pi-herdr-orchestration` module path is 1.8.7 in both scopes with no older loaded copy, summarizes the 1.7.0 changes that affect extensions, hooks, tool registration and subagent runs, and gives a per-extension verdict for the installed packages.
+
 ## [1.8.7] - 2026-12-03
 
 ### Fixed
