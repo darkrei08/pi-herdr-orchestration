@@ -7,7 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.8.4] - 2026-12-03
+
+### Fixed
+- **npm Publish Tarball (`package.json`)**: `files` listed the whole `rust` directory, so the cargo output produced by `check:rust` before the publish step entered the tarball. `target/debug/graph-plan` is a hard link and npm rejects those, so the registry answered `E415 Unsupported Media Type ... Hard link is not allowed` and 1.8.3 never reached npm. The manifest now names the four published Rust paths (`Cargo.lock`, `Cargo.toml`, `src`) instead of the directory; the same `npm pack --dry-run` that listed 154 `target/` entries lists none.
+- **Review Workflow Concurrency (`.github/workflows/pr-agent-review.yml`)**: the concurrency group fell back to `inputs.pr_number`, a context that does not exist for `pull_request_target`, so every review aborted at startup with a workflow-file failure and posted nothing. The fallback is `github.run_id`.
+
 ## [1.8.3] - 2026-12-03
+
+> Tagged, never published: the registry rejected this version's tarball with `E415 ... Hard link is not allowed`. `1.8.4` carries the packaging fix.
 
 ### Added
 - **PR-Agent Review Workflow (`.github/workflows/pr-agent-review.yml`)**: pull requests had no automated reviewer in CI; the review gate ran only as a local pre-commit hook, so a PR opened from another machine merged with whatever the author ran. The workflow runs the pinned `pragent/pr-agent` image on a self-hosted runner labelled `pr-agent`, points it at the local CLIProxyAPI endpoint with `codex-auto-review`, reviews `opened`, `synchronize`, `reopened` and `ready_for_review` events, reads the PR number from the event through an environment variable instead of shell interpolation, runs only for pull requests whose head repository is this one because the runner has host networking, serialises reviews per PR, leaves auto-approval off so a bot review never counts as the approval that publishes, and skips bot-triggered runs so its own comment cannot re-trigger it. It triggers on `pull_request_target`, so the definition that executes is the base-branch one and a pull request that rewrites the workflow cannot run its own version with the runner and the secrets; no pull-request code is checked out, because the reviewer only reads the diff through the API. Secrets reach the container through a private `--env-file` rather than `-e NAME=value`, which would publish them in the docker command line to every local process for the lifetime of the run. The review settings travel as container environment (`CONFIG__RESPONSE_LANGUAGE`, `PR_REVIEWER__NUM_MAX_FINDINGS`, `PR_REVIEWER__EXTRA_INSTRUCTIONS`) instead of a `.pr_agent.toml` in the repository: the container has no checkout, and configuration that a pull request can edit must not decide how that same pull request is reviewed.
