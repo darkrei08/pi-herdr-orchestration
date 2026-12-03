@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.8.6] - 2026-12-03
+
 ### Fixed
 - **Review Workflow Trigger (`.github/workflows/pr-agent-review.yml`)**: `pull_request_target` never started in this repository, so every review run ended in `startup_failure` with zero jobs, including after the concurrency group and the step environment stopped using the unavailable `inputs` context. The review now triggers when the `Validate` workflow completes: the executed definition is always the default-branch copy, no pull-request code is checked out, and the review starts only after the checks it reports on have finished.
 
