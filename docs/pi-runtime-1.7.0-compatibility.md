@@ -5,7 +5,9 @@ Read-only audit of the runtime installed on this host, recorded on 2026-12-03 ag
 was upgraded, and no third-party package was modified.
 
 This supersedes [compatibility-simulation-20261122.md](compatibility-simulation-20261122.md)
-for the installed runtime; that file stays as the 2026-11-22 probe record.
+for the installed runtime; that file stays as the 2026-11-22 probe record. The raw command
+output behind this audit, the issue wave and the global install scan is recorded in
+[release-cycle-evidence-20261203.md](release-cycle-evidence-20261203.md).
 
 ## Installed baseline
 
@@ -147,27 +149,30 @@ published version and every git source is at its tracking ref.
 
 ## Opening a session per repository
 
-Each command opens a separate Pi process in that repository with the global configuration
-(`PI_CODING_AGENT_DIR=/root/.pi/agent`), so it reads the 1.8.7 global pin.
+Every command first switches the checkout to the `dev` integration baseline, so a session
+never starts from another branch, then opens a separate Pi process with the global
+configuration (`PI_CODING_AGENT_DIR=/root/.pi/agent`), which reads the 1.8.7 global pin. A
+repository without `dev` gets a local branch from its default branch first:
+`git switch -c dev origin/main`; publishing that branch requires a separate decision.
 
 ```bash
 # pi-herdr-orchestration (integration checkout; create a task worktree for edits)
-cd /root/.herdr/worktrees/pi-herdr-orchestration/dev && pi
+cd /root/.herdr/worktrees/pi-herdr-orchestration/dev && git switch dev && pi
 # pi-ext-roles
-cd /root/.herdr/worktrees/pi-ext-roles/dev && pi
+cd /root/.herdr/worktrees/pi-ext-roles/dev && git switch dev && pi
 # pi-herdsman
-cd /root/git/fork/boadij/pi-herdsman && pi
+cd /root/git/fork/boadij/pi-herdsman && git switch dev && pi
 # pi-model-fit
-cd /root/git/personale/pi.dev/pi-model-fit && pi
+cd /root/git/personale/pi.dev/pi-model-fit && git switch dev && pi
 # pi-extensible-workflows
-cd /root/git/personale/pi.dev/pi-extensible-workflows && pi
+cd /root/git/personale/pi.dev/pi-extensible-workflows && git switch dev && pi
 # pi-companion
-cd /root/git/personale/pi.dev/pi-companion && pi
+cd /root/git/personale/pi.dev/pi-companion && git switch dev && pi
 # dotenv (Pi host package and skill linking)
-cd /root/git/personale/dotenv && pi
+cd /root/git/personale/dotenv && git switch dev && pi
 ```
 
-For repository work, branch from `origin/dev` in an isolated worktree first:
+For repository work, keep `dev` clean and create an isolated worktree from `origin/dev`:
 `git fetch origin && git worktree add <path> -b <branch> origin/dev`.
 
 ## Not verified
