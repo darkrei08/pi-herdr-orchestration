@@ -29,7 +29,9 @@ jobs:
     runs-on: [self-hosted, pr-agent]
     timeout-minutes: 20
     concurrency:
-      group: pr-agent-${{ github.event.pull_request.number || inputs.pr_number }}
+      # `inputs` does not exist for pull_request_target, and a group that resolves to
+      # empty aborts the run at startup, so the fallback is the run id.
+      group: pr-agent-${{ github.event.pull_request.number || github.run_id }}
       cancel-in-progress: true
     steps:
       - name: Run PR-Agent

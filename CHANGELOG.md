@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Review Workflow Concurrency (`.github/workflows/pr-agent-review.yml`)**: the concurrency group fell back to `inputs.pr_number`, a context that does not exist for `pull_request_target`, so every review aborted at startup with a workflow-file failure and posted nothing. The fallback is `github.run_id`.
+
 ## [1.8.3] - 2026-12-03
 
 ### Added
