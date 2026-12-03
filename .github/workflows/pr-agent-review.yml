@@ -14,10 +14,14 @@ permissions:
   contents: read
   issues: write
   pull-requests: write
+  checks: write
 
 jobs:
   review:
-    if: github.event_name == 'workflow_dispatch' || github.event.sender.type != 'Bot'
+    if: |
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.sender.type != 'Bot' &&
+       github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: [self-hosted, pr-agent]
     timeout-minutes: 20
     steps:
@@ -28,7 +32,9 @@ jobs:
         run: |
           set -euo pipefail
           pr_number='${{ github.event.pull_request.number || inputs.pr_number }}'
-          test -n "$pr_number"
+          case "$pr_number" in
+            ''|*[!0-9]*) printf 'invalid PR number: %s\n' "$pr_number" >&2; exit 1 ;;
+          esac
           docker run --rm --network host \
             -e GITHUB_TOKEN \
             -e GITHUB__USER_TOKEN="$GITHUB_TOKEN" \
