@@ -4,6 +4,33 @@ Command output captured on this host on 2026-12-03 on branch `docs/pi-1.7.0-comp
 at `50e9564`, based on `origin/dev` `fbc10eb`. This file is documentation only; the
 commands below were run before it was added, so the executed code tree is identical.
 
+## Re-verify in one block
+
+A shell-capable reviewer can reproduce every claim from the branch worktree:
+
+```bash
+set -euo pipefail
+cd /root/.herdr/worktrees/pi-herdr-orchestration/pi-runtime-compat
+npm test
+npm run lint
+npm run check:strict
+npm run flow:sources:check
+npm run check:ticket-supervision
+pi --version
+help_log="$(mktemp)"
+trap 'rm -f "$help_log"' EXIT
+pi --help >"$help_log" 2>&1
+test "$(grep -c 'Failed to load extension' "$help_log")" = 0
+(cd /root/.pi/agent/npm && node --input-type=module \
+  -e 'console.log(import.meta.resolve("pi-herdr-orchestration"))' && \
+  npm ls pi-herdr-orchestration --prefix /root/.pi/agent/npm)
+diff -r --brief /root/.pi/agent/npm/node_modules/pi-herdr-orchestration/extensions extensions
+diff -r --brief /root/.pi/agent/npm/node_modules/pi-herdr-orchestration/skills skills
+gh issue view 191 --repo darkrei08/pi-herdr-orchestration --json number,state
+gh issue view 202 --repo darkrei08/pi-herdr-orchestration --json number,state
+gh issue view 189 --repo darkrei08/pi-herdr-orchestration --json number,state
+```
+
 ## Issue state
 
 ```text
@@ -111,10 +138,10 @@ $ node -p "require('/root/.pi/agent/npm/node_modules/pi-herdr-orchestration/pack
 
 Scope scan (path, version, loaded by Pi):
 
-| Path | Version | Loaded |
+| Path | Version | Load state |
 | --- | --- | --- |
-| `/root/.pi/agent/npm/node_modules/pi-herdr-orchestration` | 1.8.7 | yes, user scope |
-| `<repo>/.pi/npm/node_modules/pi-herdr-orchestration` | 1.8.7 | yes, project scope |
+| `/root/.pi/agent/npm/node_modules/pi-herdr-orchestration` | 1.8.7 | user scope, loaded in directories without a project pin |
+| `<repo>/.pi/npm/node_modules/pi-herdr-orchestration` | 1.8.7 | project scope, wins dedupe and is the one copy loaded here |
 | `/root/.pi/agent/node_modules/pi-herdr-orchestration` | absent | no |
 | `/root/.pi/agent/extensions/node_modules/pi-herdr-orchestration` | absent | no |
 | `/root/.pi/agent/packages/pi-herdr-orchestration` | absent | no |
@@ -137,8 +164,8 @@ $ diff -r --brief <installed>/workflows workflows     exit 0
 ## Integration gate (deferred)
 
 Publication and integration were not authorized for this task. The audit and this evidence
-file live only on branch `docs/pi-1.7.0-compatibility` (four commits ahead of `origin/dev`:
-`75ce49f`, `50e9564`, the evidence commit and the next-action commit). Local `dev` is
+file live only on branch `docs/pi-1.7.0-compatibility` (five commits ahead of `origin/dev`:
+`75ce49f`, `50e9564`, `1e2c569`, `19aa830`, plus this documentation commit). Local `dev` is
 unchanged at `origin/dev` `fbc10eb`; the shared checkout was not integrated.
 
 The next action requires a later explicit publication decision. Only then:

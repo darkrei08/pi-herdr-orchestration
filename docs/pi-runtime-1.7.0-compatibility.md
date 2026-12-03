@@ -48,10 +48,10 @@ Pi loads package sources only from `globalSettings.packages` and `projectSetting
 (`dist/core/package-manager.js:754-757`), so a directory outside those lists cannot shadow
 the loaded copy.
 
-| Candidate path | Version | Loaded |
+| Candidate path | Version | Load state |
 | --- | --- | --- |
-| `/root/.pi/agent/npm/node_modules/pi-herdr-orchestration` | 1.8.7 | yes, user scope |
-| `<repo>/.pi/npm/node_modules/pi-herdr-orchestration` | 1.8.7 | yes, project scope |
+| `/root/.pi/agent/npm/node_modules/pi-herdr-orchestration` | 1.8.7 | user scope, loaded in directories without a project pin |
+| `<repo>/.pi/npm/node_modules/pi-herdr-orchestration` | 1.8.7 | project scope, wins dedupe and is the one copy loaded here |
 | `/root/.pi/agent/node_modules/pi-herdr-orchestration` | absent | no |
 | `/root/.pi/agent/extensions/node_modules/pi-herdr-orchestration` | absent | no |
 | `/root/.pi/agent/packages/pi-herdr-orchestration` | absent | no |
@@ -67,7 +67,9 @@ package identity (`dedupePackages`, npm identity `npm:pi-herdr-orchestration`), 
 project entry wins, so exactly one copy loads in this worktree; any other directory loads
 the global copy. #219 showed that a second scope could load a second extension copy; the
 1.8.5 idempotence fix covers the case where dedupe does not collapse the sources, and
-`pi --help` confirms no duplicate-hook failure.
+`pi --help` confirms no duplicate-hook failure. Pi records a package changelog version on a
+fresh interactive launch (`docs/packages.md`, Show a changelog), so the absent `@1.8.7` key
+in `extensionChangelogVersions` does not affect loading.
 
 ### Installed content matches `dev`
 
@@ -149,27 +151,28 @@ published version and every git source is at its tracking ref.
 
 ## Opening a session per repository
 
-Every command first switches the checkout to the `dev` integration baseline, so a session
-never starts from another branch, then opens a separate Pi process with the global
-configuration (`PI_CODING_AGENT_DIR=/root/.pi/agent`), which reads the 1.8.7 global pin. A
-repository without `dev` gets a local branch from its default branch first:
-`git switch -c dev origin/main`; publishing that branch requires a separate decision.
+Every command first fetches `origin`, verifies that local `dev` contains `origin/dev`
+(`git merge-base --is-ancestor`), checks for a clean tree, then switches to `dev`, so a
+session never starts from another branch, from a stale baseline, or with uncommitted work
+carried across. It finally opens a separate Pi process with the global configuration
+(`PI_CODING_AGENT_DIR=/root/.pi/agent`), which reads the 1.8.7 global pin. Every repository
+below already carries `dev`; the checks stop the command on a stale or dirty checkout.
 
 ```bash
 # pi-herdr-orchestration (integration checkout; create a task worktree for edits)
-cd /root/.herdr/worktrees/pi-herdr-orchestration/dev && git switch dev && pi
+cd /root/.herdr/worktrees/pi-herdr-orchestration/dev && git fetch origin && git merge-base --is-ancestor origin/dev dev && test -z "$(git status --porcelain)" && git switch dev && pi
 # pi-ext-roles
-cd /root/.herdr/worktrees/pi-ext-roles/dev && git switch dev && pi
+cd /root/.herdr/worktrees/pi-ext-roles/dev && git fetch origin && git merge-base --is-ancestor origin/dev dev && test -z "$(git status --porcelain)" && git switch dev && pi
 # pi-herdsman
-cd /root/git/fork/boadij/pi-herdsman && git switch dev && pi
+cd /root/git/fork/boadij/pi-herdsman && git fetch origin && git merge-base --is-ancestor origin/dev dev && test -z "$(git status --porcelain)" && git switch dev && pi
 # pi-model-fit
-cd /root/git/personale/pi.dev/pi-model-fit && git switch dev && pi
+cd /root/git/personale/pi.dev/pi-model-fit && git fetch origin && git merge-base --is-ancestor origin/dev dev && test -z "$(git status --porcelain)" && git switch dev && pi
 # pi-extensible-workflows
-cd /root/git/personale/pi.dev/pi-extensible-workflows && git switch dev && pi
+cd /root/git/personale/pi.dev/pi-extensible-workflows && git fetch origin && git merge-base --is-ancestor origin/dev dev && test -z "$(git status --porcelain)" && git switch dev && pi
 # pi-companion
-cd /root/git/personale/pi.dev/pi-companion && git switch dev && pi
+cd /root/git/personale/pi.dev/pi-companion && git fetch origin && git merge-base --is-ancestor origin/dev dev && test -z "$(git status --porcelain)" && git switch dev && pi
 # dotenv (Pi host package and skill linking)
-cd /root/git/personale/dotenv && git switch dev && pi
+cd /root/git/personale/dotenv && git fetch origin && git merge-base --is-ancestor origin/dev dev && test -z "$(git status --porcelain)" && git switch dev && pi
 ```
 
 For repository work, keep `dev` clean and create an isolated worktree from `origin/dev`:
