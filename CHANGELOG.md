@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Documentation
+- **Automated Review (`docs/development-flow.md`)**: the Review phase now documents the PR-Agent workflow, its `pr-agent` runner, the single persistent review comment, and why it triggers on `workflow_run` instead of `pull_request_target`.
+
 ## [1.8.6] - 2026-12-03
 
 ### Fixed

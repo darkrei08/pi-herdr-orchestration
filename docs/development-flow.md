@@ -46,6 +46,8 @@ Review the exact candidate against its spec and repository standards with `code-
 
 Practice: a finding carries its file and line, and a pre-existing issue is a follow-up, never a blocker dressed as the candidate's fault.
 
+Automated review: `.github/workflows/pr-agent-review.yml` runs PR-Agent on the self-hosted `pr-agent` runner when `Validate` completes for a same-repository pull request, and keeps a single review comment updated on that pull request. It triggers on `workflow_run` rather than `pull_request_target`: every `pull_request_target` run in this repository ended in `startup_failure` with zero jobs while the same definition dispatched by hand ran fine. The consequence is the property the review needs anyway: the definition that executes is always the default-branch copy, no pull-request code is checked out, and the review starts only after the checks it reports on have finished.
+
 ### Deliver
 
 Package one coherent work unit. `work-unit-commits` is shared by all routes; `gentle-ai-branch-pr`, `chained-pr` or `gentle-ai-chained-pr`, `pr`, `handoff`, and `claude-handoff` are selected by the delivery target.
