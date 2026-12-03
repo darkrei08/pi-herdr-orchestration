@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Test Discovery (`scripts/test-all.mjs`, `package.json`)**: `npm test` ran a hand-maintained list of 31 files while the repository tracks 33 test files, so `scripts/graph-plan-rust.test.mjs` and `skills/pi-herdr-orchestrator/scripts/execution-graph.test.mjs` never executed and any new test file was silently excluded. The test command now discovers every tracked or untracked `*.test.mjs` through `git ls-files` and passes the full list to `node --test`; `scripts/test-all.test.mjs` fails when a tracked test file is not discovered.
+
 ### Documentation
 - **Dependency Pins (`README.md`)**: the README pinned `pi-extensible-workflows` v6.3.0 and `@piewf/pi-ext-roles` v0.2.0 while the installed runtime resolves 6.4.0 and 0.2.1, and the roles section named a preparation hook (`registerRolePreparationHook`) that the package does not export. The pins now match the installed versions and the adapter is described as the isolated `@piewf/pi-ext-roles/workflow` export that registers `agentPreparationHooks.roles`.
 
