@@ -20,8 +20,8 @@ The skill runs on **Pi**, **Claude Code**, **OpenAI Codex**, and **Google Antigr
   - [5. Multi-Agent Supervision & Context-Preserving Architecture](#5-multi-agent-supervision--context-preserving-architecture)
   - [6. Two-Tier Integration & Merge Queue](#6-two-tier-integration--merge-queue)
 - [Skill Ecosystem Integrations](#skill-ecosystem-integrations)
-  - [PiWorkflow (`pi-extensible-workflows` v6.3.0)](#piworkflow-pi-extensible-workflows-v630)
-  - [Pi Extensible Roles (`@piewf/pi-ext-roles` v0.2.0)](#pi-extensible-roles-piewfpi-ext-roles-v020)
+  - [PiWorkflow (`pi-extensible-workflows` v6.4.0)](#piworkflow-pi-extensible-workflows-v640)
+  - [Pi Extensible Roles (`@piewf/pi-ext-roles` v0.2.1)](#pi-extensible-roles-piewfpi-ext-roles-v021)
   - [Host Agent Roster (`list_agents`)](#host-agent-roster-list_agents)
   - [Gentle AI Suite & Engram](#gentle-ai-suite--engram)
   - [Engineering Excellence](#engineering-excellence)
@@ -262,7 +262,7 @@ When a change reaches beta, staging, production, or a live runtime claim, the ma
 
 Pi Herdr Orchestration dynamically bridges and routes between major AI coding agent skill ecosystems:
 
-### PiWorkflow (`pi-extensible-workflows` v6.3.0)
+### PiWorkflow (`pi-extensible-workflows` v6.4.0)
 - **Role:** Execution engine substrate. PiWorkflow is the single child scheduler: it owns workflow lifetime, waits for independent child results, and returns the normalized result to the Master Chief. Pi Herdr Orchestration owns scope, routing, supervision, integration, and cleanup; Herdr tabs and panes are inspectable transport and presentation only, never a second scheduler.
 - **Capabilities Used:**
   - Deterministic orchestration: `workflow`, `parallel(...)`, `pipeline(...)`, `withWorktree(...)`, `shell(...)`, and persistent `agent.create(...)` handles.
@@ -297,12 +297,12 @@ return reports;
 
 Launch named workflows with `foreground: true` and no budget; omit `timeoutMs` on child agents because Vekexasia's runner treats omission as no timer. Use `pipeline(...)` for ordered stages. Native `subagents_run` is forbidden for orchestration. Do not use `Promise.all`/`map` agent fan-out, omit required roles or extensions, or claim Herdr tabs when the runtime capability report says Herdr is unavailable; a missing requested skill is `BLOCKED` before dispatch, and an unavailable Herdr or PiWorkflow transport is reported as `NOT APPLICABLE` instead of being faked. Run the read-only MCP smoke check with `node skills/pi-herdr-orchestrator/scripts/check-mcp.mjs --json --timeout-ms 2000`; it reports redacted transport reachability and HTTP health status without printing credentials, arguments, or environment values. A URL MCP `initialize` probe verifies the HTTP MCP endpoint when it returns a protocol response; stdio executable probes remain `unverified` because they do not start the server.
 
-### Pi Extensible Roles (`@piewf/pi-ext-roles` v0.2.0)
+### Pi Extensible Roles (`@piewf/pi-ext-roles` v0.2.1)
 - **Role:** Independent role authoring, configuration, and runtime preparation.
 - **Capabilities Used:**
   - Reusable Markdown role definitions (`roles/*.md`) with tool, skill, and context file selectors.
   - Independent CLI inspection: `pi-role --identify <role>` prints the resolved file path and complete role frontmatter.
-  - Native workflow preparation adapter (`registerRolePreparationHook`) decoupling roles from the workflow core.
+  - Native workflow preparation adapter: the isolated `@piewf/pi-ext-roles/workflow` export registers one `agentPreparationHooks.roles` hook before the workflow registry freezes, so role resolution stays decoupled from the workflow core.
 
 ### Host Agent Roster (`list_agents`)
 - **Role:** Live discovery of effective Agent definitions available to the current controller.
