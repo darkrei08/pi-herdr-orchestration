@@ -1,0 +1,12 @@
+[config]
+response_language = "en"
+
+[pr_reviewer]
+num_max_findings = 8
+extra_instructions = """
+Review rules for this repository:
+- Report only defects introduced or touched by the diff. No refactor suggestions, no scope creep.
+- Every finding must cite file:line and the observable failure it would cause.
+- Do not propose new dependencies or package changes.
+- Do not propose commits, pushes or merges. Publication is decided by the operator.
+"""
