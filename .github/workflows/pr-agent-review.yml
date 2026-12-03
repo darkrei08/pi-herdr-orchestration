@@ -1,0 +1,81 @@
+name: PR-Agent review
+
+# pull_request_target runs this definition from the base branch, so a pull request that
+# edits the file cannot execute its own version with the secrets and runner below. No
+# pull-request code is checked out or executed: PR-Agent reads the diff through the
+# GitHub API and publishes review comments.
+on:
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Pull request number to review
+        required: true
+        type: string
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+  checks: write
+
+jobs:
+  review:
+    if: |
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.sender.type != 'Bot' &&
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, pr-agent]
+    timeout-minutes: 20
+    concurrency:
+      group: pr-agent-${{ github.event.pull_request.number || inputs.pr_number }}
+      cancel-in-progress: true
+    steps:
+      - name: Run PR-Agent
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OPENAI_KEY: ${{ secrets.PR_AGENT_API_KEY }}
+          PR_NUMBER_FROM_EVENT: ${{ github.event.pull_request.number }}
+          PR_NUMBER_FROM_INPUT: ${{ inputs.pr_number }}
+        run: |
+          set -euo pipefail
+          pr_number="${PR_NUMBER_FROM_EVENT:-$PR_NUMBER_FROM_INPUT}"
+          case "$pr_number" in
+            ''|*[!0-9]*) printf 'invalid PR number: %s\n' "$pr_number" >&2; exit 1 ;;
+          esac
+          # Secrets travel in a private env file. `-e NAME=value` would put them in the
+          # docker command line, where any local process can read them while it starts.
+          env_file="$(mktemp)"
+          chmod 600 "$env_file"
+          trap 'rm -f "$env_file"' EXIT
+          {
+            printf 'GITHUB_TOKEN=%s\n' "$GITHUB_TOKEN"
+            printf 'GITHUB__USER_TOKEN=%s\n' "$GITHUB_TOKEN"
+            printf 'OPENAI_KEY=%s\n' "$OPENAI_KEY"
+            printf 'OPENAI__KEY=%s\n' "$OPENAI_KEY"
+            printf 'OPENAI.KEY=%s\n' "$OPENAI_KEY"
+          } > "$env_file"
+          docker run --rm --network host --env-file "$env_file" \
+            -e OPENAI__API_BASE=http://127.0.0.1:8317/v1 \
+            -e OPENAI_API_BASE=http://127.0.0.1:8317/v1 \
+            -e OPENAI.API_BASE=http://127.0.0.1:8317/v1 \
+            -e CONFIG__MODEL=openai/codex-auto-review \
+            -e CONFIG__MODEL_WEAK=openai/codex-auto-review \
+            -e CONFIG__FALLBACK_MODELS='[]' \
+            -e CONFIG__CUSTOM_MODEL_MAX_TOKENS=128000 \
+            -e CONFIG__MAX_MODEL_TOKENS=128000 \
+            -e CONFIG__AI_TIMEOUT=600 \
+            -e CONFIG__RESPONSE_LANGUAGE=en \
+            -e PR_REVIEWER__NUM_MAX_FINDINGS=8 \
+            -e PR_REVIEWER__EXTRA_INSTRUCTIONS='Report only defects introduced or touched by the diff; cite file and line for each finding; do not propose new dependencies; do not propose commits, pushes or merges.' \
+            -e CONFIG__MAX_OUTPUT_TOKENS=16000 \
+            -e CONFIG__REASONING_EFFORT=low \
+            -e CONFIG__ENABLE_AUTO_APPROVAL=false \
+            -e PR_REVIEWER__REQUIRE_MERGE_RECOMMENDATION=true \
+            -e PR_REVIEWER__REQUIRE_RISK_ASSESSMENT=true \
+            -e PR_REVIEWER__PUBLISH_MERGE_RECOMMENDATION_STATUS=true \
+            -e GITHUB_ACTION_CONFIG__AUTO_REVIEW=true \
+            -e CONFIG__LOG_LEVEL=INFO \
+            pragent/pr-agent@sha256:efc0620032694a336ab3d66720fed59507f5098c0a403244e200b1d976538007 \
+            --pr_url="https://github.com/darkrei08/pi-herdr-orchestration/pull/$pr_number" review

@@ -1,15 +1,37 @@
 import { readFileSync } from "node:fs";
 import { assertLiveAgentCapabilities } from "../skills/pi-herdr-orchestrator/scripts/capability-preflight.mjs";
 
-export default async function registerCapabilityPreflight() {
+const REGISTRY_SPECIFIER = "pi-extensible-workflows/registry";
+
+function isModuleNotFound(error) {
+  return Boolean(error) && typeof error === "object" && "code" in error && error.code === "ERR_MODULE_NOT_FOUND";
+}
+
+// The workflow registry is an optional host package. It is absent when the operator
+// filters pi-extensible-workflows, and it can be present yet unloadable when its own
+// host imports do not resolve from this extension root. Both cases skip the hook.
+export async function loadWorkflowRegistry({
+  resolveModule = (specifier) => import.meta.resolve(specifier),
+  importModule = (url) => import(url),
+} = {}) {
   let registryUrl;
   try {
-    registryUrl = import.meta.resolve("pi-extensible-workflows/registry");
+    registryUrl = resolveModule(REGISTRY_SPECIFIER);
   } catch (error) {
-    if (error && typeof error === "object" && "code" in error && error.code === "ERR_MODULE_NOT_FOUND") return;
+    if (isModuleNotFound(error)) return null;
     throw error;
   }
-  const registry = await import(registryUrl);
+  try {
+    return await importModule(registryUrl);
+  } catch (error) {
+    if (isModuleNotFound(error)) return null;
+    throw error;
+  }
+}
+
+export default async function registerCapabilityPreflight(dependencies = {}) {
+  const registry = await loadWorkflowRegistry(dependencies);
+  if (!registry) return;
   if (registry.loadingRegistry().frozen) return;
   const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
   registry.registerWorkflowExtension({
