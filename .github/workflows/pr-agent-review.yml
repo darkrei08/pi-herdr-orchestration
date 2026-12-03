@@ -55,6 +55,9 @@ jobs:
             -e CONFIG__CUSTOM_MODEL_MAX_TOKENS=128000 \
             -e CONFIG__MAX_MODEL_TOKENS=128000 \
             -e CONFIG__AI_TIMEOUT=600 \
+            -e CONFIG__RESPONSE_LANGUAGE=en \
+            -e PR_REVIEWER__NUM_MAX_FINDINGS=8 \
+            -e PR_REVIEWER__EXTRA_INSTRUCTIONS='Report only defects introduced or touched by the diff; cite file and line for each finding; do not propose new dependencies; do not propose commits, pushes or merges.' \
             -e CONFIG__MAX_OUTPUT_TOKENS=16000 \
             -e CONFIG__REASONING_EFFORT=low \
             -e CONFIG__ENABLE_AUTO_APPROVAL=false \
