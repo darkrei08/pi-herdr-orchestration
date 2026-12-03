@@ -1,9 +1,9 @@
 name: PR-Agent review
 
-# pull_request_target runs this definition from the base branch, so a pull request that
-# edits the file cannot execute its own version with the secrets and runner below. No
-# pull-request code is checked out or executed: PR-Agent reads the diff through the
-# GitHub API and publishes review comments.
+# Runs after Validate, so the definition that executes is always the default-branch
+# one: a pull request that edits this file cannot run its own copy with the secrets
+# and the self-hosted runner. No pull-request code is checked out; PR-Agent reads the
+# diff through the GitHub API and publishes review comments.
 on:
   workflow_dispatch:
     inputs:
@@ -11,8 +11,9 @@ on:
         description: Pull request number to review
         required: true
         type: string
-  pull_request_target:
-    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_run:
+    workflows: [Validate]
+    types: [completed]
 
 permissions:
   contents: read
@@ -24,22 +25,22 @@ jobs:
   review:
     if: |
       github.event_name == 'workflow_dispatch' ||
-      (github.event.sender.type != 'Bot' &&
-       github.event.pull_request.head.repo.full_name == github.repository)
+      (github.event.workflow_run.event == 'pull_request' &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       github.event.workflow_run.pull_requests[0].number != null)
     runs-on: [self-hosted, pr-agent]
     timeout-minutes: 20
     concurrency:
-      # The `inputs` context does not exist outside workflow_dispatch, and a group that
-      # resolves to nothing rejects the run at startup, so read the dispatch value from
-      # the event payload instead.
-      group: pr-agent-${{ github.event.pull_request.number || github.event.inputs.pr_number || github.run_id }}
+      # The `inputs` context exists only for workflow_dispatch, so the dispatch value is
+      # read from the event payload instead.
+      group: pr-agent-${{ github.event.workflow_run.pull_requests[0].number || github.event.inputs.pr_number || github.run_id }}
       cancel-in-progress: true
     steps:
       - name: Run PR-Agent
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           OPENAI_KEY: ${{ secrets.PR_AGENT_API_KEY }}
-          PR_NUMBER_FROM_EVENT: ${{ github.event.pull_request.number }}
+          PR_NUMBER_FROM_EVENT: ${{ github.event.workflow_run.pull_requests[0].number }}
           PR_NUMBER_FROM_INPUT: ${{ github.event.inputs.pr_number }}
         run: |
           set -euo pipefail
