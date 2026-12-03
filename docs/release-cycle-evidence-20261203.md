@@ -7,8 +7,8 @@ commands below were run before it was added, so the executed code tree is identi
 ## Issue state
 
 ```text
-$ gh issue view 191 --repo darkrei08/pi-herdr-orchestration --json number,state,closedAt
-{"closedAt":"2026-12-03T17:18:26Z","number":191,"state":"CLOSED"}
+$ gh issue view 191 --repo darkrei08/pi-herdr-orchestration --json number,state
+{"number":191,"state":"OPEN"}
 
 $ gh issue view 202 --repo darkrei08/pi-herdr-orchestration --json number,state
 {"number":202,"state":"OPEN"}
@@ -17,19 +17,41 @@ $ gh issue view 189 --repo darkrei08/pi-herdr-orchestration --json number,state
 {"number":189,"state":"OPEN"}
 ```
 
-#191 was closed with the acceptance output recorded in the next section. #202 and #189 carry
-a next-action comment and stay open; #202 closes only when all eleven child decisions are
-recorded, and #189 is a decision record under this map's acceptance criteria.
+#191 stays open until its evidence PR merges; the acceptance output is recorded below.
+#202 closes only when all eleven child decisions are recorded, and #189 is a decision record
+under this map's acceptance criteria.
+
+### Recorded next actions
+
+Every open member of the wave has its own next-action comment; the umbrella #202 order is
+in issuecomment-7386295568 and the #189 source decision is in issuecomment-7386296057.
+
+| Issue | State | Next-action comment | Recorded action |
+| --- | --- | --- | --- |
+| 191 | OPEN | https://github.com/darkrei08/pi-herdr-orchestration/issues/191#issuecomment-7387761000 | push branch, PR with `Fixes #191`, review, close after merge |
+| 202 | OPEN | https://github.com/darkrei08/pi-herdr-orchestration/issues/202#issuecomment-7386295568 | resolve the 9 open child decisions in leverage order |
+| 189 | OPEN | https://github.com/darkrei08/pi-herdr-orchestration/issues/189#issuecomment-7386296057 | map mailbox `checks` into SkillOpt tasks, re-run dry run |
+| 192 | OPEN | https://github.com/darkrei08/pi-herdr-orchestration/issues/192#issuecomment-7387754490 | record adopt/adapt/reject for pi-herdsman |
+| 193 | OPEN | https://github.com/darkrei08/pi-herdr-orchestration/issues/193#issuecomment-7387754876 | record adopt/adapt/reject for pi-subagentura |
+| 194 | OPEN | https://github.com/darkrei08/pi-herdr-orchestration/issues/194#issuecomment-7387755238 | record adopt/adapt/reject for sandcastle |
+| 195 | OPEN | https://github.com/darkrei08/pi-herdr-orchestration/issues/195#issuecomment-7387755630 | record adopt/adapt/reject for worktrunk |
+| 196 | OPEN | https://github.com/darkrei08/pi-herdr-orchestration/issues/196#issuecomment-7387756119 | record adopt/adapt/reject for paperclip |
+| 198 | OPEN | https://github.com/darkrei08/pi-herdr-orchestration/issues/198#issuecomment-7387756569 | record adopt/adapt/reject for open-code-review |
+| 199 | OPEN | https://github.com/darkrei08/pi-herdr-orchestration/issues/199#issuecomment-7387756960 | record adopt/adapt/reject for mex |
+| 200 | OPEN | https://github.com/darkrei08/pi-herdr-orchestration/issues/200#issuecomment-7387757302 | record adopt/adapt/reject for langfuse |
+| 201 | OPEN | https://github.com/darkrei08/pi-herdr-orchestration/issues/201#issuecomment-7387757682 | record adopt/adapt/reject for herdr-sessions |
 
 ### Wave membership
 
-`gh issue list --state open` returned exactly these 23 issues:
+`gh issue list --state open` returned 23 issues before #191 was reopened and 24 afterwards;
+the table lists all 24.
 
 | Issue | Label | Relation to the 1.8.7 release wave |
 | --- | --- | --- |
+| 191 | wayfinder:map | in the wave: improvement map, open until its evidence PR merges |
 | 202 | wayfinder:map | in the wave: external-reuse map, 2 of 11 decisions closed |
 | 189 | wayfinder:research | in the wave: SkillOpt-Sleep decision record |
-| 192, 193, 194, 195, 196, 198, 199, 200, 201 | wayfinder:research | open children of #202 |
+| 192, 193, 194, 195, 196, 198, 199, 200, 201 | wayfinder:research | open children of #202, each with its own next-action comment |
 | 151 | wayfinder:research | older reviewLoop ticket, not release work |
 | 143, 142, 138 | grilling, prototype, map | lifecycle map, not release work |
 | 134, 133, 131, 130, 126, 112, 111, 90 | wayfinder:task / map | older feature and promotion tickets, not release work |
@@ -115,9 +137,9 @@ $ diff -r --brief <installed>/workflows workflows     exit 0
 ## Integration gate (deferred)
 
 Publication and integration were not authorized for this task. The audit and this evidence
-file live only on branch `docs/pi-1.7.0-compatibility` (three commits ahead of `origin/dev`:
-`75ce49f`, `50e9564`, and the evidence commit). Local `dev` is unchanged at `origin/dev`
-`fbc10eb`; the shared checkout was not integrated.
+file live only on branch `docs/pi-1.7.0-compatibility` (four commits ahead of `origin/dev`:
+`75ce49f`, `50e9564`, the evidence commit and the next-action commit). Local `dev` is
+unchanged at `origin/dev` `fbc10eb`; the shared checkout was not integrated.
 
 The next action requires a later explicit publication decision. Only then:
 
@@ -125,13 +147,13 @@ The next action requires a later explicit publication decision. Only then:
 git push origin docs/pi-1.7.0-compatibility
 gh pr create --base dev --head docs/pi-1.7.0-compatibility \
   --title "docs(compat): record the Pi 1.7.0 runtime and 1.8.7 install evidence" \
-  --body "Refs #191"
+  --body "Fixes #191"
 ```
 
 `dev` is never pushed directly: it reaches `origin/dev` only through the reviewed PR and
-the protected-branch checks. The PR body references #191 with `Refs` because the issue is
-already closed with its own acceptance evidence; a `Fixes` keyword would close nothing new.
-Human approval and the review gate apply before any merge to `main`.
+the protected-branch checks. The PR body uses `Fixes #191`, so the issue closes on merge
+after the review gate and human approval. Human approval and the review gate apply before
+any merge to `main`.
 
 ## Not verified
 
