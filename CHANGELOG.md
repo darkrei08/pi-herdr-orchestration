@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.8.7] - 2026-12-03
+
+### Fixed
+- **npm Tarball Availability (`package.json`)**: `1.8.6` was accepted by the registry (`npm publish` reported success and the packument lists the version) but its tarball answers `404`, so `npm pack pi-herdr-orchestration@1.8.6` and any install pinned to it fail while `1.8.5` downloads normally; the publish workflow's tarball verification is what caught it. This patch republishes the same content so the `latest` tag points at an installable artifact.
+
 ### Documentation
 - **Automated Review (`docs/development-flow.md`)**: the Review phase now documents the PR-Agent workflow, its `pr-agent` runner, the single persistent review comment, and why it triggers on `workflow_run` instead of `pull_request_target`.
 
