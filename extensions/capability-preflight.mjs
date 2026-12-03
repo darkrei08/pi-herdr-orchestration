@@ -33,6 +33,9 @@ export default async function registerCapabilityPreflight(dependencies = {}) {
   const registry = await loadWorkflowRegistry(dependencies);
   if (!registry) return;
   if (registry.loadingRegistry().frozen) return;
+  // A global and a project install both load this file; the second copy must not
+  // register the same hook name, which the registry rejects.
+  if (registry.loadingRegistry().agentPreparationHooks().some((hook) => hook.name === "capabilityPreflight")) return;
   const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
   registry.registerWorkflowExtension({
     version: manifest.version,

@@ -70,3 +70,12 @@ test("registers nothing when the registry is frozen", async () => {
   });
   assert.equal(state.entry, undefined);
 });
+
+test("registers nothing when another install already registered the preflight hook", async () => {
+  const state = fakeRegistry({ hooks: [{ name: "roles" }, { name: "capabilityPreflight" }] });
+  await registerCapabilityPreflight({
+    resolveModule: () => "file:///installed/pi-extensible-workflows/dist/src/index.js",
+    importModule: async () => state.registry,
+  });
+  assert.equal(state.entry, undefined);
+});

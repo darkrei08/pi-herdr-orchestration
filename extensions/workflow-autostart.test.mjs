@@ -70,3 +70,17 @@ test("registers agentPreparationHooks and appends the directive to child prompts
   assert.match(configuration.systemPromptAppend, /@sting8k\/pi-vcc/);
   assert.match(configuration.systemPromptAppend, /child prompt/);
 });
+
+test("a second install does not register the loadout hook twice", async () => {
+  const registrations = [];
+  await registerWorkflowAutostart({ on() {} }, {
+    candidateUrls: ["file:///fake/registry.js"],
+    importModule: async () => ({
+      loadingRegistry: () => ({ frozen: false, agentPreparationHooks: () => [{ name: "herdrWorkflowLoadout" }] }),
+      registerWorkflowExtension: (value) => registrations.push(value),
+    }),
+    readPackage: () => '{"version":"1.8.5"}',
+    warn: () => {},
+  });
+  assert.deepEqual(registrations, []);
+});

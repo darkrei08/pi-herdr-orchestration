@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Extension Idempotence (`extensions/workflow-autostart.mjs`, `extensions/capability-preflight.mjs`)**: a package installed in both scopes loads each extension file twice, and the workflow registry rejects a duplicate preparation hook name, so `pi --help` printed `Failed to load extension: Agent preparation hook already registered: herdrWorkflowLoadout` on every invocation and the second copy never registered. Both extensions now skip registration when their hook name is already present.
+
 ## [1.8.4] - 2026-12-03
 
 ### Fixed
