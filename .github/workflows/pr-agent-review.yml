@@ -29,9 +29,10 @@ jobs:
     runs-on: [self-hosted, pr-agent]
     timeout-minutes: 20
     concurrency:
-      # `inputs` does not exist for pull_request_target, and a group that resolves to
-      # empty aborts the run at startup, so the fallback is the run id.
-      group: pr-agent-${{ github.event.pull_request.number || github.run_id }}
+      # The `inputs` context does not exist outside workflow_dispatch, and a group that
+      # resolves to nothing rejects the run at startup, so read the dispatch value from
+      # the event payload instead.
+      group: pr-agent-${{ github.event.pull_request.number || github.event.inputs.pr_number || github.run_id }}
       cancel-in-progress: true
     steps:
       - name: Run PR-Agent
@@ -39,7 +40,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           OPENAI_KEY: ${{ secrets.PR_AGENT_API_KEY }}
           PR_NUMBER_FROM_EVENT: ${{ github.event.pull_request.number }}
-          PR_NUMBER_FROM_INPUT: ${{ inputs.pr_number }}
+          PR_NUMBER_FROM_INPUT: ${{ github.event.inputs.pr_number }}
         run: |
           set -euo pipefail
           pr_number="${PR_NUMBER_FROM_EVENT:-$PR_NUMBER_FROM_INPUT}"

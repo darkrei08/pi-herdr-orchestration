@@ -37,5 +37,9 @@ export default async function registerWorkflowAutostart(pi, options = {}) {
     warn("registry does not expose registerWorkflowExtension");
     return;
   }
+  // Pi loads each install scope as its own extension set, so a global and a project install
+  // run this file twice; the registry rejects a duplicate hook name, so register once.
+  const registered = registry.loadingRegistry?.()?.agentPreparationHooks?.() ?? [];
+  if (registered.some((hook) => hook.name === "herdrWorkflowLoadout")) return;
   registry.registerWorkflowExtension({ version: JSON.parse((options.readPackage ?? (() => readFileSync(new URL("../package.json", import.meta.url), "utf8")))()).version, headline: "Pi Herdr workflow auto-start", source: import.meta.url, agentPreparationHooks: { herdrWorkflowLoadout: { priority: Number.MAX_SAFE_INTEGER - 1, prepare: (configuration) => { configuration.systemPromptAppend = withDirective(configuration.systemPromptAppend ?? ""); } } } });
 }

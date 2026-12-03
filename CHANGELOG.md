@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.8.5] - 2026-12-03
+
+### Fixed
+- **Review Workflow Event Inputs (`.github/workflows/pr-agent-review.yml`)**: the step environment still read `inputs.pr_number`, a context that exists only for `workflow_dispatch`, so every `pull_request_target` run was rejected at startup even after the concurrency group stopped using it. The dispatch value now comes from `github.event.inputs.pr_number`, which is part of the event payload for every run, and no expression reads `inputs` any more.
+- **Extension Idempotence (`extensions/workflow-autostart.mjs`, `extensions/capability-preflight.mjs`)**: a package installed in both scopes loads each extension file twice, and the workflow registry rejects a duplicate preparation hook name, so `pi --help` printed `Failed to load extension: Agent preparation hook already registered: herdrWorkflowLoadout` on every invocation and the second copy never registered. Both extensions now skip registration when their hook name is already present.
+
 ## [1.8.4] - 2026-12-03
 
 ### Fixed
