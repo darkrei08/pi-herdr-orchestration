@@ -1,5 +1,9 @@
 name: PR-Agent review
 
+# pull_request_target runs this definition from the base branch, so a pull request that
+# edits the file cannot execute its own version with the secrets and runner below. No
+# pull-request code is checked out or executed: PR-Agent reads the diff through the
+# GitHub API and publishes review comments.
 on:
   workflow_dispatch:
     inputs:
@@ -7,7 +11,7 @@ on:
         description: Pull request number to review
         required: true
         type: string
-  pull_request:
+  pull_request_target:
     types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
@@ -40,12 +44,19 @@ jobs:
           case "$pr_number" in
             ''|*[!0-9]*) printf 'invalid PR number: %s\n' "$pr_number" >&2; exit 1 ;;
           esac
-          docker run --rm --network host \
-            -e GITHUB_TOKEN \
-            -e GITHUB__USER_TOKEN="$GITHUB_TOKEN" \
-            -e OPENAI_KEY \
-            -e OPENAI__KEY="$OPENAI_KEY" \
-            -e OPENAI.KEY="$OPENAI_KEY" \
+          # Secrets travel in a private env file. `-e NAME=value` would put them in the
+          # docker command line, where any local process can read them while it starts.
+          env_file="$(mktemp)"
+          chmod 600 "$env_file"
+          trap 'rm -f "$env_file"' EXIT
+          {
+            printf 'GITHUB_TOKEN=%s\n' "$GITHUB_TOKEN"
+            printf 'GITHUB__USER_TOKEN=%s\n' "$GITHUB_TOKEN"
+            printf 'OPENAI_KEY=%s\n' "$OPENAI_KEY"
+            printf 'OPENAI__KEY=%s\n' "$OPENAI_KEY"
+            printf 'OPENAI.KEY=%s\n' "$OPENAI_KEY"
+          } > "$env_file"
+          docker run --rm --network host --env-file "$env_file" \
             -e OPENAI__API_BASE=http://127.0.0.1:8317/v1 \
             -e OPENAI_API_BASE=http://127.0.0.1:8317/v1 \
             -e OPENAI.API_BASE=http://127.0.0.1:8317/v1 \
