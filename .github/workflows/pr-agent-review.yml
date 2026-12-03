@@ -43,7 +43,8 @@ jobs:
             -e CONFIG__FALLBACK_MODELS='[]' \
             -e CONFIG__CUSTOM_MODEL_MAX_TOKENS=128000 \
             -e CONFIG__MAX_MODEL_TOKENS=128000 \
-            -e CONFIG__MAX_OUTPUT_TOKENS=8192 \
+            -e CONFIG__MAX_OUTPUT_TOKENS=16000 \
+            -e CONFIG__REASONING_EFFORT=low \
             -e CONFIG__ENABLE_AUTO_APPROVAL=true \
             -e PR_REVIEWER__REQUIRE_MERGE_RECOMMENDATION=true \
             -e PR_REVIEWER__REQUIRE_RISK_ASSESSMENT=true \
