@@ -60,9 +60,12 @@ the loaded copy.
 the one older copy on disk; a future `pi install git:github.com/darkrei08/pi-herdr-orchestration`
 would reuse it until `pi update --extensions` reconciles it.
 
-The project-scope declaration duplicates the global one at the same version. #219 showed
-that a second scope loads a second extension copy; the 1.8.5 idempotence fix makes that
-safe, and `pi --help` confirms no duplicate-hook failure.
+The project-scope declaration duplicates the global one at the same version. Pi dedupes by
+package identity (`dedupePackages`, npm identity `npm:pi-herdr-orchestration`), and the
+project entry wins, so exactly one copy loads in this worktree; any other directory loads
+the global copy. #219 showed that a second scope could load a second extension copy; the
+1.8.5 idempotence fix covers the case where dedupe does not collapse the sources, and
+`pi --help` confirms no duplicate-hook failure.
 
 ### Installed content matches `dev`
 
