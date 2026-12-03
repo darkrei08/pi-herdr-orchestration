@@ -90,7 +90,9 @@
     "config",
     "docs",
     "extensions",
-    "rust",
+    "rust/orchestrator-core/Cargo.lock",
+    "rust/orchestrator-core/Cargo.toml",
+    "rust/orchestrator-core/src",
     "scripts",
     "skills",
     "workflows"
