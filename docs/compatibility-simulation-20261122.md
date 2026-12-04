@@ -1,5 +1,7 @@
 # Compatibility simulation (2026-11-22)
 
+Superseded for the installed runtime by [pi-runtime-1.7.0-compatibility.md](pi-runtime-1.7.0-compatibility.md).
+
 Read-only probe. No package, lockfile or runtime version was upgraded.
 
 ## Installed baseline
