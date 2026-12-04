@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Documentation
+- **Pi Agent 1.8.0 Compatibility (`docs/pi-1.8.0-compatibility.md`)**: records the managed upgrade from Pi 1.7.0 to 1.8.0, the full installed-package and direct-extension matrix, the `pi-herdr-orchestration@1.8.10` registry blocker, the `pi-tool-display` peer-range gap, and the verified global/project startup probe.
 - **Pi Runtime Compatibility (`docs/pi-runtime-1.7.0-compatibility.md`)**: the recorded compatibility baseline still described Pi 1.5.2 and `pi-vcc` 0.11.2. The audit now scopes the 1.8.7 install proof to parent sessions on the default profile, records the outstanding dotenv 1.8.1 pin and release back-merge as unauthorized next actions, inventories the package and direct-extension load sources, proves with recorded child runs on Pi 1.7.0 and 1.8.0 that the supported routed-child loadout excludes `pi-herdr-orchestration`, corrects the `pi-model-fit` dev-worktree command and the explicit #191 closure path, and adds an isolated Pi 1.8.0 startup probe. Recorded evidence and selected command-output excerpts are in `docs/release-cycle-evidence-20261203.md`.
 
 ## [1.8.7] - 2026-12-03
