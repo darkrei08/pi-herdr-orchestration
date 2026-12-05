@@ -27,3 +27,6 @@ graphify-out/
 
 # Rust build output
 target/
+
+# Pi runtime state
+.pi/
