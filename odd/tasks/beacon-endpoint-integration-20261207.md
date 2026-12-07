@@ -36,3 +36,5 @@ L7. Verification: `beacon endpoint status --system` reports the collector runnin
 L9. T4 delivered in `pi-model-fit` as `scripts/observed-usage.mjs`: 206/206 tests, first run over 7 days recorded 3 models (deepseek-v4.1-flash $1.1643 across 2 sessions, two free routes at $0), published on the site under "Observed spend".
 
 L10. Open item closed: T4. Earlier note kept for context. The runtime log is `root`-readable only (`0640 root:beacon-log`), so the weekly refresh must run as root or the reader must be added to `beacon-log`; the refresh script runs from the operator's own systemd timer, which satisfies this.
+
+L11. Dashboard reachability defect: Beacon refuses a non-loopback bind (`dashboard address must bind to a loopback IP`) and returns 403 on a non-loopback Host, so the tailnet cannot reach it and `tailscale serve` fails. Added `beacon-dashboard-proxy.service` in dotenv (`08b56f1`), listening on `100.95.65.95:8767` and rewriting only the Host header. Verified: loopback and proxy both return 200 with the token cookie, 401 without.
