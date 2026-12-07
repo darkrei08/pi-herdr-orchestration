@@ -15,7 +15,7 @@ S3. The weekly evidence refresh can read Beacon's runtime log to add observed to
 - T1 | S1 | Install the endpoint and verify the collector service | done
 - T2 | S1 | Run the local dashboard on a free port as a systemd unit | done
 - T3 | S1 | Record the Pi package and the dashboard unit in the dotenv repository | done
-- T4 | S3 | Read the runtime log in `scripts/weekly-refresh.mjs` and emit observed usage | pending
+- T4 | S3 | Read the runtime log in `scripts/weekly-refresh.mjs` and emit observed usage | done (pi-model-fit b149594)
 
 ## Log
 
@@ -33,4 +33,6 @@ L6. `pi-model-fit` stays public per the operator directive. No visibility change
 
 L7. Verification: `beacon endpoint status --system` reports the collector running, dashboard enabled, Pi and OpenCode telemetry enabled, last event present. Dashboard returns 200 with the token and 401 without it.
 
-L8. Open: T4. The runtime log is `root`-readable only (`0640 root:beacon-log`), so the weekly refresh must run as root or the reader must be added to `beacon-log`; the refresh script runs from the operator's own systemd timer, which satisfies this.
+L9. T4 delivered in `pi-model-fit` as `scripts/observed-usage.mjs`: 206/206 tests, first run over 7 days recorded 3 models (deepseek-v4.1-flash $1.1643 across 2 sessions, two free routes at $0), published on the site under "Observed spend".
+
+L10. Open item closed: T4. Earlier note kept for context. The runtime log is `root`-readable only (`0640 root:beacon-log`), so the weekly refresh must run as root or the reader must be added to `beacon-log`; the refresh script runs from the operator's own systemd timer, which satisfies this.
