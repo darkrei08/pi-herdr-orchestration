@@ -22,9 +22,27 @@ producer output.
 
 ## GGA source patterns
 
-The effective Guardian Angel configuration is `/root/.config/gga/config`, not the inert
-`.gga.local` file. Its `FILE_PATTERNS` must include `*.mjs` and `*.cjs` so MJS-only
-commits are reviewed in worktrees that do not carry a project-local `.gga`.
+The file filters live in the tracked `.gga` at the repository root, so a clone inherits
+`FILE_PATTERNS`, `EXCLUDE_PATTERNS`, `RULES_FILE`, `STRICT_MODE` and `TIMEOUT` without local
+setup. `PROVIDER` is deliberately absent: the review provider is machine-local and belongs in
+`~/.config/gga/config` or in the ignored `.gga.local`.
+
+`/usr/local/bin/gga` resolves the configuration in `load_config` in this order:
+
+1. Global config first: `get_global_config_path` (`/usr/local/bin/gga:118-126`) picks
+   `$APPDATA/gga/config`, else `$XDG_CONFIG_HOME/gga/config`, else `~/.config/gga/config`, and
+   sources it when that file exists (`:288-293`).
+2. Project config second: `PROJECT_CONFIG=".gga"` (`:296`), sourced only when `-f` accepts it
+   (`:297-300`), which a dangling symlink does not.
+3. Both files are plain bash sources in one shell and the project file is sourced last, so every
+   variable it assigns wins over the global value. A variable it omits keeps the global value.
+4. Environment overrides come after both files and beat them (`:302-314`): `GGA_PROVIDER`,
+   `GGA_TIMEOUT`, `GGA_OPENCODE_VARIANT`, `GGA_OPENCODE_AGENT`.
+
+The per-machine `.gga` symlink used to point at `../dotenv`, outside this repository and
+dangling, so it never loaded and only the global file was effective. The committed `.gga` is a
+regular file for that reason, and `git check-ignore` no longer matches the path unless a local
+`info/exclude` still lists it.
 
 ## Verification
 
@@ -32,6 +50,11 @@ commits are reviewed in worktrees that do not carry a project-local `.gga`.
 npm run check:strict
 npm run lint
 npm test
+git ls-tree HEAD .gga
+gga config
 python3 /tmp/pi-startup-smoke.py
-grep -n '^FILE_PATTERNS' /root/.config/gga/config
 ```
+
+`gga config` must print `Project: .gga` and the committed `FILE_PATTERNS` value. The global
+`grep -n '^FILE_PATTERNS' /root/.config/gga/config` no longer describes the effective filter
+set.

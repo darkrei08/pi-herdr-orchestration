@@ -116,7 +116,7 @@ The orchestrator guarantees clean workspace boundaries:
 - **Single-Writer Rule:** Exactly one writer modifies a given worktree at any time.
 - **Herdr Terminal Multiplexing:**
   - Each workflow agent launches in its own Herdr tab inside the workflow workspace, created in `parallel`/`pipeline` admission order and titled with a stable numbered label (`#1 [CHIEF/SCOUT] Discovery`, `#2 [CHIEF/BUILD] Implementation`).
-  - PiWorkflow agents are launched with explicit `label`, `skills`, `extensions`, and isolated `worktree` options. One named workflow run owns the tabs it launches; a new workspace or cwd happens only when the user explicitly requests it.
+  - PiWorkflow agents are launched inside a `withWorktree` scope with explicit `label`, `skills` and `extensions`. One named workflow run owns the tabs it launches; a new workspace or cwd happens only when the user explicitly requests it.
   - Terminal state and processes remain persistent and inspectable even during agent context switches; tab liveness never replaces mailbox or Git evidence.
 
 ---
@@ -266,7 +266,7 @@ Pi Herdr Orchestration dynamically bridges and routes between major AI coding ag
 - **Role:** Execution engine substrate. PiWorkflow is the single child scheduler: it owns workflow lifetime, waits for independent child results, and returns the normalized result to the Master Chief. Pi Herdr Orchestration owns scope, routing, supervision, integration, and cleanup; Herdr tabs and panes are inspectable transport and presentation only, never a second scheduler.
 - **Capabilities Used:**
   - Deterministic orchestration: `workflow`, `parallel(...)`, `pipeline(...)`, `withWorktree(...)`, `shell(...)`, and persistent `agent.create(...)` handles.
-  - **Explicit child loadouts:** Every routed child receives a named `@piewf/pi-ext-roles` `role`, stable `label`, verified `skills` selectors reset with `!*`, `extensions` reset with `!*` and then set to `["builtin:codemode", "builtin:tool-search", "builtin:mcp"]`, no preset `timeoutMs` or budget, and an isolated `worktree` when it writes. `builtin:codemode` is the stable bridge to MCP tools. Resetting inherited selectors prevents an unrelated unavailable role default such as `design-taste` from blocking a non-visual task before dispatch.
+  - **Explicit child loadouts:** Every routed child receives a named `@piewf/pi-ext-roles` `role`, stable `label`, verified `skills` selectors reset with `!*`, `extensions` reset with `!*` and then set to `["builtin:codemode", "builtin:tool-search", "builtin:mcp"]`, no preset `timeoutMs` or budget, and a `withWorktree` scope when it writes. `builtin:codemode` is the stable bridge to MCP tools. Resetting inherited selectors prevents an unrelated unavailable role default such as `design-taste` from blocking a non-visual task before dispatch.
   - **Fully inspectable Herdr transport:** Repository initialization writes trusted `.pi/pi-extensible-workflows/settings.json` with `extensionSettings.herdr.enableFullyInspectableMode: true`. When Pi runs inside Herdr and `@piewf/herdr` is loaded, every workflow agent launches as its own numbered, labeled tab inside the workflow workspace, in admission order; each write-capable agent keeps its isolated worktree.
   - **Aggregated Telemetry (#318):** Automatic calculation of elapsed execution time and total token usage per phase and function, including nested child agents.
   - **Effort-Aware Model Resolution (#314):** Native parsing and propagation of namespaced and colon-bearing model strings (`cliproxyapi/gpt-5.6-luna:high`, `cliproxyapi/gemini-3.8-flash-high`).
@@ -277,20 +277,18 @@ Example dispatch inside a named workflow (`name: "repository-audit"`):
 
 ```javascript
 const reports = await parallel("repository-audit", {
-  scout: () => agent("Ticket A1. Scope: discover the implementation path and existing checks for the requested behavior. Allowed files: none (read-only). Forbidden: writing any file, all repository changes, and git add, commit, merge, push, tag, branch deletion, or worktree removal. Verify exactly with: git status --short && find src/ test/ -maxdepth 2 -type f. Report back with findings, relevant paths, command results, test evidence, and an explicit NOT RUN statement for anything not run.", {
+  scout: () => withWorktree("scout", () => agent("Ticket A1. Scope: discover the implementation path and existing checks for the requested behavior. Allowed files: none (read-only). Forbidden: writing any file, all repository changes, and git add, commit, merge, push, tag, branch deletion, or worktree removal. Verify exactly with: git status --short && find src/ test/ -maxdepth 2 -type f. Report back with findings, relevant paths, command results, test evidence, and an explicit NOT RUN statement for anything not run.", {
     role: "scout",
     label: "#1 [CHIEF/SCOUT] Discovery",
     skills: ["!*", "pi-herdr-orchestrator", "engineering-excellence", "diagnosing-bugs"],
     extensions: ["!*", "builtin:codemode", "builtin:tool-search", "builtin:mcp"],
-    worktree: "scout",
-  }),
-  tests: () => agent("Ticket A2. Scope: define and run focused checks for the parser behavior. Allowed files: test/parser.test.js and test/fixtures/** only. Forbidden: src/**, docs/**, configuration files, every other file, and git add, commit, merge, push, tag, branch deletion, or worktree removal. Verify exactly with: npm test && npm run lint && git diff --check. Report back with changed test files, line ranges, command results, test evidence, and an explicit NOT RUN statement for anything not run.", {
+  })),
+  tests: () => withWorktree("tests", () => agent("Ticket A2. Scope: define and run focused checks for the parser behavior. Allowed files: test/parser.test.js and test/fixtures/** only. Forbidden: src/**, docs/**, configuration files, every other file, and git add, commit, merge, push, tag, branch deletion, or worktree removal. Verify exactly with: npm test && npm run lint && git diff --check. Report back with changed test files, line ranges, command results, test evidence, and an explicit NOT RUN statement for anything not run.", {
     role: "tests-expert",
     label: "#2 [CHIEF/QUALITY] Tests",
     skills: ["!*", "pi-herdr-orchestrator", "engineering-excellence", "tdd"],
     extensions: ["!*", "builtin:codemode", "builtin:tool-search", "builtin:mcp"],
-    worktree: "tests",
-  }),
+  })),
 });
 return reports;
 ```

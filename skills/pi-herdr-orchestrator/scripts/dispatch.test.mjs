@@ -199,6 +199,22 @@ test("dispatch contract names deterministic workflow fan-out and explicit role l
   assert.match(environment, /@piewf\/pi-ext-roles/);
 });
 
+test("worktree isolation comes from the withWorktree scope, not an agent option", () => {
+  const skill = read("skills/pi-herdr-orchestrator/SKILL.md");
+  const routing = read("skills/pi-herdr-orchestrator/references/routing.md");
+  const dispatch = read("skills/pi-herdr-orchestrator/references/dispatch.md");
+  const stateProtocol = read("skills/pi-herdr-orchestrator/references/state-protocol.md");
+  const readme = read("README.md");
+  // A `worktree` key inside agent options is ignored by the runtime: the isolated worktree
+  // only exists inside the withWorktree callback scope (verified 2026-12-08, issue #239).
+  for (const [name, source] of Object.entries({ skill, routing, readme })) {
+    assert.doesNotMatch(source, /worktree:\s*["']/, `${name} passes worktree as an agent option`);
+  }
+  for (const [name, source] of Object.entries({ skill, routing, dispatch, stateProtocol, readme })) {
+    assert.match(source, /withWorktree/, `${name} documents the withWorktree isolation scope`);
+  }
+});
+
 test("MCP checker reports reachability without leaking registry secrets", async () => {
   const report = await inspectRegistry({
     mcpServers: {
