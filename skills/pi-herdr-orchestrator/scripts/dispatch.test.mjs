@@ -292,3 +292,12 @@ test("terminal failure envelope classifies causes and preserves completed siblin
   assert.match(readme, /`PARTIAL`/);
   assert.match(readme, /references\/supervision\.md/);
 });
+
+test("delegation policy names PiWorkflow as the only scheduler", () => {
+  const skill = read("skills/pi-herdr-orchestrator/SKILL.md");
+  const guidelines = read("AGENTS.md");
+  assert.match(skill, /PiWorkflow is the only execution scheduler/);
+  assert.match(skill, /native subagents, `pi-herdsman` agent tools and `gentle-ai` delegation are forbidden/);
+  assert.match(guidelines, /Only `pi-extensible-workflows` \(the `workflow` tool\), `pi-ext-roles` roles and this package's control plane delegate/);
+  assert.match(guidelines, /`pi-herdsman` agent tools and `gentle-ai` delegation are outside the supported path/);
+});
