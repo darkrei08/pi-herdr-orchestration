@@ -122,3 +122,15 @@ Earlier closed work: [#1](https://github.com/darkrei08/pi-herdr-orchestration/is
 - `reports/loop-graph-research.md` is referenced by `odd/tasks/patch-v1.3.1-defects-20261122.md:28` but is absent.
 - Outside-repo absolute paths in older task logs were not inspected.
 - Completed/pending claims from local task docs are text-inferred until reconciled with closed issues and merged PRs.
+
+## Reconciliation 2026-12-08
+
+Live GitHub state differs from the tables above: newer tickets #138-#239 exist and are not listed there. Open research tickets at this date: #151, #189, #192-#196, #198-#201 and #236, plus maps #90, #138, #202 and grilling/prototype #142, #143.
+
+Research decisions were recorded on 2026-12-08 with one separate PiWorkflow run per research ticket; each decision was published as a comment on its ticket and linked from #90 in comment 7528973409:
+
+- adopt: #151 (workflow args string), #236 (Herdr panes for long-running commands)
+- adapt: #189, #192, #193, #196, #198, #199, #200
+- reject: #194, #195, #201 (all three closed)
+
+Follow-up implementation tickets opened from those decisions: #241-#247. The full decision record is `docs/research-decisions-20261208.md` on branch `worktree/map-ticket` (commit d92224d). Remaining: #189 needs an authorized re-run with `--backend pi`; nothing else is pending.
