@@ -13,8 +13,8 @@ S3. Name every gap where an outside agent would have to guess, and record each g
 - T1 | S1 | Inventory the contribution, review and rule files | done
 - T2 | S2 | Record path and constraint for each file | done
 - T3 | S3 | Record the gaps as open tasks | done
-- T4 | S3 | Fix the `CONTRIBUTING.md` branch base and validation gate | pending
-- T5 | S3 | Add issue examples under `.github/ISSUE_TEMPLATE/` | pending
+- T4 | S3 | Fix the `CONTRIBUTING.md` branch base and validation gate | done
+- T5 | S3 | Add issue examples under `.github/ISSUE_TEMPLATE/` | done
 
 ## Log
 
@@ -46,3 +46,5 @@ L4. L3 states the answer the operator asked for: example files do exist and they
 L5. Evidence for this audit: read of `CONTRIBUTING.md`, `.github/pull_request_template.md`, `AGENTS.md`, `docs/development-flow.md`, `docs/pr-follow-workflow.md`, `.github/workflows/pr-agent-review.yml`, `.github/workflows/validate.yml`, `.gitattributes`, `package.json` scripts, `docs/startup-and-gga.md`, plus `ls .github`, `ls docs`, `ls odd/tasks`, `ls /root/.gga`, `ls /root/.config/gga`.
 
 L6. Branch note: this record lives on its own task branch because the worktree and branch policy refuses a commit made straight on `dev`. The six commits this branch is stacked on, `918cc00`, `27f3734` and `ab9bea2` through `74127d2`, do sit on local `dev` and are not pushed; they landed there under explicit operator authorization to cherry-pick the additive commits of `feat/production-lifecycle-transport` onto `dev`.
+
+L7. Closure. T4: `CONTRIBUTING.md:8` rebases on `dev`, `:9` branches from `dev`, `:12` shows `git switch -c <type>/<short-description> origin/dev`, and `:20` runs `npm test && npm run lint && npm run check` next to `git diff --check`. G2 is also closed in the file an agent copies, `.github/pull_request_template.md:8`. G1 and G2 landed as `16030ef` and `8f21ff4`. T5: `.github/ISSUE_TEMPLATE/bug.md` and `.github/ISSUE_TEMPLATE/scope.md` follow the issue-ops headings and require the gate commands as acceptance criteria, landed as `aecddd3`. G4 and G5 stay open: the Guardian Angel configuration still lives outside the repository, and no single machine-readable pull-request contract exists yet.
