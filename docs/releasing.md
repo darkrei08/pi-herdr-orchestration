@@ -54,6 +54,8 @@ Do not create a bypass-2FA granular access token for this. GitHub's npm security
 - linear history is not required, because a deliberate `--no-ff` merge from `dev` to `main` is allowed;
 - administrators keep the bypass, because the documented release path is a direct fast-forward of `dev` into `main` after the checks pass. Tighten this to PR-only by setting `enforce_admins` to `true` and requiring pull request reviews; do that only together with a change to this runbook.
 
+The bypass the release path needs is not a licence to push feature work to `dev` directly. On 2026-12-08 the delegation-policy commit `918cc00` reached `dev` with `git push origin dev`, and GitHub answered `Bypassed rule violations for refs/heads/dev: 3 of 3 required status checks are expected`: the three checks above never ran on that commit in CI, only locally (`npm test` 369/369 with baseline 361, `npm run lint` 72 files clean, `npm run check` 0 required failures). A direct push to `dev` therefore requires explicit operator authorization, and an open pull request is the way to make the required checks run on the commit.
+
 Reproduce or audit the settings with:
 
 ```bash
