@@ -5,11 +5,11 @@ Same policy across every repository of mine, so a contributor learns it once. `R
 ## Before you start
 
 - Open an issue before non-trivial work: new behaviour, configuration, install step, public or runtime integration, architecture. Docs-only typo fixes and narrowly scoped obvious bug fixes may go straight to a pull request; ask in an issue when unsure.
-- One pull request carries one coherent change. Rebase on current `main` before review.
-- Branch from `main` and name the branch `type/short-description` (`feat/`, `fix/`, `docs/`, `chore/`, `refactor/`).
+- One pull request carries one coherent change. Rebase on current `dev` before review.
+- Branch from `dev` and name the branch `type/short-description` (`feat/`, `fix/`, `docs/`, `chore/`, `refactor/`).
 
 ```bash
-git switch -c <type>/<short-description> origin/main
+git switch -c <type>/<short-description> origin/dev
 ```
 
 ## Validation gate
