@@ -277,20 +277,18 @@ Example dispatch inside a named workflow (`name: "repository-audit"`):
 
 ```javascript
 const reports = await parallel("repository-audit", {
-  scout: () => agent("Ticket A1. Scope: discover the implementation path and existing checks for the requested behavior. Allowed files: none (read-only). Forbidden: writing any file, all repository changes, and git add, commit, merge, push, tag, branch deletion, or worktree removal. Verify exactly with: git status --short && find src/ test/ -maxdepth 2 -type f. Report back with findings, relevant paths, command results, test evidence, and an explicit NOT RUN statement for anything not run.", {
+  scout: () => withWorktree("scout", () => agent("Ticket A1. Scope: discover the implementation path and existing checks for the requested behavior. Allowed files: none (read-only). Forbidden: writing any file, all repository changes, and git add, commit, merge, push, tag, branch deletion, or worktree removal. Verify exactly with: git status --short && find src/ test/ -maxdepth 2 -type f. Report back with findings, relevant paths, command results, test evidence, and an explicit NOT RUN statement for anything not run.", {
     role: "scout",
     label: "#1 [CHIEF/SCOUT] Discovery",
     skills: ["!*", "pi-herdr-orchestrator", "engineering-excellence", "diagnosing-bugs"],
     extensions: ["!*", "builtin:codemode", "builtin:tool-search", "builtin:mcp"],
-    worktree: "scout",
-  }),
-  tests: () => agent("Ticket A2. Scope: define and run focused checks for the parser behavior. Allowed files: test/parser.test.js and test/fixtures/** only. Forbidden: src/**, docs/**, configuration files, every other file, and git add, commit, merge, push, tag, branch deletion, or worktree removal. Verify exactly with: npm test && npm run lint && git diff --check. Report back with changed test files, line ranges, command results, test evidence, and an explicit NOT RUN statement for anything not run.", {
+  })),
+  tests: () => withWorktree("tests", () => agent("Ticket A2. Scope: define and run focused checks for the parser behavior. Allowed files: test/parser.test.js and test/fixtures/** only. Forbidden: src/**, docs/**, configuration files, every other file, and git add, commit, merge, push, tag, branch deletion, or worktree removal. Verify exactly with: npm test && npm run lint && git diff --check. Report back with changed test files, line ranges, command results, test evidence, and an explicit NOT RUN statement for anything not run.", {
     role: "tests-expert",
     label: "#2 [CHIEF/QUALITY] Tests",
     skills: ["!*", "pi-herdr-orchestrator", "engineering-excellence", "tdd"],
     extensions: ["!*", "builtin:codemode", "builtin:tool-search", "builtin:mcp"],
-    worktree: "tests",
-  }),
+  })),
 });
 return reports;
 ```

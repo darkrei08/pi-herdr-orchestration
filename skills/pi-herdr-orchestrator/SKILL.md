@@ -49,26 +49,25 @@ When PiWorkflow is available, invoke a named workflow (`name` plus `script`) wit
 ```javascript
 const mcpExtensions = ["!*", "builtin:codemode", "builtin:tool-search", "builtin:mcp"];
 const results = await parallel("dispatch", {
-  scout: () => agent("Ticket B1. Scope: discover the implementation path and existing checks for the requested behavior. Allowed files: none (read-only). Forbidden: writing any file, all repository changes, and git add, commit, merge, push, tag, branch deletion, or worktree removal. Verify exactly with: git status --short && find src/ test/ -maxdepth 2 -type f. Report back with findings, relevant paths, command results, test evidence, and an explicit NOT RUN statement for anything not run.", {
+  scout: () => withWorktree("scout", () => agent("Ticket B1. Scope: discover the implementation path and existing checks for the requested behavior. Allowed files: none (read-only). Forbidden: writing any file, all repository changes, and git add, commit, merge, push, tag, branch deletion, or worktree removal. Verify exactly with: git status --short && find src/ test/ -maxdepth 2 -type f. Report back with findings, relevant paths, command results, test evidence, and an explicit NOT RUN statement for anything not run.", {
     role: "scout",
     label: "#1 [CHIEF/SCOUT] Discovery",
     skills: ["!*", "pi-herdr-orchestrator", "engineering-excellence", "diagnosing-bugs"],
     extensions: mcpExtensions,
-    worktree: "scout",
-  }),
-  build: () => agent("Ticket B2. Scope: implement the bounded behavior change in the selected module. Allowed files: src/parser.js and test/parser.test.js. Forbidden: every other file, including src/other.js, docs/**, and configuration files, plus git merge, push, tag, branch deletion, or worktree removal. Commit your work on the task branch once the checks pass; never merge it yourself. Verify exactly with: npm test && npm run lint && git diff --check. Report back with changed files, line ranges, commit id, command results, test evidence, and an explicit NOT RUN statement for anything not run.", {
+  })),
+  build: () => withWorktree("build", () => agent("Ticket B2. Scope: implement the bounded behavior change in the selected module. Allowed files: src/parser.js and test/parser.test.js. Forbidden: every other file, including src/other.js, docs/**, and configuration files, plus git merge, push, tag, branch deletion, or worktree removal. Commit your work on the task branch once the checks pass; never merge it yourself. Verify exactly with: npm test && npm run lint && git diff --check. Report back with changed files, line ranges, commit id, command results, test evidence, and an explicit NOT RUN statement for anything not run.", {
     role: "developer",
     label: "#2 [CHIEF/BUILD] Implementation",
     skills: ["!*", "pi-herdr-orchestrator", "engineering-excellence", "tdd"],
     extensions: mcpExtensions,
-    worktree: "build",
-  }),
+  })),
 });
 return results;
 ```
 
 - Use a non-empty workflow `name` and `parallel("<operation>", { ... })` for independent work. Use `pipeline("<operation>", items, stages)` when every item must pass the same ordered stages. Never replace these with `Promise.all`/`map` agent fan-out, aliases, or native `subagents_run`; native subagents, `pi-herdsman` agent tools and `gentle-ai` delegation are forbidden for orchestrated delegation.
-- Give every direct agent call a `pi-ext-roles` `role`, a stable `label`, explicit `skills` selectors, the three required MCP extensions, no preset timeout (`timeoutMs` omitted), and a named isolated `worktree` for writes. `builtin:codemode` is the stable bridge to MCP tools; `builtin:tool-search` and `builtin:mcp` must remain available in every workflow role session.
+- Give every direct agent call a `pi-ext-roles` `role`, a stable `label`, explicit `skills` selectors, the three required MCP extensions, and no preset timeout (`timeoutMs` omitted). `builtin:codemode` is the stable bridge to MCP tools; `builtin:tool-search` and `builtin:mcp` must remain available in every workflow role session.
+- Isolation is a scope, not an option: wrap every writing call as `await withWorktree("<name>", () => agent(...))`. The runtime creates the worktree only for that callback (`withWorktree` in `pi-extensible-workflows` `src/execution.ts`, consumed as `agentWorktree(identity)` in `src/host.ts`); a `worktree` key inside agent options is forwarded as opaque `agentOptions` and ignored. Verified 2026-12-08 on a two-agent run: no worktree was created and both children wrote into the shared caller checkout.
 - Prefix every `label` with its 1-based dispatch position inside the workflow (`#1 [CHIEF/SCOUT] Discovery`, `#2 [CHIEF/BUILD] Implementation`). The number is presentation order, never authority, and it must match the `parallel`/`pipeline` position so the launch order is readable in Herdr and checkable in review.
 - Matt flow skills that declare `disable-model-invocation: true` (`wayfinder`, `to-spec`, `to-tickets`, `triage`, `implement`, `grill-me`, `grill-with-docs`, `handoff`, `retro`) cannot reach a child through a `skills` selector: the selector only narrows the child's skill list, while Pi 1.6.0 keeps flagged skills out of the system prompt (`formatSkillsForPrompt`). Verified against `/root/.agents/skills/*/SKILL.md`, Pi 1.6.0 and `pi-extensible-workflows` 6.4.0 (`skillsOverride`) on 2026-11-26. Reach a child only by passing the skill's absolute `SKILL.md` path in the task prompt and requiring a read first, or keep the method in the master session under operator `/skill:<name>`; a live child run of a flagged skill was NOT RUN. See [routing.md](references/routing.md).
 - Verify each requested skill, role, and extension in the live capability report first; an unavailable required capability is `BLOCKED`, not silently omitted. For Anthropic Small Business routes, also verify the official 44-skill inventory and the Pi adapter with `node scripts/check-anthropic-small-business.mjs --json` before dispatch. Hosts without PiWorkflow use only the documented single-session/direct-worktree fallback and report it as `NOT APPLICABLE`.
