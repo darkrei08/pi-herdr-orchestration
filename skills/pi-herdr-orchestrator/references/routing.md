@@ -7,16 +7,15 @@ Read installed skill instructions and select the smallest sufficient set. Every 
 A routing decision is incomplete until it is encoded in a named workflow's direct child-agent options. Every direct call must select a `pi-ext-roles` role and retain the MCP bridge:
 
 ```javascript
-agent(taskPrompt, {
+await withWorktree("quality", () => agent(taskPrompt, {
   role: "reviewer",
   label: "#1 [CHIEF/QUALITY] Verification",
   skills: ["!*", "pi-herdr-orchestrator", "engineering-excellence", "tdd"],
   extensions: ["!*", "builtin:codemode", "builtin:tool-search", "builtin:mcp"],
-  worktree: "quality",
-});
+}));
 ```
 
-- `role` selects a named `@piewf/pi-ext-roles` role; `skills` selects skill names; `extensions` selects Pi extensions; `label` becomes the human-facing Herdr tab title; `worktree` gives a writing agent an isolated Git worktree. Prefix the label with its 1-based dispatch position (`#1`, `#2`, ...) so launch order is visible in Herdr and verifiable in review. Use only selectors confirmed by the live capability report and the current Pi settings.
+- `role` selects a named `@piewf/pi-ext-roles` role; `skills` selects skill names; `extensions` selects Pi extensions; `label` becomes the human-facing Herdr tab title; `withWorktree(name, callback)` gives a writing agent an isolated Git worktree for the duration of the callback, while a `worktree` key inside the agent options is ignored by the runtime. Prefix the label with its 1-based dispatch position (`#1`, `#2`, ...) so launch order is visible in Herdr and verifiable in review. Use only selectors confirmed by the live capability report and the current Pi settings.
 - `builtin:codemode` is the stable bridge to MCP tools. `builtin:tool-search` and `builtin:mcp` are required alongside it for every workflow-owned role session, even when the role file's own selectors are narrower. Tool names are runtime-specific: `web_search` is a host tool, while `mcp__<server>__<tool>` is valid only for a configured MCP server with that exact name. Never synthesize `mcp__web_search`; use `tool_search` or codemode to resolve the live name, then report a missing provider as `BLOCKED` without inventing results. Host tools are not added to a child merely by selecting MCP extensions, so research agents must explicitly receive the resolved search tool in their `tools` allowlist. Omit `timeoutMs` entirely; in Vekexasia's runner omitted or null means no timer is armed. Launch the named workflow with `foreground: true` and no budget; a foreground run can detach and deliver later.
 - Default child loadout is `skills: ["!*", "pi-herdr-orchestrator", "engineering-excellence"]` plus one installed task skill (`tdd`, `code-review`, `diagnosing-bugs`, `pr`, `container-test-matrix`, `work-unit-commits`, `chained-pr`, `judgment-day`, `gentle-ai-branch-pr`). `issue-ops` is root-only. Matt `wayfinder`, `to-spec`, `to-tickets`, `triage`, `implement`, `handoff`, `retro`, `grill-me` and `grill-with-docs` are master-session only and declare `disable-model-invocation: true`; no session selects them on its own, and `/skill:<name>` is operator-entered, so a child cannot invoke one. See [Route by situation](#route-by-situation) for the only working child route.
 - Research roles receive scope, not just a topic: the child prompt names the phase question, the explicit allowed paths/globs, the resolved tool names and a per-phase deadline, and requires a compact terminal result per phase. A read-only scout omits memory calls or passes an explicit `project` and cwd. A child that ends without a terminal result is classified with the envelope in [supervision.md](supervision.md) before any retry, because a broad unbounded research phase is the common cause of a missing report, not evidence of a transport fault.
