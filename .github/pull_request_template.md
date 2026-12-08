@@ -5,7 +5,7 @@
 ## Validation
 
 ```bash
-npm run check
+npm test && npm run lint && npm run check
 git diff --check
 ```
 

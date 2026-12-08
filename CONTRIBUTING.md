@@ -17,9 +17,11 @@ git switch -c <type>/<short-description> origin/dev
 Run the whole gate before opening or updating a pull request, including docs-only changes:
 
 ```bash
-npm run check
+npm test && npm run lint && npm run check
 git diff --check
 ```
+
+The three commands are the ones `.github/workflows/validate.yml` runs, so a green local gate means the required checks have already passed on this machine; `npm run check` alone is only the environment check.
 
 Rules that keep the result honest:
 
