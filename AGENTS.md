@@ -6,6 +6,7 @@
 - Keep code, comments, tests, and repository documentation in English. Exception: `odd/tasks/*.md` quote the operator's original request and specs verbatim, including non-English text; those quotations are evidence and are never translated.
 - Run the documented checks relevant to each change and report blocked checks honestly.
 - Do not commit, push, merge, or publish without explicit authorization.
+- Only `pi-extensible-workflows` (the `workflow` tool), `pi-ext-roles` roles and this package's control plane delegate. `pi-herdsman` agent tools and `gentle-ai` delegation are outside the supported path.
 
 <!-- BEGIN sqz-agents-guidance (auto-installed by sqz init; remove this block to disable) -->
 
