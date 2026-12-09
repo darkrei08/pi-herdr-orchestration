@@ -62,6 +62,45 @@ Give each implementation session its own directory. Sequence dependent tasks. Pa
 
 A session returns task/status, branch/worktree/session, commits/files, check outcomes, review findings, decisions/risks, memory changes, `READY`/`NOT READY`/`BLOCKED`, and next action. The controller independently judges readiness. Triage unrelated findings before expanding scope.
 
+## Registered-function args
+
+A workflow launch calls a registered function with `args`, and that value must be a structured object for every function whose declared input is an object. The runtime forwards `args` unchanged: a JSON-encoded string stays a string, so `args.task` is `undefined`, the input check fails and the launch is rejected with `RESULT_INVALID` before any agent starts. That is fail-closed but not actionable, so the launcher, not the reader of the error, owns the shape.
+
+Validate the shape at the top of `run` and reject with a message that names the received type and the expected shape:
+
+<!-- args-guard:start -->
+```js
+// The runtime never parses args, so a JSON-encoded string arrives as a string here.
+const ARGS_SHAPE = 'an object, for example { "task": "<task>", "prompt": "<text>" }';
+
+function requireObjectArgs(args, shape = ARGS_SHAPE) {
+  if (args !== null && typeof args === "object" && !Array.isArray(args)) return args;
+  const received = args === null ? "null" : Array.isArray(args) ? "array" : typeof args;
+  const hint = typeof args === "string" ? "; a JSON-encoded string is not parsed for you, parse it before the launch" : "";
+  throw new TypeError(`args must be ${shape}, received ${received}${hint}`);
+}
+```
+<!-- args-guard:end -->
+
+Call it before anything else in `run`, so no launch is reachable while the shape is unproven:
+
+```js
+functions: {
+  myTask: {
+    input: { type: "object", required: ["task"], additionalProperties: false, properties: { /* ... */ } },
+    run(args, context) {
+      const input = requireObjectArgs(args);
+      if (typeof input.task !== "string" || input.task.length === 0) {
+        throw new TypeError(`args.task must be a non-empty string, received ${typeof input.task}`);
+      }
+      return launch(input, context);
+    },
+  },
+}
+```
+
+Accept a plain string only when the function's declared `input` is a string, and then validate `typeof args === "string"` directly instead of calling the guard; never treat a JSON-encoded object as input. The guard above is the block `scripts/dispatch.test.mjs` executes as published, so the documented contract and the tested one cannot drift.
+
 ## Child-session closure and return to master
 
 Do not close a child session as soon as its code appears to work. The chief must first require the child to:
