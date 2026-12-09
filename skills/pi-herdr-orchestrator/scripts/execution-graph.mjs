@@ -163,31 +163,43 @@ function toolCalls(agent) {
   return calls.length > 0 ? calls : undefined;
 }
 
-function addKnownAccounting(target, value) {
+function addKnownAccounting(target, value, unknown) {
   const fields = accountingFields(value);
   for (const key of ACCOUNTING_FIELDS) {
     const number = fields[key];
-    if (number !== null) target[key] = (target[key] ?? 0) + number;
+    if (number !== null) {
+      target[key] = (target[key] ?? 0) + number;
+    } else {
+      unknown.add(key);
+    }
   }
 }
 
 function perModelAccounting(agents) {
   const totals = { input: null, output: null, cacheRead: null, cacheWrite: null, cost: null };
+  const totalsUnknown = new Set();
+  const modelUnknown = new WeakMap();
   const models = new Map();
   for (const rawAgent of array(agents)) {
     const agent = record(rawAgent);
     for (const rawDetail of array(agent.attemptDetails)) {
       const detail = record(rawDetail);
-      addKnownAccounting(totals, detail.accounting);
+      addKnownAccounting(totals, detail.accounting, totalsUnknown);
       const model = modelSpecId(record(detail.setup).model);
       if (!model) continue;
       const entry = models.get(model) ?? { model, attempts: 0, input: null, output: null, cacheRead: null, cacheWrite: null, cost: null };
+      const unknown = modelUnknown.get(entry) ?? new Set();
       entry.attempts += 1;
-      addKnownAccounting(entry, detail.accounting);
+      addKnownAccounting(entry, detail.accounting, unknown);
+      modelUnknown.set(entry, unknown);
       models.set(model, entry);
     }
   }
+  for (const key of totalsUnknown) totals[key] = null;
   const modelTotals = [...models.values()].sort((left, right) => left.model.localeCompare(right.model));
+  for (const entry of modelTotals) {
+    for (const key of modelUnknown.get(entry) ?? []) entry[key] = null;
+  }
   return { totals, modelTotals };
 }
 

@@ -181,6 +181,28 @@ test("renders absent per-model accounting as unknown rather than zero", () => {
   assert.deepEqual(workflow.totals, { input: null, output: null, cacheRead: null, cacheWrite: null, cost: null });
 });
 
+test("aggregates a field as unknown when any attempt omits it", () => {
+  const graph = buildExecutionGraph({
+    trajectory: { runs: [{ run: {
+      id: "run-1",
+      agents: [{
+        id: "agent-1",
+        name: "worker",
+        attemptDetails: [
+          { attempt: 1, setup: { model: { provider: "openai", model: "gpt-5" } }, accounting: { input: 60, output: 120, cacheRead: 10 } },
+          { attempt: 2, setup: { model: { provider: "openai", model: "gpt-5" } }, accounting: { output: 80, cacheRead: 5 } },
+        ],
+      }],
+    } }] },
+  });
+
+  const workflow = graph.nodes.find((node) => node.id === "workflow:run-1");
+  assert.deepEqual(workflow.modelTotals, [
+    { model: "openai/gpt-5", attempts: 2, input: null, output: 200, cacheRead: 15, cacheWrite: null, cost: null },
+  ]);
+  assert.deepEqual(workflow.totals, { input: null, output: 200, cacheRead: 15, cacheWrite: null, cost: null });
+});
+
 test("does not double count accounting across cumulative run snapshots", () => {
   const first = { id: "run-1", agents: [{ id: "agent-1", name: "worker", attemptDetails: [{ attempt: 1, setup: { model: { provider: "openai", model: "gpt-5" } }, accounting: { input: 10, output: 20, cacheRead: 0, cacheWrite: 0, cost: 0.1 } }] }] };
   const second = { id: "run-1", agents: [{ id: "agent-1", name: "worker", attemptDetails: [{ attempt: 1, setup: { model: { provider: "openai", model: "gpt-5" } }, accounting: { input: 15, output: 25, cacheRead: 0, cacheWrite: 0, cost: 0.2 } }] }] };
