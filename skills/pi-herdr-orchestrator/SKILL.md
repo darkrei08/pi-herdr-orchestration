@@ -134,6 +134,7 @@ A task branch merges into `dev` after its own checks pass; `dev` reaches `main` 
 | Stable/dev decisions and cleanup | [integration.md](references/integration.md) |
 | Rescan, recovery and final audit | [audit.md](references/audit.md) |
 | Report-back mailbox, supervision loop, escalation rules | [supervision.md](references/supervision.md) |
+| Live terminal visibility for long and interactive commands | [live-visibility.md](references/live-visibility.md) |
 | Layered review, risk, rollback and evaluator loop | [review-operating-model.md](references/review-operating-model.md) |
 | Bounded fix/review rounds, loop record and lessons | [loop-and-lessons.md](references/loop-and-lessons.md) |
 | Dashboard, evidence, completion criteria, final report | [reporting.md](references/reporting.md) |
