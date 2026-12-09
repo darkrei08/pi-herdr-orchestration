@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { parseEngramIdentity, report, storeEvidence, validateEvidenceBinding, verifyBindingChain } from "./mailbox.mjs";
+import { buildReviewScope } from "./review-contract.mjs";
 
 const PROFILE_PATH = "skills/pi-herdr-orchestrator/reviewer-profile.gga";
 
@@ -54,6 +55,8 @@ function makeReview(root, task, candidate, includeProfile) {
     output_digest: "0".repeat(64),
     file_hashes,
     deleted_files: [],
+    scope_digest: buildReviewScope({ root, candidate }).scope_digest,
+    findings: [],
   };
 }
 
@@ -119,6 +122,104 @@ test("binding chain compares the real digest at call sites", () => {
     const forgedBinding = { ...binding, review: forged };
     assert.equal(validateEvidenceBinding(forgedBinding, expected).status, "verified");
     assert.equal(verifyBindingChain(dir, forgedBinding, expected).status, "blocked");
+  } finally {
+    cleanupScratch(previousCwd, root, dir);
+  }
+});
+
+test("a passing review without a scope digest is blocked", () => {
+  const { root, candidate } = makeCandidateRepo();
+  const dir = mkdtempSync(join(tmpdir(), "orch-review-no-scope-"));
+  const previousCwd = process.cwd();
+  const task = "I#no-scope";
+  try {
+    const review = makeReview(root, task, candidate, true);
+    delete review.scope_digest;
+    review.ref = storeEvidence(dir, JSON.stringify(review));
+    const memory = { task, run: "run-test", candidate, provider: "engram", status: "PERSISTED", ref: "engram:obs-no-scope" };
+    memory.receipt = storeEvidence(dir, JSON.stringify(memory));
+    const binding = { task, run: "run-test", candidate, review, memory };
+    process.chdir(root);
+    assert.equal(validateEvidenceBinding(binding, { task, run: "run-test", candidate }).status, "blocked");
+  } finally {
+    cleanupScratch(previousCwd, root, dir);
+  }
+});
+
+test("a review with a forged scope digest is blocked by the candidate tree", () => {
+  const { root, candidate } = makeCandidateRepo();
+  const dir = mkdtempSync(join(tmpdir(), "orch-review-forged-scope-"));
+  const previousCwd = process.cwd();
+  const task = "I#forged-scope";
+  const expected = { task, run: "run-test", candidate };
+  try {
+    const review = makeReview(root, task, candidate, true);
+    review.scope_digest = "0".repeat(64);
+    review.ref = storeEvidence(dir, JSON.stringify(review));
+    const memory = { task, run: "run-test", candidate, provider: "engram", status: "PERSISTED", ref: "engram:obs-forged-scope" };
+    memory.receipt = storeEvidence(dir, JSON.stringify(memory));
+    const binding = { task, run: "run-test", candidate, review, memory };
+    process.chdir(root);
+    assert.equal(validateEvidenceBinding(binding, expected).status, "verified");
+    assert.equal(verifyBindingChain(dir, binding, expected).status, "blocked");
+  } finally {
+    cleanupScratch(previousCwd, root, dir);
+  }
+});
+
+test("review findings are position-verified against the candidate tree", () => {
+  const { root, candidate } = makeCandidateRepo();
+  const dir = mkdtempSync(join(tmpdir(), "orch-review-findings-"));
+  const previousCwd = process.cwd();
+  const task = "I#findings";
+  const expected = { task, run: "run-test", candidate };
+  const bindingFor = (findings) => {
+    const review = makeReview(root, task, candidate, true);
+    review.findings = findings;
+    review.ref = storeEvidence(dir, JSON.stringify(review));
+    const memory = { task, run: "run-test", candidate, provider: "engram", status: "PERSISTED", ref: "engram:obs-findings" };
+    memory.receipt = storeEvidence(dir, JSON.stringify(memory));
+    return { task, run: "run-test", candidate, review, memory };
+  };
+  try {
+    process.chdir(root);
+    assert.equal(verifyBindingChain(dir, bindingFor([{ path: "code.mjs", start_line: 1, end_line: 1, snippet: "export const ok = true;" }]), expected).status, "verified");
+    assert.equal(verifyBindingChain(dir, bindingFor([{ path: "code.mjs", start_line: 1, end_line: 1, snippet: "export const nope = false;" }]), expected).status, "blocked");
+    assert.equal(verifyBindingChain(dir, bindingFor([{ path: "code.mjs", start_line: 1, end_line: 2, snippet: "export const ok = true;" }]), expected).status, "blocked");
+  } finally {
+    cleanupScratch(previousCwd, root, dir);
+  }
+});
+
+test("the mailbox records the supplied scope digest in the persisted evidence binding", () => {
+  const { root, candidate } = makeCandidateRepo();
+  const dir = mkdtempSync(join(tmpdir(), "orch-review-scope-record-"));
+  const previousCwd = process.cwd();
+  const task = "I#scope-record";
+  try {
+    const review = makeReview(root, task, candidate, true);
+    review.ref = storeEvidence(dir, JSON.stringify(review));
+    const memory = { task, run: "run-test", candidate, provider: "engram", status: "PERSISTED", ref: "engram:obs-scope-record" };
+    memory.receipt = storeEvidence(dir, JSON.stringify(memory));
+    const binding = { task, run: "run-test", candidate, review, memory };
+    process.chdir(root);
+    const entry = report({
+      dir,
+      run: "run-test",
+      task,
+      candidate,
+      state: "READY",
+      summary: "scope digest recorded",
+      checks: ["unit=PASS"],
+      required_checks: ["unit"],
+      evidence_binding: binding,
+      providerVerifier: () => ({ status: "verified" }),
+      silent: true,
+      nonBlocking: true,
+    });
+    assert.equal(entry.state, "READY");
+    const persisted = JSON.parse(readFileSync(join(dir, "I-scope-record.json"), "utf8"));
+    assert.equal(persisted.evidence_binding.review.scope_digest, review.scope_digest);
   } finally {
     cleanupScratch(previousCwd, root, dir);
   }

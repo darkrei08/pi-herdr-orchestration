@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { resolveTicketSupervision, thinkingLevel } from "./resolve-ticket-supervision.mjs";
+import { buildReviewScope, estimateTokens, verifyFinding, verifyFindings } from "./review-contract.mjs";
 
 const protocol = readFileSync(new URL("../references/state-protocol.md", import.meta.url), "utf8");
 
@@ -175,4 +176,130 @@ test("role configuration delegates to pi-ext-roles without duplicate definitions
   assert.match(routing, /pi-role --identify/);
   assert.doesNotMatch(readme, /"role": "implementer"/);
   assert.doesNotMatch(stateProtocol, /"role": "implementer"/);
+});
+
+function makeScopeRepo({ files = {}, profile = "" } = {}) {
+  const root = mkdtempSync(join(tmpdir(), "orch-review-scope-"));
+  const git = (args) => spawnSync("git", args, { cwd: root, encoding: "utf8" });
+  git(["init", "-b", "main"]);
+  git(["config", "user.email", "test@example.invalid"]);
+  git(["config", "user.name", "Test"]);
+  mkdirSync(join(root, "skills", "pi-herdr-orchestrator"), { recursive: true });
+  writeFileSync(join(root, "AGENTS.md"), "# Review rules\n\n- Be deterministic\n");
+  writeFileSync(join(root, "skills/pi-herdr-orchestrator/reviewer-profile.gga"), profile);
+  git(["add", "."]);
+  git(["commit", "-m", "config"]);
+  for (const [path, content] of Object.entries(files)) {
+    const dir = dirname(path);
+    if (dir !== ".") mkdirSync(join(root, dir), { recursive: true });
+    writeFileSync(join(root, path), content);
+  }
+  git(["add", "."]);
+  git(["commit", "-m", "candidate"]);
+  return { root, candidate: git(["rev-parse", "HEAD"]).stdout.trim() };
+}
+
+test("review scope groups changed files deterministically within a maximum files-per-group", () => {
+  const { root, candidate } = makeScopeRepo({
+    files: {
+      "a.mjs": "export const a = 1;\n",
+      "b.mjs": "export const b = 2;\n",
+      "c.mjs": "export const c = 3;\n",
+    },
+    profile: 'RULES_FILE="AGENTS.md"\nMAX_FILES_PER_GROUP="2"\nTOKEN_BUDGET="100000"\n',
+  });
+  try {
+    const scope = buildReviewScope({ root, candidate });
+    assert.equal(scope.schema, "pi-herdr-orchestration/review-scope/v1");
+    assert.equal(scope.groups.length, 2);
+    assert.deepEqual(scope.groups.map((group) => group.files.map((file) => file.path)), [
+      ["a.mjs", "b.mjs"],
+      ["c.mjs"],
+    ]);
+    assert.ok(scope.groups.every((group) => group.files.length <= 2));
+    assert.ok(scope.groups.every((group) => group.files_count === group.files.length));
+    assert.ok(scope.groups.every((group) => group.files.every((file) => file.rules_sha256 === scope.rules.sha256)));
+    assert.match(scope.scope_digest, /^[0-9a-f]{64}$/);
+    assert.equal(buildReviewScope({ root, candidate }).scope_digest, scope.scope_digest);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("review scope splits groups on the token budget even when the file count allows one group", () => {
+  const files = {
+    "a.mjs": "export const a = 1;\n",
+    "b.mjs": "export const b = 2;\n",
+    "c.mjs": "export const c = 3;\n",
+  };
+  const perFileTokens = estimateTokens(files["a.mjs"]);
+  const { root, candidate } = makeScopeRepo({
+    files,
+    profile: `RULES_FILE="AGENTS.md"\nMAX_FILES_PER_GROUP="100"\nTOKEN_BUDGET="${perFileTokens}"\n`,
+  });
+  try {
+    const scope = buildReviewScope({ root, candidate });
+    assert.equal(scope.groups.length, 3);
+    assert.ok(scope.groups.every((group) => group.files.length === 1));
+    assert.ok(scope.groups.every((group) => group.tokens <= perFileTokens));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("review scope digest binds the candidate tree and its rules", () => {
+  const { root } = makeScopeRepo({ files: { "a.mjs": "export const a = 1;\n" } });
+  const git = (args) => spawnSync("git", args, { cwd: root, encoding: "utf8" });
+  try {
+    const first = buildReviewScope({ root, candidate: git(["rev-parse", "HEAD"]).stdout.trim() });
+    writeFileSync(join(root, "a.mjs"), "export const a = 2;\n");
+    git(["add", "a.mjs"]);
+    git(["commit", "-m", "change code"]);
+    const second = buildReviewScope({ root, candidate: git(["rev-parse", "HEAD"]).stdout.trim() });
+    assert.notEqual(second.scope_digest, first.scope_digest);
+
+    writeFileSync(join(root, "AGENTS.md"), "# Review rules\n\n- New rule\n");
+    git(["add", "AGENTS.md"]);
+    git(["commit", "-m", "change rules"]);
+    const third = buildReviewScope({ root, candidate: git(["rev-parse", "HEAD"]).stdout.trim() });
+    assert.notEqual(third.scope_digest, second.scope_digest);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("findings are verified byte-for-byte against the candidate tree, rejecting mismatches and ambiguity", () => {
+  const { root, candidate } = makeScopeRepo({ files: { "code.mjs": "one\ntwo\nthree\n" } });
+  try {
+    assert.equal(verifyFinding(root, candidate, { path: "code.mjs", start_line: 2, end_line: 2, snippet: "two" }).status, "verified");
+    assert.equal(verifyFindings(root, candidate, [{ path: "code.mjs", start_line: 1, end_line: 3, snippet: "one\ntwo\nthree" }]).status, "verified");
+
+    const mismatch = verifyFinding(root, candidate, { path: "code.mjs", start_line: 2, end_line: 2, snippet: "TWO" });
+    assert.equal(mismatch.status, "blocked");
+    assert.match(mismatch.reason, /does not match/);
+
+    const ambiguous = verifyFinding(root, candidate, { path: "code.mjs", start_line: 1, end_line: 2, snippet: "one" });
+    assert.equal(ambiguous.status, "blocked");
+    assert.match(ambiguous.reason, /ambiguous/);
+
+    assert.equal(verifyFinding(root, candidate, { path: "code.mjs", start_line: 1, end_line: 1, snippet: "" }).status, "blocked");
+    assert.equal(verifyFinding(root, candidate, { path: "missing.mjs", start_line: 1, end_line: 1, snippet: "x" }).status, "blocked");
+    assert.equal(verifyFinding(root, candidate, { path: "code.mjs", start_line: 4, end_line: 4, snippet: "x" }).status, "blocked");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("review-contract CLI emits a bounded, hashed scope artifact", () => {
+  const { root, candidate } = makeScopeRepo({ files: { "a.mjs": "export const a = 1;\n" } });
+  try {
+    const script = fileURLToPath(new URL("./review-contract.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [script, "--candidate", candidate], { cwd: root, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    const scope = JSON.parse(result.stdout);
+    assert.equal(scope.candidate, candidate);
+    assert.match(scope.scope_digest, /^[0-9a-f]{64}$/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
