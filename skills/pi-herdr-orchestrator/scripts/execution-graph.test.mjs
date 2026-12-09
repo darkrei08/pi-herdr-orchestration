@@ -192,27 +192,43 @@ test("does not double count accounting across cumulative run snapshots", () => {
   assert.equal(workflow.modelTotals[0].input, 15);
 });
 
-test("projects tool-call duration and bounding timestamps when recorded", () => {
+test("does not double count parent and child agent accounting in totals or model totals", () => {
   const graph = buildExecutionGraph({
     trajectory: { runs: [{ run: {
       id: "run-1",
-      agents: [{
-        id: "agent-1",
-        name: "worker",
-        toolCalls: [
-          { id: "tc-1", name: "read", state: "completed", durationMs: 12, startedAt: 100, completedAt: 112 },
-          { id: "tc-2", name: "write", state: "completed" },
-        ],
-      }],
+      agents: [
+        {
+          id: "agent-parent",
+          name: "chief",
+          path: "parallel",
+          state: "completed",
+          attempts: 1,
+          model: { provider: "openai", model: "gpt-5" },
+          tools: [],
+          attemptDetails: [{ attempt: 1, transport: "stdio", setup: { cwd: "/repo", model: { provider: "openai", model: "gpt-5" }, hookNames: [], tools: [] }, accounting: { input: 100, output: 50, cacheRead: 0, cacheWrite: 0, cost: 0.5 } }],
+        },
+        {
+          id: "agent-child",
+          name: "worker",
+          path: "parallel/build",
+          state: "completed",
+          attempts: 1,
+          parentId: "agent-parent",
+          model: { provider: "anthropic", model: "claude" },
+          tools: [],
+          attemptDetails: [{ attempt: 1, transport: "stdio", setup: { cwd: "/repo/.worktrees/build", model: { provider: "anthropic", model: "claude" }, hookNames: [], tools: [] }, accounting: { input: 60, output: 40, cacheRead: 0, cacheWrite: 0, cost: 0.25 } }],
+        },
+      ],
     } }] },
   });
 
-  const worker = graph.nodes.find((node) => node.id === "worker:run-1:agent-1");
-  assert.deepEqual(worker.toolCalls, [
-    { id: "tc-1", name: "read", state: "completed", durationMs: 12, startedAt: 100, completedAt: 112 },
-    { id: "tc-2", name: "write", state: "completed" },
+  assert.ok(graph.edges.some((edge) => edge.kind === "parent" && edge.from === "worker:run-1:agent-child" && edge.to === "worker:run-1:agent-parent"));
+  const workflow = graph.nodes.find((node) => node.id === "workflow:run-1");
+  assert.deepEqual(workflow.totals, { input: 160, output: 90, cacheRead: 0, cacheWrite: 0, cost: 0.75 });
+  assert.deepEqual(workflow.modelTotals, [
+    { model: "anthropic/claude", attempts: 1, input: 60, output: 40, cacheRead: 0, cacheWrite: 0, cost: 0.25 },
+    { model: "openai/gpt-5", attempts: 1, input: 100, output: 50, cacheRead: 0, cacheWrite: 0, cost: 0.5 },
   ]);
-  assert.equal("durationMs" in worker.toolCalls[1], false);
 });
 
 test("projects worker duration only when a finite value is recorded", () => {

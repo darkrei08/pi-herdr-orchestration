@@ -158,10 +158,7 @@ function toolCalls(agent) {
     const id = text(value.id);
     const name = text(value.name);
     const state = text(value.state);
-    const durationMs = finiteNumber(value.durationMs);
-    const startedAt = finiteNumber(value.startedAt);
-    const completedAt = finiteNumber(value.completedAt);
-    if (id || name || state) calls.push({ ...(id ? { id } : {}), ...(name ? { name } : {}), ...(state ? { state } : {}), ...(durationMs !== undefined ? { durationMs } : {}), ...(startedAt !== undefined ? { startedAt } : {}), ...(completedAt !== undefined ? { completedAt } : {}) });
+    if (id || name || state) calls.push({ ...(id ? { id } : {}), ...(name ? { name } : {}), ...(state ? { state } : {}) });
   }
   return calls.length > 0 ? calls : undefined;
 }
