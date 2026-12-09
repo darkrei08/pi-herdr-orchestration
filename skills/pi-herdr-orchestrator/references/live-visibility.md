@@ -58,7 +58,7 @@ The file is `join(os.tmpdir(), "pi-bash-<16 hex>.log")` (prefix `pi-bash`), crea
 
 ## Warnings
 
-- Killing an SSH client does not prove the remote command stopped. Reconnect to the same session or pane and run `herdr pane process-info` to confirm the remote process state before assuming the command ended. Remote SSH reproduction was never run (no authorized target).
+- Killing an SSH client does not prove the remote command stopped. `herdr pane process-info` reports the local pane's foreground processes (the SSH client itself), so it can never establish the state of the process on the remote host: reconnect to the same session and read the remote shell's own output, or verify on the remote side (`ps`, `systemctl status`, a log line) or with an application-level completion signal, before assuming the command ended. Remote SSH reproduction was never run (no authorized target).
 - Saved temp logs accumulate: the bash tool does not remove `pi-bash-*.log` after a run (no cleanup path in `createOutputFileStream`), so every truncated run leaves a file under `$TMPDIR`. Delete them when no longer needed.
 
 ## Sources
