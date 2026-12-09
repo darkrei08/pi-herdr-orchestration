@@ -139,6 +139,44 @@ The master does not end its turn after dispatch. Repeat until every task is `CLO
 4. After a report, reconcile with Git (commits, diff, CI) before accepting it. A report that conflicts with Git is `BLOCKED`, not `READY`.
 5. Record the `decision` as a mailbox report on the task (`--state CLOSED` once the decision is executed and the pane may be closed) and refresh the dashboard in [reporting.md](reporting.md).
 
+### Attach and continue a child
+
+Attach is an interactive operator action, kept out of the automated loop above. It never counts as liveness, progress or completion: the only evidence of continuation is a new turn in the recorded session JSONL plus a higher-`seq` mailbox report.
+
+No-receipt caveat: Herdr's API snapshot has no attached-client state, so an attach leaves no programmatic receipt. Do not treat pane liveness, an attach command exiting `0`, or `hasAttachedClient` as proof that a session continued.
+
+**View a live child (read-only).** Observe the child's transcript without changing state:
+
+```sh
+herdr agent attach <name|pane>          # live terminal view; detach with the pane's detach key
+herdr agent read <name> --source recent-unwrapped --lines 120   # non-interactive read
+```
+
+Success evidence: you see the child's live terminal output or its recent unwrapped transcript. This proves observation only, never completion.
+
+**Resolve a human dialog (`NEEDS_HUMAN`).** First read the dialog, then take over its terminal:
+
+```sh
+herdr agent get <name>                  # confirm the dialog and current agent state
+herdr agent read <name> --source recent-unwrapped --lines 120
+herdr agent attach <name> --takeover    # take over the agent terminal to answer the dialog
+```
+
+For a raw terminal stream or a named persistent session use `herdr terminal attach <terminal-id> --takeover` or `herdr session attach <name>`. Never answer an approval or question dialog on the user's behalf; surface it and let the operator decide.
+
+**Continue or resume.** A live child continues through its existing agent; an exited child resumes through its Pi session:
+
+```sh
+herdr agent prompt <name> "<directive>"  # continue a live agent in place
+pi --session <path|id>                   # reopen the recorded session (id from identity.session)
+pi --continue                            # most recent session for the current directory
+pi --resume                              # pick a session to resume
+```
+
+The session JSONL is `<session-dir>/<timestamp>_<session-id>.jsonl`, where `<session-id>` is the `identity.session` recorded in the mailbox report and `<session-dir>` defaults to `~/.pi/agent/sessions/` (overridable by `PI_CODING_AGENT_SESSION_DIR` or `--session-dir`). After any continue/resume, prove continuation by a new turn appended to that JSONL and a new mailbox report with a higher `seq` for the same task; a pane that looks alive is not proof.
+
+Never start a second writer in the same worktree. Attach, prompt or resume the existing session; a second session in the same worktree competes for the same files, branch and mailbox entry and can corrupt or duplicate work. If the recorded session cannot be reopened, classify it through the terminal failure envelope before any re-dispatch.
+
 ## Management rules
 
 - Span of control: one master supervises at most 4-6 live sessions (resource limit and attention limit). More work waits in the queue or goes through chiefs.
