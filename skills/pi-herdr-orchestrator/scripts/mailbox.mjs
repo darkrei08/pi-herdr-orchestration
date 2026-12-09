@@ -789,6 +789,24 @@ export function readEvidence(dir, ref) {
   throw new Error(`evidence not found or hash mismatch for reference: ${ref}`);
 }
 
+// One reader for the dashboard, the loop and any other consumer, so they can
+// never disagree about which records exist.
+export function readReports(directory) {
+  if (!existsSync(directory)) return [];
+  return readdirSync(directory)
+    .filter((file) => file.endsWith(".json"))
+    .sort()
+    .map((file) => readEntry(join(directory, file)))
+    .filter((entry) => typeof entry?.task === "string" && entry.task);
+}
+
+export function latestReport(directory, task) {
+  return readReports(directory)
+    .filter((entry) => entry.task === task)
+    .sort((left, right) => (left.seq ?? 0) - (right.seq ?? 0) || String(left.updated_at).localeCompare(String(right.updated_at)))
+    .at(-1) ?? null;
+}
+
 export function notifyAgent(agent, message, { nonBlocking = true, sender = currentAgentName() } = {}) {
   const recipient = String(agent ?? "").trim();
   const current = String(sender ?? "").trim();

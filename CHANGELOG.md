@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-09
+
+### Added
+
+- **Bounded loop and advisory lessons (`loop-supervisor.mjs`, `lessons.mjs`, `extensions/index.mjs`)**: a blocking finding now becomes at most one bounded retry instead of an unbounded fix/review ping-pong. `orch_loop_step` decides from the persisted graph and the mailbox reports, applies at most one existing graph `retry`, writes one round report, and returns the `repo-orchestrator/loop/v1` record; there is no new state file, scheduler or review engine. The round counter is `retry_count` maximized with `agent_launches`, the cap is `min(policy, graph maxRetries, 3)`, a pending ask or a budget block stops the loop, a repeated call replays instead of retrying twice, and the same finding twice stops as `stalled`. Lessons are project-scoped Engram observations with a stable `topic_key`, five independent staleness reasons and a five-lesson injection bound; they inform the fix stage and can never change a check, a review or a mailbox state. Contract and design: `references/loop-and-lessons.md`, `docs/issue-254-loop-and-lessons-design.md`.
+
 ## [1.8.8] - 2026-12-08
 
 ### Documentation
@@ -14,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Contribution policy (`CONTRIBUTING.md`, `.github/pull_request_template.md`, `.github/ISSUE_TEMPLATE/`)**: a contributor was told to branch from `main` while `AGENTS.md` makes `dev` the integration branch, and the validation gate named only `npm run check`, the environment check, so tests and lint never ran. The base, the rebase target and the `git switch` example now name `dev` and `origin/dev`; the gate runs `npm test && npm run lint && npm run check` in both the policy and the pull request template; `.github/ISSUE_TEMPLATE/` adds bug and scope examples, and the scope template requires those same commands as its acceptance criteria.
 - **Delegation policy (`skills/pi-herdr-orchestrator/SKILL.md`)**: PiWorkflow is the only delegation path. Native subagents, `pi-herdsman` agent tools and `gentle-ai` delegation are forbidden for orchestrated delegation.
 - **Remote access (`scripts/remote-access/enable-windows-ssh-admin.ps1`)**: added the Windows OpenSSH administrative setup script.
+- **Pi Agent 1.8.0 Compatibility (`docs/pi-1.8.0-compatibility.md`)**: records the managed upgrade from Pi 1.7.0 to 1.8.0, the full installed-package and direct-extension matrix, the `pi-herdr-orchestration@1.8.10` registry blocker, the `pi-tool-display` peer-range gap, and the verified global/project startup probe.
 - **Pi Runtime Compatibility (`docs/pi-runtime-1.7.0-compatibility.md`)**: the recorded compatibility baseline still described Pi 1.5.2 and `pi-vcc` 0.11.2. The audit now scopes the 1.8.7 install proof to parent sessions on the default profile, records the outstanding dotenv 1.8.1 pin and release back-merge as unauthorized next actions, inventories the package and direct-extension load sources, proves with recorded child runs on Pi 1.7.0 and 1.8.0 that the supported routed-child loadout excludes `pi-herdr-orchestration`, corrects the `pi-model-fit` dev-worktree command and the explicit #191 closure path, and adds an isolated Pi 1.8.0 startup probe. Recorded evidence and selected command-output excerpts are in `docs/release-cycle-evidence-20261203.md`.
 
 ## [1.8.7] - 2026-12-03
