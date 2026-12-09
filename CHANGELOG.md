@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-09
+
 ### Added
 
 - **Bounded loop and advisory lessons (`loop-supervisor.mjs`, `lessons.mjs`, `extensions/index.mjs`)**: a blocking finding now becomes at most one bounded retry instead of an unbounded fix/review ping-pong. `orch_loop_step` decides from the persisted graph and the mailbox reports, applies at most one existing graph `retry`, writes one round report, and returns the `repo-orchestrator/loop/v1` record; there is no new state file, scheduler or review engine. The round counter is `retry_count` maximized with `agent_launches`, the cap is `min(policy, graph maxRetries, 3)`, a pending ask or a budget block stops the loop, a repeated call replays instead of retrying twice, and the same finding twice stops as `stalled`. Lessons are project-scoped Engram observations with a stable `topic_key`, five independent staleness reasons and a five-lesson injection bound; they inform the fix stage and can never change a check, a review or a mailbox state. Contract and design: `references/loop-and-lessons.md`, `docs/issue-254-loop-and-lessons-design.md`.
