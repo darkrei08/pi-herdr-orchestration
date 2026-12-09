@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   EXECUTION_GRAPH_SCHEMA,
+  MAX_MODEL_TOTALS,
   buildExecutionGraph,
   buildExecutionReport,
   serializeExecutionReport,
@@ -128,4 +129,188 @@ test("builds a bounded report and deterministic JSON output", async () => {
   });
   const payload = JSON.parse(result.content[0].text);
   assert.equal(payload.schema, "repo-orchestrator/execution-report/v1");
+});
+
+test("projects worker model, accounting, toolCalls and attempt errors, and aggregates per-model totals", () => {
+  const graph = buildExecutionGraph({
+    trajectory: { runs: [{ run: {
+      id: "run-1",
+      agents: [{
+        id: "agent-1",
+        name: "worker",
+        model: { provider: "openai", model: "gpt-5" },
+        accounting: { input: 100, output: 200, cacheRead: 10, cacheWrite: 5, cost: 1.25 },
+        toolCalls: [{ id: "tc-1", name: "read", state: "completed" }],
+        attemptDetails: [
+          { attempt: 1, setup: { model: { provider: "openai", model: "gpt-5" } }, accounting: { input: 60, output: 120, cacheRead: 10, cacheWrite: 5, cost: 0.75 } },
+          { attempt: 2, setup: { model: { provider: "anthropic", model: "claude" } }, accounting: { input: 40, output: 80, cacheRead: 0, cacheWrite: 0, cost: 0.5 }, error: { code: "E_RETRY", message: "retry" } },
+        ],
+      }],
+    } }] },
+  });
+
+  const worker = graph.nodes.find((node) => node.id === "worker:run-1:agent-1");
+  assert.deepEqual(worker.model, { provider: "openai", model: "gpt-5" });
+  assert.deepEqual(worker.accounting, { input: 100, output: 200, cacheRead: 10, cacheWrite: 5, cost: 1.25 });
+  assert.deepEqual(worker.toolCalls, [{ id: "tc-1", name: "read", state: "completed" }]);
+  assert.deepEqual(worker.attemptErrors, [{ attempt: 2, code: "E_RETRY", message: "retry" }]);
+
+  const workflow = graph.nodes.find((node) => node.id === "workflow:run-1");
+  assert.deepEqual(workflow.modelTotals, [
+    { model: "anthropic/claude", attempts: 1, input: 40, output: 80, cacheRead: 0, cacheWrite: 0, cost: 0.5 },
+    { model: "openai/gpt-5", attempts: 1, input: 60, output: 120, cacheRead: 10, cacheWrite: 5, cost: 0.75 },
+  ]);
+  assert.deepEqual(workflow.totals, { input: 100, output: 200, cacheRead: 10, cacheWrite: 5, cost: 1.25 });
+});
+
+test("renders absent per-model accounting as unknown rather than zero", () => {
+  const graph = buildExecutionGraph({
+    trajectory: { runs: [{ run: {
+      id: "run-1",
+      agents: [{
+        id: "agent-1",
+        name: "worker",
+        attemptDetails: [{ attempt: 1, setup: { model: { provider: "openai", model: "gpt-5" } } }],
+      }],
+    } }] },
+  });
+
+  const workflow = graph.nodes.find((node) => node.id === "workflow:run-1");
+  assert.deepEqual(workflow.modelTotals, [
+    { model: "openai/gpt-5", attempts: 1, input: null, output: null, cacheRead: null, cacheWrite: null, cost: null },
+  ]);
+  assert.deepEqual(workflow.totals, { input: null, output: null, cacheRead: null, cacheWrite: null, cost: null });
+});
+
+test("aggregates a field as unknown when any attempt omits it", () => {
+  const graph = buildExecutionGraph({
+    trajectory: { runs: [{ run: {
+      id: "run-1",
+      agents: [{
+        id: "agent-1",
+        name: "worker",
+        attemptDetails: [
+          { attempt: 1, setup: { model: { provider: "openai", model: "gpt-5" } }, accounting: { input: 60, output: 120, cacheRead: 10 } },
+          { attempt: 2, setup: { model: { provider: "openai", model: "gpt-5" } }, accounting: { output: 80, cacheRead: 5 } },
+        ],
+      }],
+    } }] },
+  });
+
+  const workflow = graph.nodes.find((node) => node.id === "workflow:run-1");
+  assert.deepEqual(workflow.modelTotals, [
+    { model: "openai/gpt-5", attempts: 2, input: null, output: 200, cacheRead: 15, cacheWrite: null, cost: null },
+  ]);
+  assert.deepEqual(workflow.totals, { input: null, output: 200, cacheRead: 15, cacheWrite: null, cost: null });
+});
+
+test("does not double count accounting across cumulative run snapshots", () => {
+  const first = { id: "run-1", agents: [{ id: "agent-1", name: "worker", attemptDetails: [{ attempt: 1, setup: { model: { provider: "openai", model: "gpt-5" } }, accounting: { input: 10, output: 20, cacheRead: 0, cacheWrite: 0, cost: 0.1 } }] }] };
+  const second = { id: "run-1", agents: [{ id: "agent-1", name: "worker", attemptDetails: [{ attempt: 1, setup: { model: { provider: "openai", model: "gpt-5" } }, accounting: { input: 15, output: 25, cacheRead: 0, cacheWrite: 0, cost: 0.2 } }] }] };
+  const graph = buildExecutionGraph({ trajectory: { runs: [{ run: first }, { run: second }] } });
+
+  const workflow = graph.nodes.find((node) => node.id === "workflow:run-1");
+  assert.equal(workflow.totals.input, 15);
+  assert.equal(workflow.modelTotals.length, 1);
+  assert.equal(workflow.modelTotals[0].input, 15);
+});
+
+test("does not double count parent and child agent accounting in totals or model totals", () => {
+  const graph = buildExecutionGraph({
+    trajectory: { runs: [{ run: {
+      id: "run-1",
+      agents: [
+        {
+          id: "agent-parent",
+          name: "chief",
+          path: "parallel",
+          state: "completed",
+          attempts: 1,
+          model: { provider: "openai", model: "gpt-5" },
+          tools: [],
+          attemptDetails: [{ attempt: 1, transport: "stdio", setup: { cwd: "/repo", model: { provider: "openai", model: "gpt-5" }, hookNames: [], tools: [] }, accounting: { input: 100, output: 50, cacheRead: 0, cacheWrite: 0, cost: 0.5 } }],
+        },
+        {
+          id: "agent-child",
+          name: "worker",
+          path: "parallel/build",
+          state: "completed",
+          attempts: 1,
+          parentId: "agent-parent",
+          model: { provider: "anthropic", model: "claude" },
+          tools: [],
+          attemptDetails: [{ attempt: 1, transport: "stdio", setup: { cwd: "/repo/.worktrees/build", model: { provider: "anthropic", model: "claude" }, hookNames: [], tools: [] }, accounting: { input: 60, output: 40, cacheRead: 0, cacheWrite: 0, cost: 0.25 } }],
+        },
+      ],
+    } }] },
+  });
+
+  assert.ok(graph.edges.some((edge) => edge.kind === "parent" && edge.from === "worker:run-1:agent-child" && edge.to === "worker:run-1:agent-parent"));
+  const workflow = graph.nodes.find((node) => node.id === "workflow:run-1");
+  assert.deepEqual(workflow.totals, { input: 160, output: 90, cacheRead: 0, cacheWrite: 0, cost: 0.75 });
+  assert.deepEqual(workflow.modelTotals, [
+    { model: "anthropic/claude", attempts: 1, input: 60, output: 40, cacheRead: 0, cacheWrite: 0, cost: 0.25 },
+    { model: "openai/gpt-5", attempts: 1, input: 100, output: 50, cacheRead: 0, cacheWrite: 0, cost: 0.5 },
+  ]);
+});
+
+test("projects worker duration only when a finite value is recorded", () => {
+  const recorded = buildExecutionGraph({
+    trajectory: { runs: [{ run: { id: "run-1", agents: [{ id: "agent-1", name: "worker", durationMs: 40 }] } }] },
+  });
+  assert.equal(recorded.nodes.find((node) => node.id === "worker:run-1:agent-1").durationMs, 40);
+
+  const absent = buildExecutionGraph({
+    trajectory: { runs: [{ run: { id: "run-1", agents: [{ id: "agent-1", name: "worker" }] } }] },
+  });
+  assert.equal("durationMs" in absent.nodes.find((node) => node.id === "worker:run-1:agent-1"), false);
+
+  const nonFinite = buildExecutionGraph({
+    trajectory: { runs: [{ run: { id: "run-1", agents: [{ id: "agent-1", name: "worker", durationMs: Number.NaN }] } }] },
+  });
+  assert.equal("durationMs" in nonFinite.nodes.find((node) => node.id === "worker:run-1:agent-1"), false);
+});
+
+test("attributes attempts without a model to an unattributed bucket reconciling with totals", () => {
+  const graph = buildExecutionGraph({
+    trajectory: { runs: [{ run: {
+      id: "run-1",
+      agents: [{
+        id: "agent-1",
+        name: "worker",
+        attemptDetails: [
+          { attempt: 1, setup: { model: { provider: "openai", model: "gpt-5" } }, accounting: { input: 60, output: 120, cacheRead: 10, cacheWrite: 5, cost: 0.75 } },
+          { attempt: 2, setup: {}, accounting: { input: 40, output: 80, cacheRead: 0, cacheWrite: 0, cost: 0.5 } },
+        ],
+      }],
+    } }] },
+  });
+
+  const workflow = graph.nodes.find((node) => node.id === "workflow:run-1");
+  const unattributed = workflow.modelTotals.find((entry) => entry.model === "unknown");
+  assert.ok(unattributed, "unattributed bucket exists");
+  assert.equal(unattributed.attempts, 1);
+  assert.equal(unattributed.input, 40);
+  const sum = (key) => workflow.modelTotals.reduce((acc, entry) => acc + (entry[key] ?? 0), 0);
+  for (const key of ["input", "output", "cacheRead", "cacheWrite", "cost"]) {
+    assert.equal(sum(key), workflow.totals[key], `${key} reconciles`);
+  }
+});
+
+test("caps model totals, reports truncation, and sorts deterministically", () => {
+  const agents = Array.from({ length: MAX_MODEL_TOTALS + 10 }, (_, i) => ({
+    id: `agent-${i}`,
+    name: "worker",
+    attemptDetails: [{ attempt: 1, setup: { model: { provider: "p", model: `m${i}` } }, accounting: { input: i, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 } }],
+  }));
+  agents[0].attemptDetails[0].setup.model.model = "é";
+  agents[1].attemptDetails[0].setup.model.model = "e\u0301";
+  const run = (list) => buildExecutionGraph({ trajectory: { runs: [{ run: { id: "run-1", agents: list } }] } });
+  const workflow = run(agents).nodes.find((node) => node.id === "workflow:run-1");
+  const shuffledWorkflow = run([...agents].reverse()).nodes.find((node) => node.id === "workflow:run-1");
+
+  assert.equal(workflow.modelTotals.length, MAX_MODEL_TOTALS);
+  assert.equal(workflow.modelTotalsTruncated, true);
+  assert.equal(workflow.modelTotalsOmitted, 10);
+  assert.deepEqual(workflow.modelTotals, shuffledWorkflow.modelTotals);
 });

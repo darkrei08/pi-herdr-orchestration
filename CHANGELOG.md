@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-09
+
+### Added
+
+- **Execution graph observability (`execution-graph.mjs`)**: worker nodes now carry the model, token accounting (input/output/cacheRead/cacheWrite/cost), tool-call state, attempt errors and agent duration that PiWorkflow already records, plus a bounded per-model cost aggregate (`MAX_MODEL_TOTALS = 50` with explicit truncation reporting). An unknown value stays `null`, never `0`, and a field missing in any contributing attempt stays unknown instead of a partial sum; attempts without a model land in an explicit `unknown` bucket so the per-model totals reconcile with the run total. Cumulative snapshots are deduplicated per run id. No new store, price catalog, dependency or telemetry backend. Per-tool-call timing is not projectable because the persisted record keeps only id, name and state (#267). Refs #243.
+- **Bounded review scope (`review-contract.mjs`)**: review scope is planned and hashed before Guardian Angel runs (deterministic grouping, 40 files per group, 4000-token budget, per-file rule text, `scope_digest` recorded in `evidence_binding`), and every finding position (`path`, `start_line`, `end_line`, quoted snippet) is verified against the candidate tree before a review can reach READY. An ambiguous match is rejected, not guessed. Refs #242.
+- **Attach and continue (`references/supervision.md`)**: operator procedure for a stalled child, with the no-receipt caveat and the continuation-evidence rule (new session JSONL turn plus a higher-`seq` mailbox report), and the single-writer rule per worktree. Refs #245.
+- **Live terminal visibility (`references/live-visibility.md`)**: when to use a Herdr pane instead of the Pi `bash` tool, how to watch, search and gate output, inspect process state, answer prompts, reconnect and identify panes, and why display truncation is not data loss. Refs #246.
+- **In-tree project memory (`.ai/`)**: `CONTEXT.md`, `conventions.md`, `directives.md`, `todo.md`, `problems.md`, `changelog.md`, `manifest.yml` and ADRs, with `references/memory.md` stating that `.ai/` Markdown is authoritative and Engram is the local query cache rehydrated by `aimem bootstrap`. Refs #244.
+
+### Documentation
+
+- **Registered-function arguments (`references/execution.md`)**: `args` must be a structured object for object-input functions; a JSON-encoded string is rejected before any agent launch by a guard that the test extracts from the document itself. Refs #241.
+- Remote command state: `herdr pane process-info` observes the local pane, so it cannot establish remote state; verify on the remote side or with an application-level signal. Refs #269.
+
 ## [1.9.0] - 2026-12-09
 
 ### Added

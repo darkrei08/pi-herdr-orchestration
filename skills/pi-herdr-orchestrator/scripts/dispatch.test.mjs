@@ -317,3 +317,58 @@ test("delegation policy names PiWorkflow as the only scheduler", () => {
   assert.match(guidelines, /Only `pi-extensible-workflows` \(the `workflow` tool\), `pi-ext-roles` roles and this package's control plane delegate/);
   assert.match(guidelines, /`pi-herdsman` agent tools and `gentle-ai` delegation are outside the supported path/);
 });
+
+// The guard is executed exactly as published in references/execution.md, so the
+// documented contract and the tested one cannot drift.
+function documentedArgsGuard() {
+  const block = /<!-- args-guard:start -->\s*```js\n([\s\S]*?)```\s*<!-- args-guard:end -->/.exec(read("skills/pi-herdr-orchestrator/references/execution.md"));
+  assert.ok(block, "execution.md does not publish the args guard between the args-guard markers");
+  return new Function(`${block[1]}\nreturn requireObjectArgs;`)();
+}
+
+test("a string args is rejected with an actionable message before any agent launch", () => {
+  const execution = read("skills/pi-herdr-orchestrator/references/execution.md");
+  const requireObjectArgs = documentedArgsGuard();
+  const launches = [];
+  const run = (args) => {
+    const input = requireObjectArgs(args);
+    launches.push(input.task);
+    return input;
+  };
+
+  assert.match(execution, /must be a structured object/);
+  assert.match(execution, /rejected with `RESULT_INVALID` before any agent starts/);
+  assert.match(execution, /names the received type and the expected shape/);
+  assert.match(execution, /Accept a plain string only when the function's declared `input` is a string/);
+
+  // A JSON-encoded object reaches a registered function as a string, so the
+  // guard names the received type and the expected shape instead of passing it on.
+  for (const args of ['{"task":"I#42","prompt":"work"}', "I#42"]) {
+    assert.throws(() => run(args), (error) => {
+      assert.equal(error.name, "TypeError");
+      assert.match(error.message, /args must be an object/);
+      assert.match(error.message, /received string/);
+      assert.match(error.message, /"task"/);
+      return true;
+    });
+  }
+  for (const args of [null, 7, ["I#42"], undefined]) {
+    assert.throws(() => run(args), /received (?:null|number|array|undefined)/);
+  }
+  assert.deepEqual(launches, []);
+});
+
+test("a structured args object passes the guard and reaches the launch", () => {
+  const requireObjectArgs = documentedArgsGuard();
+  const launches = [];
+  const run = (args) => {
+    const input = requireObjectArgs(args);
+    launches.push(input.task);
+    return input;
+  };
+
+  const input = run({ task: "I#42", prompt: "work" });
+
+  assert.deepEqual(input, { task: "I#42", prompt: "work" });
+  assert.deepEqual(launches, ["I#42"]);
+});

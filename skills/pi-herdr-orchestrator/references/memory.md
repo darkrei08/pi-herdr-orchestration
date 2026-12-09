@@ -1,5 +1,15 @@
 # Project memory and continuity
 
+## Memory layout
+
+Repository memory is in-tree Markdown under `.ai/` — it is authoritative, reviewed
+in PRs, and travels with the clone: `CONTEXT.md` (architecture), `conventions.md`,
+`directives.md`, `todo.md`, and `decisions/` (ADRs). Engram (gentle-engram) is the
+local query cache: it holds session memory, handoffs and semantic recall, is
+git-ignored here (`.engram/`), and is rehydrated from `.ai/` on a fresh clone via
+`aimem bootstrap`. On conflict the `.ai/` Markdown wins. Do not let a durable
+decision live only in Engram.
+
 Use the installed Gentle/Engram interface if available. Hydrate only decisions, constraints, previous attempts and conventions relevant to this task. Compare remembered status against Git, PRs, remote branches and CI.
 
 Persist durable rationale, architectural decisions, verified root causes and solutions, conventions, validated commands, recurring failure modes, dependency constraints, accepted terminology, test requirements, unresolved blockers, limitations and links to Issue/PR/commit. Do not store secrets, raw chain-of-thought, speculative conclusions, raw logs, ephemeral errors or Git-reconstructible facts. Handoff: task, goal, status, branch, worktree, Pi session/pane, chief, commits, touched files, checks, decisions, risks, blockers and one exact next action.
