@@ -14,6 +14,7 @@ import { appendFileSync, existsSync, linkSync, mkdirSync, readdirSync, readFileS
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { withLock } from "./lock.mjs";
+import { buildReviewScope, verifyFindings } from "./review-contract.mjs";
 
 export const STATES = ["ASSIGNED", "WORKING", "READY", "DEVELOPMENT", "BLOCKED", "FAILED", "CLOSED"];
 export const LIFECYCLE_STATES = ["pending", "running", "ready", "blocked", "failed", "closed"];
@@ -137,7 +138,7 @@ const identityText = (identity) => JSON.stringify(identity ?? {});
 function evidencePart(source) {
   if (!source || typeof source !== "object") return undefined;
   const part = {};
-  for (const field of ["task", "run", "candidate", "provider", "status", "ref", "receipt", "reason", "version", "config_digest", "output_digest", "file_hashes", "deleted_files"]) {
+  for (const field of ["task", "run", "candidate", "provider", "status", "ref", "receipt", "reason", "version", "config_digest", "output_digest", "file_hashes", "deleted_files", "scope_digest", "findings"]) {
     if (isPresent(source[field])) part[field] = source[field];
   }
   return Object.keys(part).length ? part : undefined;
@@ -184,6 +185,17 @@ export function validateEvidenceBinding(binding, expected) {
   }
   if (review.status === "PASS" && (!Array.isArray(review.deleted_files ?? []) || (review.deleted_files ?? []).some((item) => !item || typeof item.path !== "string" || !/^[0-9a-f]{64}$/.test(item.diff_hash)))) {
     return { status: "blocked", reason: "passing review evidence requires full reviewed deletion hashes" };
+  }
+  const hasScopeDigest = isPresent(review.scope_digest);
+  const hasFindings = isPresent(review.findings);
+  if (review.status === "PASS" && hasScopeDigest !== hasFindings) {
+    return { status: "blocked", reason: "passing review evidence requires both a review scope digest and a findings array" };
+  }
+  if (review.status === "PASS" && hasScopeDigest && !/^[0-9a-f]{64}$/.test(review.scope_digest)) {
+    return { status: "blocked", reason: "passing review evidence requires a valid bounded review scope digest" };
+  }
+  if (review.status === "PASS" && hasFindings && !Array.isArray(review.findings)) {
+    return { status: "blocked", reason: "passing review evidence requires a review findings array" };
   }
   if (memory.provider !== "engram" || !MEMORY_STATUSES.has(memory.status)) {
     return { status: "blocked", reason: "memory evidence provider or status is invalid" };
@@ -248,6 +260,11 @@ function normalizeDeletedFiles(files) {
 
 function sameDeletedFiles(left, right) {
   return JSON.stringify(normalizeDeletedFiles(left)) === JSON.stringify(normalizeDeletedFiles(right));
+}
+
+function sameFindings(left, right) {
+  const normalize = (findings) => (Array.isArray(findings) ? findings : []);
+  return JSON.stringify(normalize(left)) === JSON.stringify(normalize(right));
 }
 
 function gitCandidateReview(candidate, fileHashes, deletedFiles = []) {
@@ -324,6 +341,23 @@ function gitCandidateReview(candidate, fileHashes, deletedFiles = []) {
   }
 }
 
+function verifyReviewContract(candidate, review) {
+  const repo = spawnSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" });
+  if (repo.status !== 0) {
+    return { status: "unverified", reason: "candidate repository is unavailable for review scope verification" };
+  }
+  const root = repo.stdout.trim();
+  try {
+    const scope = buildReviewScope({ root, candidate });
+    if (isPresent(review.scope_digest) && scope.scope_digest !== review.scope_digest) {
+      return { status: "blocked", reason: "review scope digest does not match the candidate tree" };
+    }
+    return verifyFindings(root, candidate, review.findings);
+  } catch (error) {
+    return { status: "blocked", reason: `review scope artifact cannot be rebuilt from the candidate: ${error.message}` };
+  }
+}
+
 function verifyExternalEvidence(binding) {
   const repo = spawnSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" });
   if (repo.status !== 0) return { status: "unverified", reason: "candidate repository is unavailable for provider verification" };
@@ -397,6 +431,8 @@ function verifyExternalEvidence(binding) {
     || !sameDeletedFiles(providerReceipt.deleted_files, binding.review.deleted_files)) {
     return { status: "unverified", reason: "provider receipt does not match the claimed candidate-bound review" };
   }
+  const contract = verifyReviewContract(binding.candidate, binding.review);
+  if (contract.status !== "verified") return contract;
 
   const receiptFile = join(root, `.orch-engram-${process.pid}-${randomUUID()}.json`);
   try {
@@ -455,7 +491,9 @@ function validateStoredReviewEvidence(dir, binding, result) {
       || attestation.config_digest !== review.config_digest
       || (isPresent(review.output_digest) && attestation.output_digest !== review.output_digest)
       || !sameFileHashes(attestation.file_hashes, review.file_hashes)
-      || !sameDeletedFiles(attestation.deleted_files, review.deleted_files)) {
+      || !sameDeletedFiles(attestation.deleted_files, review.deleted_files)
+      || attestation.scope_digest !== review.scope_digest
+      || !sameFindings(attestation.findings, review.findings)) {
       return { status: "blocked", reason: "review evidence attestation does not match its candidate metadata" };
     }
     const candidateReview = gitCandidateReview(review.candidate, review.file_hashes, review.deleted_files);
@@ -466,6 +504,8 @@ function validateStoredReviewEvidence(dir, binding, result) {
       || candidateReview.configDigest !== review.config_digest) {
       return { status: "blocked", reason: "review evidence hashes or configuration digest do not match the candidate" };
     }
+    const contract = verifyReviewContract(review.candidate, review);
+    if (contract.status !== "verified") return contract;
     const memory = binding.memory;
     const receipt = JSON.parse(readEvidence(dir, memory.receipt));
     if (!receipt || typeof receipt !== "object"
