@@ -4,6 +4,7 @@
 
 export const EXECUTION_GRAPH_SCHEMA = "repo-orchestrator/execution-graph/v1";
 export const EXECUTION_REPORT_SCHEMA = "repo-orchestrator/execution-report/v1";
+export const MAX_MODEL_TOTALS = 50;
 
 const NODE_KINDS = new Set(["master", "chief", "workflow", "subworkflow", "worker"]);
 const EVENT_LIMIT = 256;
@@ -185,8 +186,7 @@ function perModelAccounting(agents) {
     for (const rawDetail of array(agent.attemptDetails)) {
       const detail = record(rawDetail);
       addKnownAccounting(totals, detail.accounting, totalsUnknown);
-      const model = modelSpecId(record(detail.setup).model);
-      if (!model) continue;
+      const model = modelSpecId(record(detail.setup).model) ?? "unknown";
       const entry = models.get(model) ?? { model, attempts: 0, input: null, output: null, cacheRead: null, cacheWrite: null, cost: null };
       const unknown = modelUnknown.get(entry) ?? new Set();
       entry.attempts += 1;
@@ -196,11 +196,18 @@ function perModelAccounting(agents) {
     }
   }
   for (const key of totalsUnknown) totals[key] = null;
-  const modelTotals = [...models.values()].sort((left, right) => left.model.localeCompare(right.model));
+  const sorted = [...models.values()].sort((left, right) => left.model < right.model ? -1 : left.model > right.model ? 1 : 0);
+  const truncated = sorted.length > MAX_MODEL_TOTALS;
+  const modelTotals = truncated ? sorted.slice(0, MAX_MODEL_TOTALS) : sorted;
   for (const entry of modelTotals) {
     for (const key of modelUnknown.get(entry) ?? []) entry[key] = null;
   }
-  return { totals, modelTotals };
+  return {
+    totals,
+    modelTotals,
+    modelTotalsTruncated: truncated,
+    modelTotalsOmitted: truncated ? sorted.length - MAX_MODEL_TOTALS : 0,
+  };
 }
 
 // Cumulative snapshots repeat the same run with additive accounting; keep only the last
@@ -361,6 +368,8 @@ export function buildExecutionGraph(input = {}) {
     const accounting = perModelAccounting(run.agents);
     workflow.totals = accounting.totals;
     workflow.modelTotals = accounting.modelTotals;
+    workflow.modelTotalsTruncated = accounting.modelTotalsTruncated;
+    workflow.modelTotalsOmitted = accounting.modelTotalsOmitted;
     if (run.parentRunId) addEdge(edges, workflowId, `workflow:${run.parentRunId}`, "parent");
     if (run.retry?.sourceRunId) addEdge(edges, workflowId, `workflow:${run.retry.sourceRunId}`, "retry_of");
     for (const event of array(run.events)) events.push(eventFrom(event, "trajectory", "workflow:event", { runId }));

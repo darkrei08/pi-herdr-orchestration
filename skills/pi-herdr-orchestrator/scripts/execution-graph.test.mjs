@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   EXECUTION_GRAPH_SCHEMA,
+  MAX_MODEL_TOTALS,
   buildExecutionGraph,
   buildExecutionReport,
   serializeExecutionReport,
@@ -268,4 +269,48 @@ test("projects worker duration only when a finite value is recorded", () => {
     trajectory: { runs: [{ run: { id: "run-1", agents: [{ id: "agent-1", name: "worker", durationMs: Number.NaN }] } }] },
   });
   assert.equal("durationMs" in nonFinite.nodes.find((node) => node.id === "worker:run-1:agent-1"), false);
+});
+
+test("attributes attempts without a model to an unattributed bucket reconciling with totals", () => {
+  const graph = buildExecutionGraph({
+    trajectory: { runs: [{ run: {
+      id: "run-1",
+      agents: [{
+        id: "agent-1",
+        name: "worker",
+        attemptDetails: [
+          { attempt: 1, setup: { model: { provider: "openai", model: "gpt-5" } }, accounting: { input: 60, output: 120, cacheRead: 10, cacheWrite: 5, cost: 0.75 } },
+          { attempt: 2, setup: {}, accounting: { input: 40, output: 80, cacheRead: 0, cacheWrite: 0, cost: 0.5 } },
+        ],
+      }],
+    } }] },
+  });
+
+  const workflow = graph.nodes.find((node) => node.id === "workflow:run-1");
+  const unattributed = workflow.modelTotals.find((entry) => entry.model === "unknown");
+  assert.ok(unattributed, "unattributed bucket exists");
+  assert.equal(unattributed.attempts, 1);
+  assert.equal(unattributed.input, 40);
+  const sum = (key) => workflow.modelTotals.reduce((acc, entry) => acc + (entry[key] ?? 0), 0);
+  for (const key of ["input", "output", "cacheRead", "cacheWrite", "cost"]) {
+    assert.equal(sum(key), workflow.totals[key], `${key} reconciles`);
+  }
+});
+
+test("caps model totals, reports truncation, and sorts deterministically", () => {
+  const agents = Array.from({ length: MAX_MODEL_TOTALS + 10 }, (_, i) => ({
+    id: `agent-${i}`,
+    name: "worker",
+    attemptDetails: [{ attempt: 1, setup: { model: { provider: "p", model: `m${i}` } }, accounting: { input: i, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 } }],
+  }));
+  agents[0].attemptDetails[0].setup.model.model = "é";
+  agents[1].attemptDetails[0].setup.model.model = "e\u0301";
+  const run = (list) => buildExecutionGraph({ trajectory: { runs: [{ run: { id: "run-1", agents: list } }] } });
+  const workflow = run(agents).nodes.find((node) => node.id === "workflow:run-1");
+  const shuffledWorkflow = run([...agents].reverse()).nodes.find((node) => node.id === "workflow:run-1");
+
+  assert.equal(workflow.modelTotals.length, MAX_MODEL_TOTALS);
+  assert.equal(workflow.modelTotalsTruncated, true);
+  assert.equal(workflow.modelTotalsOmitted, 10);
+  assert.deepEqual(workflow.modelTotals, shuffledWorkflow.modelTotals);
 });
