@@ -178,6 +178,7 @@ test("the loop record is bounded and names replay and re-execute stages", () => 
   assert.deepEqual(record.reexecute.stages, ["implement", "verify"]);
   assert.equal(record.reexecute.gate, "review");
   assert.equal(record.replay.mailbox_message_ids.length, 20);
+  assert.deepEqual(record.lessons, { status: "NOT RUN", applied: [], stale: [], proposed: [] });
   assert.equal(record.exit.code, "retry");
   assert.equal(record.usage.tokens, 1000);
   assert.equal(JSON.stringify(record).includes(long), false);

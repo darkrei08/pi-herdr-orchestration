@@ -20,9 +20,12 @@ import {
   latestReport,
 } from "../skills/pi-herdr-orchestrator/scripts/mailbox.mjs";
 import { loopRecord, planLoopStep } from "../skills/pi-herdr-orchestrator/scripts/loop-supervisor.mjs";
+import { readLessons } from "../skills/pi-herdr-orchestrator/scripts/lessons.mjs";
 import { buildExecutionReport } from "../skills/pi-herdr-orchestrator/scripts/execution-graph.mjs";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { join, resolve } from "node:path";
 import {
   loadGraphState,
   persistGraphState,
@@ -30,6 +33,58 @@ import {
   projectHerdrState,
   stepGraphState,
 } from "../skills/pi-herdr-orchestrator/scripts/graph-supervisor.mjs";
+
+// The project scope of a lesson comes from the repository identity file, never
+// from a hard-coded repository name.
+function engramProject(root) {
+  const git = spawnSync("git", ["rev-parse", "--git-common-dir"], { cwd: root, encoding: "utf8" });
+  if (git.status !== 0) return null;
+  try {
+    const identity = JSON.parse(readFileSync(join(resolve(root, git.stdout.trim()), "engram-project-identity.json"), "utf8"));
+    return typeof identity.project === "string" ? identity.project : null;
+  } catch {
+    return null;
+  }
+}
+
+// Staleness needs the current history and file hashes, memoized because many
+// lessons share the same paths.
+function lessonContext(root, { candidate = null, paths = [], now }) {
+  const cache = new Map();
+  const memo = (key, compute) => {
+    if (!cache.has(key)) cache.set(key, compute());
+    return cache.get(key);
+  };
+  return {
+    now,
+    paths,
+    candidate,
+    isAncestor: (ancestor, descendant) => memo(`a:${ancestor}:${descendant}`, () =>
+      spawnSync("git", ["merge-base", "--is-ancestor", ancestor, descendant], { cwd: root }).status === 0),
+    fileHash: (path) => memo(`f:${path}`, () => {
+      const shown = spawnSync("git", ["show", `${candidate ?? "HEAD"}:${path}`], { cwd: root, encoding: null });
+      return shown.status === 0 ? createHash("sha256").update(shown.stdout).digest("hex") : null;
+    }),
+  };
+}
+
+function readEngramLessons({ directory, root, project, context, provider = null }) {
+  if (typeof provider === "function") return readLessons({ provider, project, context });
+  const file = join(directory, `.engram-lessons-${process.pid}.json`);
+  try {
+    const memory = spawnSync(process.env.ORCH_ENGRAM_VERIFY_COMMAND ?? "engram", ["export", file], {
+      cwd: root,
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    if (memory.error || memory.status !== 0) return readLessons({});
+    return readLessons({ provider: () => JSON.parse(readFileSync(file, "utf8")), project, context });
+  } catch {
+    return readLessons({});
+  } finally {
+    rmSync(file, { force: true });
+  }
+}
 
 export default function (pi, deps = {}) {
   // 1. Tool: orch_report
@@ -327,7 +382,29 @@ export default function (pi, deps = {}) {
         },
       });
       const findingRef = plan.graph_action && plan.finding ? storeEvidence(directory, JSON.stringify(plan.finding)) : null;
-      const record = loopRecord(plan, { entry, run, findingRef });
+      const root = process.cwd();
+      const read = readEngramLessons({
+        directory,
+        root,
+        project: deps.project ?? engramProject(root),
+        provider: deps.lessonsProvider,
+        context: lessonContext(root, {
+          candidate: entry?.candidate ?? null,
+          paths: plan.finding?.file ? [plan.finding.file] : [],
+          now: new Date().toISOString(),
+        }),
+      });
+      const record = loopRecord(plan, {
+        entry,
+        run,
+        findingRef,
+        lessons: {
+          status: read.status,
+          applied: read.selected.map((lesson) => lesson.id),
+          stale: read.stale,
+          proposed: [],
+        },
+      });
       // Write order is evidence, graph, mailbox: a failed graph step leaves no
       // round report, and the graph reason already names the finding evidence.
       if (plan.graph_action) {

@@ -1674,7 +1674,7 @@ test("extension orch_loop_step persists a retry transition and a DEVELOPMENT rou
     }));
     const { default: registerExtension } = await import("../../../extensions/index.mjs");
     const tools = new Map();
-    registerExtension({ registerTool: (tool) => tools.set(tool.name, tool), registerCommand: () => {} });
+    registerExtension({ registerTool: (tool) => tools.set(tool.name, tool), registerCommand: () => {} }, { lessonsProvider: () => ({ observations: [] }) });
     assert.ok(tools.has("orch_loop_step"));
 
     const result = await tools.get("orch_loop_step").execute("loop-1", { run, task: "I#254" });
@@ -1717,13 +1717,58 @@ test("extension orch_loop_step refuses a node that is not failed or blocked", as
     persistGraphState(graphDirectory, createGraphState({ runId: run, nodes: [{ id: "task:I#254", type: "task", status: "running" }] }));
     const { default: registerExtension } = await import("../../../extensions/index.mjs");
     const tools = new Map();
-    registerExtension({ registerTool: (tool) => tools.set(tool.name, tool), registerCommand: () => {} });
+    registerExtension({ registerTool: (tool) => tools.set(tool.name, tool), registerCommand: () => {} }, { lessonsProvider: () => ({ observations: [] }) });
     const result = await tools.get("orch_loop_step").execute("loop-wait", { run, task: "I#254" });
     const record = JSON.parse(result.content[0].text);
     assert.equal(record.decision, "wait");
     assert.equal(record.exit.code, "wait");
     assert.equal(loadGraphState(graphDirectory).transition_count, 0);
     assert.equal(latestReport(join(dir, run), "I#254"), null);
+  } finally {
+    if (original !== undefined) process.env.ORCH_DIR = original;
+    else delete process.env.ORCH_DIR;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("extension orch_loop_step reads advisory lessons without changing the decision", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-loop-lessons-"));
+  const original = process.env.ORCH_DIR;
+  process.env.ORCH_DIR = dir;
+  try {
+    const run = "loop-lessons";
+    report({ run, task: "I#254", state: "BLOCKED", checks: ["unit=FAIL"], branch: "feat/254-brain-looped-pipeline" });
+    const graphDirectory = join(dir, run, "graph");
+    persistGraphState(graphDirectory, createGraphState({
+      runId: run,
+      nodes: [{ id: "task:I#254", type: "task", status: "failed", worktree: ".worktrees/issue-254-brain-loop" }],
+    }));
+    const stamp = new Date().toISOString();
+    const lesson = {
+      v: "repo-orchestrator/lesson/v1",
+      kind: "lesson",
+      project: "pi-herdr-orchestration",
+      scope: "project",
+      statement: "A new candidate invalidates every prior PASS check.",
+      trigger: { paths: ["skills/pi-herdr-orchestrator/scripts/mailbox.mjs"], checks: ["unit"] },
+      validity: { created_at: stamp, last_validated_at: stamp },
+      confidence: "verified",
+    };
+    const { default: registerExtension } = await import("../../../extensions/index.mjs");
+    const tools = new Map();
+    registerExtension({ registerTool: (tool) => tools.set(tool.name, tool), registerCommand: () => {} }, {
+      project: "pi-herdr-orchestration",
+      lessonsProvider: () => ({ observations: [{ id: "obs-1", content: JSON.stringify(lesson) }] }),
+    });
+
+    const result = await tools.get("orch_loop_step").execute("loop-lessons", { run, task: "I#254" });
+    const record = JSON.parse(result.content[0].text);
+    assert.equal(record.decision, "retry");
+    assert.equal(record.lessons.status, "PERSISTED");
+    assert.equal(record.lessons.applied.length, 1);
+    assert.match(record.lessons.applied[0], /^sha256:[0-9a-f]{64}$/);
+    assert.deepEqual(record.lessons.proposed, []);
+    assert.deepEqual(record.entry.checks, [{ name: "unit", status: "FAIL" }]);
   } finally {
     if (original !== undefined) process.env.ORCH_DIR = original;
     else delete process.env.ORCH_DIR;

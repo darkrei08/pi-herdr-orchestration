@@ -13,13 +13,14 @@ const RETRYABLE_NODE = new Set(["failed", "blocked"]);
 const ADVANCED_NODE = new Set(["pending", "ready", "running", "waiting"]);
 
 const DECISIONS = Object.freeze(["closed", "human", "budget", "pass", "blocked", "stalled", "cap", "retry", "replay", "wait"]);
+const LESSON_STATUSES = new Set(["PERSISTED", "NOT RUN", "BLOCKED"]);
 
 export const LOOP_SCHEMA = Object.freeze({
   version: LOOP_VERSION,
   decisions: DECISIONS,
   record: Object.freeze([
     "v", "run", "task", "node_id", "round", "max_rounds", "decision",
-    "entry", "replay", "reexecute", "exit", "usage", "created_at",
+    "entry", "replay", "reexecute", "lessons", "exit", "usage", "created_at",
   ]),
 });
 
@@ -305,7 +306,25 @@ function boundedUsage(usage) {
   };
 }
 
-export function loopRecord(plan, { entry = null, run = null, findingRef = null, now = new Date().toISOString() } = {}) {
+function boundedIds(value) {
+  return (Array.isArray(value) ? value : [])
+    .filter((id) => typeof id === "string")
+    .slice(0, MAX_REPLAY_CHECKS)
+    .map((id) => bounded(id, 128));
+}
+
+// Lessons are advisory: the record carries what was read, never what a check or
+// a review should conclude. An unreadable provider is NOT RUN, not fresh.
+function boundedLessons(lessons) {
+  return {
+    status: LESSON_STATUSES.has(lessons?.status) ? lessons.status : "NOT RUN",
+    applied: boundedIds(lessons?.applied),
+    stale: boundedIds(lessons?.stale),
+    proposed: boundedIds(lessons?.proposed),
+  };
+}
+
+export function loopRecord(plan, { entry = null, run = null, findingRef = null, lessons = null, now = new Date().toISOString() } = {}) {
   const record = {
     v: LOOP_VERSION,
     run: bounded(run ?? entry?.run, 128) || null,
@@ -324,6 +343,7 @@ export function loopRecord(plan, { entry = null, run = null, findingRef = null, 
     } : null,
     replay: plan.replay,
     reexecute: plan.reexecute,
+    lessons: boundedLessons(lessons),
     exit: { code: plan.decision, reason: plan.reason, next_action: plan.next_action },
     usage: entry?.usage ? boundedUsage(entry.usage) : null,
     created_at: now,

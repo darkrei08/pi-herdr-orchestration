@@ -44,6 +44,16 @@
         "gate": { "type": ["string", "null"] }
       }
     },
+    "lessons": {
+      "type": "object",
+      "required": ["status", "applied", "stale", "proposed"],
+      "properties": {
+        "status": { "enum": ["PERSISTED", "NOT RUN", "BLOCKED"] },
+        "applied": { "type": "array", "maxItems": 20, "items": { "type": "string", "maxLength": 128 } },
+        "stale": { "type": "array", "maxItems": 20, "items": { "type": "string", "maxLength": 128 } },
+        "proposed": { "type": "array", "maxItems": 20, "items": { "type": "string", "maxLength": 128 } }
+      }
+    },
     "exit": {
       "type": "object",
       "required": ["code", "reason", "next_action"],
