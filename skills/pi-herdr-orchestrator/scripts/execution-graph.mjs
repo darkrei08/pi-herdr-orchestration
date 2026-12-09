@@ -4,6 +4,7 @@
 
 export const EXECUTION_GRAPH_SCHEMA = "repo-orchestrator/execution-graph/v1";
 export const EXECUTION_REPORT_SCHEMA = "repo-orchestrator/execution-report/v1";
+export const MAX_MODEL_TOTALS = 50;
 
 const NODE_KINDS = new Set(["master", "chief", "workflow", "subworkflow", "worker"]);
 const EVENT_LIMIT = 256;
@@ -12,6 +13,7 @@ const record = (value) => value && typeof value === "object" && !Array.isArray(v
 const text = (value) => typeof value === "string" && value.length > 0 ? value : undefined;
 const array = (value) => Array.isArray(value) ? value : [];
 const unique = (values) => [...new Set(values.filter((value) => value !== undefined && value !== null))];
+const finiteNumber = (value) => typeof value === "number" && Number.isFinite(value) ? value : undefined;
 
 function sourcesFor(source) {
   return source === undefined ? [] : [source];
@@ -102,6 +104,125 @@ function evidenceFor(entry = {}) {
 
 function stateFor(value) {
   return text(value.state) ?? text(value.lifecycle) ?? "unknown";
+}
+
+function modelSpecId(value) {
+  const spec = record(value);
+  const provider = text(spec.provider);
+  const name = text(spec.model);
+  if (provider && name) return `${provider}/${name}`;
+  return name ?? provider;
+}
+
+function modelSpecView(value) {
+  const spec = record(value);
+  const provider = text(spec.provider);
+  const name = text(spec.model);
+  if (!provider && !name) return undefined;
+  return { ...(provider ? { provider } : {}), ...(name ? { model: name } : {}) };
+}
+
+const ACCOUNTING_FIELDS = ["input", "output", "cacheRead", "cacheWrite", "cost"];
+
+function accountingFields(value) {
+  const input = record(value);
+  const fields = {};
+  for (const key of ACCOUNTING_FIELDS) {
+    const number = input[key];
+    fields[key] = typeof number === "number" && Number.isFinite(number) ? number : null;
+  }
+  return fields;
+}
+
+function attemptErrors(agent) {
+  const errors = [];
+  for (const detail of array(agent.attemptDetails)) {
+    const value = record(detail);
+    const error = record(value.error);
+    const code = text(error.code);
+    const message = text(error.message);
+    if (code || message) {
+      errors.push({
+        ...(value.attempt !== undefined ? { attempt: value.attempt } : {}),
+        ...(code ? { code } : {}),
+        ...(message ? { message } : {}),
+      });
+    }
+  }
+  return errors.length > 0 ? errors : undefined;
+}
+
+function toolCalls(agent) {
+  const calls = [];
+  for (const rawCall of array(agent.toolCalls)) {
+    const value = record(rawCall);
+    const id = text(value.id);
+    const name = text(value.name);
+    const state = text(value.state);
+    if (id || name || state) calls.push({ ...(id ? { id } : {}), ...(name ? { name } : {}), ...(state ? { state } : {}) });
+  }
+  return calls.length > 0 ? calls : undefined;
+}
+
+function addKnownAccounting(target, value, unknown) {
+  const fields = accountingFields(value);
+  for (const key of ACCOUNTING_FIELDS) {
+    const number = fields[key];
+    if (number !== null) {
+      target[key] = (target[key] ?? 0) + number;
+    } else {
+      unknown.add(key);
+    }
+  }
+}
+
+function perModelAccounting(agents) {
+  const totals = { input: null, output: null, cacheRead: null, cacheWrite: null, cost: null };
+  const totalsUnknown = new Set();
+  const modelUnknown = new WeakMap();
+  const models = new Map();
+  for (const rawAgent of array(agents)) {
+    const agent = record(rawAgent);
+    for (const rawDetail of array(agent.attemptDetails)) {
+      const detail = record(rawDetail);
+      addKnownAccounting(totals, detail.accounting, totalsUnknown);
+      const model = modelSpecId(record(detail.setup).model) ?? "unknown";
+      const entry = models.get(model) ?? { model, attempts: 0, input: null, output: null, cacheRead: null, cacheWrite: null, cost: null };
+      const unknown = modelUnknown.get(entry) ?? new Set();
+      entry.attempts += 1;
+      addKnownAccounting(entry, detail.accounting, unknown);
+      modelUnknown.set(entry, unknown);
+      models.set(model, entry);
+    }
+  }
+  for (const key of totalsUnknown) totals[key] = null;
+  const sorted = [...models.values()].sort((left, right) => left.model < right.model ? -1 : left.model > right.model ? 1 : 0);
+  const truncated = sorted.length > MAX_MODEL_TOTALS;
+  const modelTotals = truncated ? sorted.slice(0, MAX_MODEL_TOTALS) : sorted;
+  for (const entry of modelTotals) {
+    for (const key of modelUnknown.get(entry) ?? []) entry[key] = null;
+  }
+  return {
+    totals,
+    modelTotals,
+    modelTotalsTruncated: truncated,
+    modelTotalsOmitted: truncated ? sorted.length - MAX_MODEL_TOTALS : 0,
+  };
+}
+
+// Cumulative snapshots repeat the same run with additive accounting; keep only the last
+// occurrence so totals are projected once instead of summed per snapshot.
+function dedupeRuns(runs) {
+  const lastIndex = new Map();
+  runs.forEach((item, index) => {
+    const id = text(runRecord(item.run).id);
+    if (id) lastIndex.set(id, index);
+  });
+  const keep = new Set(lastIndex.values());
+  return runs.filter((item, index) => {
+    const id = text(runRecord(item.run).id);
+    return id === undefined || keep.has(index);
+  });
 }
 
 function addSource(node, source) {
@@ -213,7 +334,7 @@ export function buildExecutionGraph(input = {}) {
   const nodes = new Map();
   const edges = [];
   const events = [];
-  const runs = trajectoryRuns(input);
+  const runs = dedupeRuns(trajectoryRuns(input));
   const mail = mailboxEntries(input);
 
   for (const { kind, value } of explicitActors(input)) {
@@ -244,6 +365,11 @@ export function buildExecutionGraph(input = {}) {
     workflow.workflowName = text(run.workflowName) ?? runId;
     if (run.retry?.sourceRunId) workflow.retryOf = `workflow:${run.retry.sourceRunId}`;
     addNode(nodes, workflow);
+    const accounting = perModelAccounting(run.agents);
+    workflow.totals = accounting.totals;
+    workflow.modelTotals = accounting.modelTotals;
+    workflow.modelTotalsTruncated = accounting.modelTotalsTruncated;
+    workflow.modelTotalsOmitted = accounting.modelTotalsOmitted;
     if (run.parentRunId) addEdge(edges, workflowId, `workflow:${run.parentRunId}`, "parent");
     if (run.retry?.sourceRunId) addEdge(edges, workflowId, `workflow:${run.retry.sourceRunId}`, "retry_of");
     for (const event of array(run.events)) events.push(eventFrom(event, "trajectory", "workflow:event", { runId }));
@@ -270,7 +396,17 @@ export function buildExecutionGraph(input = {}) {
       if (tree) worker.worktree = tree;
       if (agent.resultPath) worker.evidence.artifacts.push(agent.resultPath);
       if (agent.output?.path) worker.evidence.artifacts.push(agent.output.path);
-      addNode(nodes, worker);
+      const mergedWorker = addNode(nodes, worker);
+      const model = modelSpecView(agent.model);
+      if (model) mergedWorker.model = model;
+      const durationMs = finiteNumber(agent.durationMs);
+      if (durationMs !== undefined) mergedWorker.durationMs = durationMs;
+      const workerAccounting = record(agent.accounting);
+      if (Object.keys(workerAccounting).length > 0) mergedWorker.accounting = accountingFields(workerAccounting);
+      const calls = toolCalls(agent);
+      if (calls) mergedWorker.toolCalls = calls;
+      const errors = attemptErrors(agent);
+      if (errors) mergedWorker.attemptErrors = errors;
       addEdge(edges, workerId, agent.parentId ? `worker:${runId}:${agent.parentId}` : workflowId, "parent");
       for (const detail of array(agent.attemptDetails)) {
         if (detail.error?.code) events.push(eventFrom({ type: "worker:error", ...detail, state: agent.state }, "trajectory", "worker:error", { runId }));
