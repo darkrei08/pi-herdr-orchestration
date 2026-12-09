@@ -191,3 +191,43 @@ test("does not double count accounting across cumulative run snapshots", () => {
   assert.equal(workflow.modelTotals.length, 1);
   assert.equal(workflow.modelTotals[0].input, 15);
 });
+
+test("projects tool-call duration and bounding timestamps when recorded", () => {
+  const graph = buildExecutionGraph({
+    trajectory: { runs: [{ run: {
+      id: "run-1",
+      agents: [{
+        id: "agent-1",
+        name: "worker",
+        toolCalls: [
+          { id: "tc-1", name: "read", state: "completed", durationMs: 12, startedAt: 100, completedAt: 112 },
+          { id: "tc-2", name: "write", state: "completed" },
+        ],
+      }],
+    } }] },
+  });
+
+  const worker = graph.nodes.find((node) => node.id === "worker:run-1:agent-1");
+  assert.deepEqual(worker.toolCalls, [
+    { id: "tc-1", name: "read", state: "completed", durationMs: 12, startedAt: 100, completedAt: 112 },
+    { id: "tc-2", name: "write", state: "completed" },
+  ]);
+  assert.equal("durationMs" in worker.toolCalls[1], false);
+});
+
+test("projects worker duration only when a finite value is recorded", () => {
+  const recorded = buildExecutionGraph({
+    trajectory: { runs: [{ run: { id: "run-1", agents: [{ id: "agent-1", name: "worker", durationMs: 40 }] } }] },
+  });
+  assert.equal(recorded.nodes.find((node) => node.id === "worker:run-1:agent-1").durationMs, 40);
+
+  const absent = buildExecutionGraph({
+    trajectory: { runs: [{ run: { id: "run-1", agents: [{ id: "agent-1", name: "worker" }] } }] },
+  });
+  assert.equal("durationMs" in absent.nodes.find((node) => node.id === "worker:run-1:agent-1"), false);
+
+  const nonFinite = buildExecutionGraph({
+    trajectory: { runs: [{ run: { id: "run-1", agents: [{ id: "agent-1", name: "worker", durationMs: Number.NaN }] } }] },
+  });
+  assert.equal("durationMs" in nonFinite.nodes.find((node) => node.id === "worker:run-1:agent-1"), false);
+});

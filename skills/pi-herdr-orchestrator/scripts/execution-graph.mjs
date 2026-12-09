@@ -12,6 +12,7 @@ const record = (value) => value && typeof value === "object" && !Array.isArray(v
 const text = (value) => typeof value === "string" && value.length > 0 ? value : undefined;
 const array = (value) => Array.isArray(value) ? value : [];
 const unique = (values) => [...new Set(values.filter((value) => value !== undefined && value !== null))];
+const finiteNumber = (value) => typeof value === "number" && Number.isFinite(value) ? value : undefined;
 
 function sourcesFor(source) {
   return source === undefined ? [] : [source];
@@ -157,7 +158,10 @@ function toolCalls(agent) {
     const id = text(value.id);
     const name = text(value.name);
     const state = text(value.state);
-    if (id || name || state) calls.push({ ...(id ? { id } : {}), ...(name ? { name } : {}), ...(state ? { state } : {}) });
+    const durationMs = finiteNumber(value.durationMs);
+    const startedAt = finiteNumber(value.startedAt);
+    const completedAt = finiteNumber(value.completedAt);
+    if (id || name || state) calls.push({ ...(id ? { id } : {}), ...(name ? { name } : {}), ...(state ? { state } : {}), ...(durationMs !== undefined ? { durationMs } : {}), ...(startedAt !== undefined ? { startedAt } : {}), ...(completedAt !== undefined ? { completedAt } : {}) });
   }
   return calls.length > 0 ? calls : undefined;
 }
@@ -377,6 +381,8 @@ export function buildExecutionGraph(input = {}) {
       const mergedWorker = addNode(nodes, worker);
       const model = modelSpecView(agent.model);
       if (model) mergedWorker.model = model;
+      const durationMs = finiteNumber(agent.durationMs);
+      if (durationMs !== undefined) mergedWorker.durationMs = durationMs;
       const workerAccounting = record(agent.accounting);
       if (Object.keys(workerAccounting).length > 0) mergedWorker.accounting = accountingFields(workerAccounting);
       const calls = toolCalls(agent);
