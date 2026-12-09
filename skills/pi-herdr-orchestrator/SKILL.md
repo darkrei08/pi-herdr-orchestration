@@ -108,7 +108,7 @@ A task branch merges into `dev` after its own checks pass; `dev` reaches `main` 
 - Delegate or parallelize only when permitted by the host, user and project instructions and when task dependencies allow it. A separate reviewer is desirable when available, never mandatory theater.
 - Do not automatically merge, push, close PRs/issues, delete branches, or broaden the user's scope without applicable authorization. Preserve unrelated work and uncommitted changes.
 - Report `PASS`, `FAIL`, `BLOCKED` or `NOT RUN` accurately for relevant checks. State exact remaining blockers and next action.
-- Cap repeated review/fix rounds at three; after that, pause for an approach decision and re-review only the new diff. Approval is bound to the exact reviewed commit and must be renewed after unverified commits.
+- Cap repeated review/fix rounds at three; after that, pause for an approach decision and re-review only the new diff. Approval is bound to the exact reviewed commit and must be renewed after unverified commits. `orch_loop_step` enforces the cap mechanically and records each round; see [loop-and-lessons.md](references/loop-and-lessons.md).
 - Use incidents, reverts, and confirmed harmful false positives as evaluator cases for reviewer changes. Record human-attention and regression guardrail metrics when available; never fabricate unavailable telemetry.
 - Skill distribution is host-specific: verify Codex, Claude Code, Antigravity and Antigravity CLI roots after installation; never claim support merely because a `SKILL.md` exists in one agent's directory.
 - Treat Herdr pane and agent labels as presentation only. A role-derived label such as `Lead`, `Managed Lead`, `Manager`, or `Chief` does not grant authority, replace assignment checks, or prove ownership; preserve custom names unless the runtime owns the canonical label.
@@ -135,6 +135,7 @@ A task branch merges into `dev` after its own checks pass; `dev` reaches `main` 
 | Rescan, recovery and final audit | [audit.md](references/audit.md) |
 | Report-back mailbox, supervision loop, escalation rules | [supervision.md](references/supervision.md) |
 | Layered review, risk, rollback and evaluator loop | [review-operating-model.md](references/review-operating-model.md) |
+| Bounded fix/review rounds, loop record and lessons | [loop-and-lessons.md](references/loop-and-lessons.md) |
 | Dashboard, evidence, completion criteria, final report | [reporting.md](references/reporting.md) |
 
 Read only the references relevant to the current phase. Avoid dumping every file into the context window.
