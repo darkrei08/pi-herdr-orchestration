@@ -54,6 +54,32 @@ export function inspectLiveAgentCapabilities({ configuration, context, roleHookA
   };
 }
 
+export function inspectWorktreeCapability({ requested = false, layer = "top-level", usesScriptTools = false } = {}) {
+  if (!requested) return { status: "not-requested", layer, problems: [] };
+  const problems = [];
+  if (layer !== "top-level") {
+    problems.push({
+      kind: "layer",
+      message: `withWorktree from a ${layer} script is rejected by the runtime with INVALID_METADATA: only a direct call in the top-level workflow script is supported. Create the worktree with \`herdr worktree create --base dev\` and pass it as the tab working directory.`,
+    });
+  }
+  if (usesScriptTools) {
+    problems.push({
+      kind: "script-tools",
+      message: "tools.* calls are unavailable inside withWorktree: run repository tools in an agent step or outside the worktree scope.",
+    });
+  }
+  return { status: problems.length === 0 ? "supported" : "unsupported", layer, problems };
+}
+
+export function assertWorktreeCapability(input) {
+  const report = inspectWorktreeCapability(input);
+  if (report.problems.length > 0) {
+    throw new Error(`Worktree dispatch unsupported before launch: ${report.problems.map((problem) => problem.message).join(" ")}`);
+  }
+  return report;
+}
+
 export function assertLiveAgentCapabilities(input) {
   const report = inspectLiveAgentCapabilities(input);
   if (report.missing.length > 0) {

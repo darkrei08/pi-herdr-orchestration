@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { assertLiveAgentCapabilities, inspectLiveAgentCapabilities } from "./capability-preflight.mjs";
+import { assertLiveAgentCapabilities, assertWorktreeCapability, inspectLiveAgentCapabilities, inspectWorktreeCapability } from "./capability-preflight.mjs";
 
 function context(overrides = {}) {
   return {
@@ -114,4 +114,36 @@ test("fails closed when design-taste is requested but unavailable live", () => {
     () => assertLiveAgentCapabilities(input),
     /Live agent capabilities unavailable before dispatch: skill=design-taste\./,
   );
+});
+
+test("accepts withWorktree as a direct top-level call without script tools", () => {
+  const report = assertWorktreeCapability({ requested: true, layer: "top-level" });
+  assert.equal(report.status, "supported");
+  assert.deepEqual(report.problems, []);
+});
+
+test("rejects withWorktree from a subagent script before launch, naming the layer and the alternative", () => {
+  const report = inspectWorktreeCapability({ requested: true, layer: "subagent" });
+  assert.equal(report.status, "unsupported");
+  assert.deepEqual(report.problems.map((problem) => problem.kind), ["layer"]);
+  assert.throws(
+    () => assertWorktreeCapability({ requested: true, layer: "subagent" }),
+    /withWorktree from a subagent script is rejected by the runtime with INVALID_METADATA.*herdr worktree create --base dev/,
+  );
+});
+
+test("rejects withWorktree when the scoped step needs script tools", () => {
+  const report = inspectWorktreeCapability({ requested: true, layer: "top-level", usesScriptTools: true });
+  assert.equal(report.status, "unsupported");
+  assert.deepEqual(report.problems.map((problem) => problem.kind), ["script-tools"]);
+  assert.throws(
+    () => assertWorktreeCapability({ requested: true, layer: "top-level", usesScriptTools: true }),
+    /tools\.\* calls are unavailable inside withWorktree/,
+  );
+});
+
+test("reports both worktree problems at once and stays silent when not requested", () => {
+  const both = inspectWorktreeCapability({ requested: true, layer: "subagent", usesScriptTools: true });
+  assert.deepEqual(both.problems.map((problem) => problem.kind), ["layer", "script-tools"]);
+  assert.deepEqual(inspectWorktreeCapability(), { status: "not-requested", layer: "top-level", problems: [] });
 });
