@@ -5,8 +5,10 @@ import { test } from "node:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { classify, classifyLiveness, storeEvidence, readEvidence, deriveLifecycle, fileFor, parse, report, ask, reply, runDir, validateEvidenceBinding, notifyAgent, STATES, LIFECYCLE_STATES } from "./mailbox.mjs";
+import { fileURLToPath } from "node:url";
+import { classify, classifyLiveness, storeEvidence, readEvidence, deriveLifecycle, fileFor, parse, report, ask, reply, runDir, validateEvidenceBinding, notifyAgent, readReports, latestReport, STATES, LIFECYCLE_STATES } from "./mailbox.mjs";
 import { withLock } from "./lock.mjs";
+import { createGraphState, loadGraphState, persistGraphState } from "./graph-supervisor.mjs";
 
 const now = Date.parse("2026-10-09T12:00:00Z");
 const min = 60_000;
@@ -1622,6 +1624,108 @@ test("extension reports and shows accumulated usage until the run budget blocks"
     assert.match(blocked.content[0].text, /BUDGET tokens/);
   } finally {
     if (origEnv !== undefined) process.env.ORCH_DIR = origEnv;
+    else delete process.env.ORCH_DIR;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("readReports returns the same entries as the status dashboard", () => {
+  const root = mkdtempSync(join(tmpdir(), "orch-reports-"));
+  const original = process.env.ORCH_DIR;
+  process.env.ORCH_DIR = root;
+  try {
+    const run = "run-1";
+    report({ run, task: "I#1", state: "WORKING", summary: "working" });
+    report({ run, task: "I#2", state: "BLOCKED", summary: "blocked" });
+    const directory = join(root, run);
+    const entries = readReports(directory);
+    assert.deepEqual(entries.map(({ task, state }) => ({ task, state })), [
+      { task: "I#1", state: "WORKING" },
+      { task: "I#2", state: "BLOCKED" },
+    ]);
+    assert.equal(latestReport(directory, "I#2").state, "BLOCKED");
+    assert.equal(latestReport(directory, "I#9"), null);
+    assert.deepEqual(readReports(join(root, "missing")), []);
+    const cli = spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), "mailbox.mjs"), "status", "--run", run, "--json", "true"], {
+      encoding: "utf8",
+      env: { ...process.env, ORCH_DIR: root, PATH: dirname(process.execPath) },
+    });
+    assert.equal(cli.status, 0, cli.stderr);
+    const rows = JSON.parse(cli.stdout);
+    assert.deepEqual(rows.map(({ task, state }) => ({ task, state })), entries.map(({ task, state }) => ({ task, state })));
+  } finally {
+    if (original !== undefined) process.env.ORCH_DIR = original;
+    else delete process.env.ORCH_DIR;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("extension orch_loop_step persists a retry transition and a DEVELOPMENT round report", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-loop-ext-"));
+  const original = process.env.ORCH_DIR;
+  process.env.ORCH_DIR = dir;
+  try {
+    const run = "loop-ext";
+    report({ run, task: "I#254", state: "BLOCKED", checks: ["unit=FAIL"], branch: "feat/254-brain-looped-pipeline" });
+    const graphDirectory = join(dir, run, "graph");
+    persistGraphState(graphDirectory, createGraphState({
+      runId: run,
+      nodes: [{ id: "task:I#254", type: "task", status: "failed", worktree: ".worktrees/issue-254-brain-loop" }],
+    }));
+    const { default: registerExtension } = await import("../../../extensions/index.mjs");
+    const tools = new Map();
+    registerExtension({ registerTool: (tool) => tools.set(tool.name, tool), registerCommand: () => {} });
+    assert.ok(tools.has("orch_loop_step"));
+
+    const result = await tools.get("orch_loop_step").execute("loop-1", { run, task: "I#254" });
+    const record = JSON.parse(result.content[0].text);
+    assert.equal(record.decision, "retry");
+    assert.equal(record.round, 1);
+    assert.deepEqual(record.reexecute.stages, ["implement", "verify"]);
+
+    const graph = loadGraphState(graphDirectory);
+    assert.equal(graph.nodes[0].retry_count, 1);
+    assert.equal(graph.nodes[0].status, "pending");
+    assert.match(graph.transitions.at(-1).action.reason, /loop round=1 finding=sha256:[0-9a-f]{64} evidence=ref:sha256:[0-9a-f]{64}/);
+
+    const entry = latestReport(join(dir, run), "I#254");
+    assert.equal(entry.state, "DEVELOPMENT");
+    assert.equal(entry.phase, "IMPLEMENT");
+    assert.equal(entry.next, "fix stage");
+    assert.equal(entry.summary, "round 1: unit=FAIL");
+    const stored = JSON.parse(readEvidence(join(dir, run), entry.evidence_ref));
+    assert.equal(stored.decision, "retry");
+    assert.equal(stored.entry.finding_ref, graph.transitions.at(-1).action.reason.match(/evidence=(ref:sha256:[0-9a-f]{64})/)[1]);
+
+    const replay = await tools.get("orch_loop_step").execute("loop-2", { run, task: "I#254" });
+    assert.equal(JSON.parse(replay.content[0].text).decision, "replay");
+    assert.equal(loadGraphState(graphDirectory).nodes[0].retry_count, 1);
+  } finally {
+    if (original !== undefined) process.env.ORCH_DIR = original;
+    else delete process.env.ORCH_DIR;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("extension orch_loop_step refuses a node that is not failed or blocked", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-loop-wait-"));
+  const original = process.env.ORCH_DIR;
+  process.env.ORCH_DIR = dir;
+  try {
+    const run = "loop-wait";
+    const graphDirectory = join(dir, run, "graph");
+    persistGraphState(graphDirectory, createGraphState({ runId: run, nodes: [{ id: "task:I#254", type: "task", status: "running" }] }));
+    const { default: registerExtension } = await import("../../../extensions/index.mjs");
+    const tools = new Map();
+    registerExtension({ registerTool: (tool) => tools.set(tool.name, tool), registerCommand: () => {} });
+    const result = await tools.get("orch_loop_step").execute("loop-wait", { run, task: "I#254" });
+    const record = JSON.parse(result.content[0].text);
+    assert.equal(record.decision, "wait");
+    assert.equal(record.exit.code, "wait");
+    assert.equal(loadGraphState(graphDirectory).transition_count, 0);
+    assert.equal(latestReport(join(dir, run), "I#254"), null);
+  } finally {
+    if (original !== undefined) process.env.ORCH_DIR = original;
     else delete process.env.ORCH_DIR;
     rmSync(dir, { recursive: true, force: true });
   }

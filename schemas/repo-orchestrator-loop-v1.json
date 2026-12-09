@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "repo-orchestrator/loop/v1",
+  "title": "Repository orchestration loop record",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["v", "task", "node_id", "round", "max_rounds", "decision", "replay", "exit", "created_at"],
+  "properties": {
+    "v": { "const": "repo-orchestrator/loop/v1" },
+    "run": { "type": ["string", "null"], "maxLength": 128 },
+    "task": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "node_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "round": { "type": "integer", "minimum": 1 },
+    "max_rounds": { "type": "integer", "minimum": 0 },
+    "decision": { "enum": ["closed", "human", "budget", "pass", "blocked", "stalled", "cap", "retry", "replay", "wait"] },
+    "entry": {
+      "type": ["object", "null"],
+      "required": ["kind", "finding", "finding_ref", "mailbox_seq", "candidate", "checks"],
+      "properties": {
+        "kind": { "const": "blocking-finding" },
+        "finding": { "$ref": "#/$defs/finding" },
+        "finding_ref": { "type": ["string", "null"], "pattern": "^ref:sha256:[0-9a-f]{64}$" },
+        "mailbox_seq": { "type": ["integer", "null"], "minimum": 0 },
+        "candidate": { "type": ["string", "null"], "maxLength": 64 },
+        "checks": { "type": "array", "maxItems": 20, "items": { "$ref": "#/$defs/check" } }
+      }
+    },
+    "replay": {
+      "type": "object",
+      "required": ["checks", "transitions", "mailbox_message_ids"],
+      "properties": {
+        "checks": { "type": "array", "maxItems": 20, "items": { "type": "string" } },
+        "transitions": { "type": "array", "maxItems": 20, "items": { "type": "integer", "minimum": 0 } },
+        "mailbox_message_ids": { "type": "array", "maxItems": 20, "items": { "type": "string" } }
+      }
+    },
+    "reexecute": {
+      "type": ["object", "null"],
+      "required": ["stages", "worktree", "role", "gate"],
+      "properties": {
+        "stages": { "type": "array", "items": { "enum": ["implement", "verify"] } },
+        "worktree": { "type": ["string", "null"] },
+        "role": { "type": ["string", "null"] },
+        "gate": { "type": ["string", "null"] }
+      }
+    },
+    "exit": {
+      "type": "object",
+      "required": ["code", "reason", "next_action"],
+      "properties": {
+        "code": { "enum": ["closed", "human", "budget", "pass", "blocked", "stalled", "cap", "retry", "replay", "wait"] },
+        "reason": { "type": "string", "maxLength": 512 },
+        "next_action": { "type": ["string", "null"], "maxLength": 512 }
+      }
+    },
+    "usage": {
+      "type": ["object", "null"],
+      "properties": {
+        "agent_launches": { "$ref": "#/$defs/metric" },
+        "tokens": { "$ref": "#/$defs/metric" },
+        "cost_usd": { "$ref": "#/$defs/metric" },
+        "wall_ms": { "$ref": "#/$defs/metric" },
+        "phases": { "type": "object", "additionalProperties": { "type": "number", "minimum": 0 } },
+        "last": {
+          "type": ["object", "null"],
+          "properties": {
+            "agent_launches": { "$ref": "#/$defs/metric" },
+            "tokens": { "$ref": "#/$defs/metric" },
+            "cost_usd": { "$ref": "#/$defs/metric" },
+            "wall_ms": { "$ref": "#/$defs/metric" },
+            "phase": { "type": ["string", "null"] }
+          }
+        }
+      }
+    },
+    "created_at": { "type": "string", "format": "date-time" }
+  },
+  "$defs": {
+    "metric": { "oneOf": [{ "type": "number", "minimum": 0 }, { "const": "unknown" }] },
+    "check": {
+      "type": "object",
+      "required": ["name", "status"],
+      "properties": {
+        "name": { "type": "string" },
+        "status": { "enum": ["PASS", "FAIL", "BLOCKED", "NOT RUN"] }
+      }
+    },
+    "finding": {
+      "type": "object",
+      "required": ["severity", "check", "file", "line", "rule", "statement", "provider", "id"],
+      "properties": {
+        "severity": { "const": "blocking" },
+        "check": { "type": ["string", "null"] },
+        "file": { "type": ["string", "null"] },
+        "line": { "type": ["integer", "null"], "minimum": 0 },
+        "rule": { "type": ["string", "null"] },
+        "statement": { "type": "string", "minLength": 1, "maxLength": 280 },
+        "provider": { "type": ["string", "null"] },
+        "id": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }
+      }
+    }
+  }
+}

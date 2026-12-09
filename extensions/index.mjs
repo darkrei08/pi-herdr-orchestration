@@ -16,7 +16,10 @@ import {
   usageSummary,
   ask,
   reply,
+  readReports,
+  latestReport,
 } from "../skills/pi-herdr-orchestrator/scripts/mailbox.mjs";
+import { loopRecord, planLoopStep } from "../skills/pi-herdr-orchestrator/scripts/loop-supervisor.mjs";
 import { buildExecutionReport } from "../skills/pi-herdr-orchestrator/scripts/execution-graph.mjs";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -275,7 +278,84 @@ export default function (pi, deps = {}) {
     },
   });
 
-  // 5. Tool: orch_ask
+  // 5. Tool: orch_loop_step
+  pi.registerTool({
+    name: "orch_loop_step",
+    label: "Advance Orchestrator Loop",
+    description: "Decide one bounded retry for a blocking finding: applies at most one graph retry, reports the round, and returns the bounded loop record. Does not invoke a model or launch an agent.",
+    parameters: {
+      type: "object",
+      properties: {
+        run: { type: "string", description: "Run identifier" },
+        task: { type: "string", description: "Task identifier, e.g. 'I#254'" },
+        node_id: { type: "string", description: "Graph node id (defaults to task:<task>)" },
+        policy: {
+          type: "object",
+          properties: {
+            max_rounds: { type: "integer", minimum: 0, description: "Round cap; the effective cap is min(this, graph budget.maxRetries, 3)" },
+            previous_finding_id: { type: "string", description: "Finding id from the previous loop record, for the no-progress rule" },
+            writer: {
+              type: "object",
+              properties: {
+                worktree: { type: "string" },
+                branch: { type: "string" },
+                role: { type: "string" },
+              },
+            },
+            findings: { type: "array", items: { type: "object" }, description: "Additional findings; only severity 'blocking' is accepted" },
+          },
+        },
+      },
+      required: ["task"],
+    },
+    async execute(_id, params) {
+      const run = params.run ?? process.env.ORCH_RUN;
+      const directory = runDir({ run });
+      const graphDirectory = join(directory, "graph");
+      const graph = loadGraphState(graphDirectory);
+      const entry = latestReport(directory, params.task);
+      const plan = planLoopStep({
+        graph,
+        reports: readReports(directory),
+        policy: {
+          task: params.task,
+          nodeId: params.node_id,
+          maxRounds: params.policy?.max_rounds,
+          previousFindingId: params.policy?.previous_finding_id,
+          writer: params.policy?.writer,
+          findings: params.policy?.findings,
+        },
+      });
+      const findingRef = plan.graph_action && plan.finding ? storeEvidence(directory, JSON.stringify(plan.finding)) : null;
+      const record = loopRecord(plan, { entry, run, findingRef });
+      // Write order is evidence, graph, mailbox: a failed graph step leaves no
+      // round report, and the graph reason already names the finding evidence.
+      if (plan.graph_action) {
+        const action = { ...plan.graph_action, reason: `${plan.graph_action.reason} evidence=${findingRef}` };
+        persistGraphState(graphDirectory, stepGraphState(graph, action));
+      }
+      if (plan.mailbox_action) {
+        // Usage is accumulated by the mailbox from each report; resending the
+        // entry's running totals as a delta would double-count the run budget.
+        report({
+          run,
+          task: params.task,
+          id: `loop:${params.task}:${plan.decision}:${plan.round}`,
+          state: plan.mailbox_action.state,
+          phase: plan.mailbox_action.phase,
+          summary: plan.mailbox_action.summary,
+          checks: plan.mailbox_action.checks,
+          next: plan.mailbox_action.next,
+          evidence: JSON.stringify(record),
+          silent: true,
+          nonBlocking: true,
+        });
+      }
+      return { content: [{ type: "text", text: JSON.stringify(record) }] };
+    },
+  });
+
+  // 6. Tool: orch_ask
   pi.registerTool({
     name: "orch_ask",
     label: "Orchestrator Ask Master",
@@ -297,7 +377,7 @@ export default function (pi, deps = {}) {
     }
   });
 
-  // 4. Tool: orch_reply
+  // 7. Tool: orch_reply
   pi.registerTool({
     name: "orch_reply",
     label: "Orchestrator Reply to Worker",
@@ -319,7 +399,7 @@ export default function (pi, deps = {}) {
     }
   });
 
-  // 5. Tool: orch_execution_graph
+  // 8. Tool: orch_execution_graph
   pi.registerTool({
     name: "orch_execution_graph",
     label: "Execution Graph Report",
@@ -341,7 +421,7 @@ export default function (pi, deps = {}) {
     }
   });
 
-  // 6. Tool: orch_evidence
+  // 9. Tool: orch_evidence
   pi.registerTool({
     name: "orch_evidence",
     label: "Orchestrator Store or Read Evidence",
@@ -376,7 +456,7 @@ export default function (pi, deps = {}) {
     }
   });
 
-  // 6. Interactive Command: /orch
+  // 10. Interactive Command: /orch
   if (typeof pi.registerCommand === "function") {
     pi.registerCommand("orch", {
       description: "Display current multi-agent orchestration status",
