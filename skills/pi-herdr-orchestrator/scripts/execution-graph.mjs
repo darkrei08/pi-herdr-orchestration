@@ -8,6 +8,7 @@ export const MAX_MODEL_TOTALS = 50;
 
 const NODE_KINDS = new Set(["master", "chief", "workflow", "subworkflow", "worker"]);
 const EVENT_LIMIT = 256;
+const TOOL_TIMING_CUSTOM_TYPE = "pi-workflows:tool-timing";
 
 const record = (value) => value && typeof value === "object" && !Array.isArray(value) ? value : {};
 const text = (value) => typeof value === "string" && value.length > 0 ? value : undefined;
@@ -162,6 +163,83 @@ function toolCalls(agent) {
     if (id || name || state) calls.push({ ...(id ? { id } : {}), ...(name ? { name } : {}), ...(state ? { state } : {}) });
   }
   return calls.length > 0 ? calls : undefined;
+}
+
+// Tool timings live in the agent session transcript, never in the persisted AgentRecord:
+// a session entry of type pi-workflows:tool-timing carries the tool call id and its duration.
+function transcriptTiming(transcripts, agentId) {
+  if (!agentId) return [];
+  const source = record(transcripts);
+  if (!Object.hasOwn(source, agentId)) return [];
+  const value = source[agentId];
+  if (Array.isArray(value)) return value;
+  return array(record(value).timing);
+}
+
+function decodeToolTiming(value) {
+  const entry = record(value);
+  if (entry.type !== "custom" || entry.customType !== TOOL_TIMING_CUSTOM_TYPE) return undefined;
+  const data = record(entry.data);
+  const toolCallId = text(data.toolCallId);
+  const durationMs = finiteNumber(data.durationMs);
+  if (!toolCallId || durationMs === undefined || durationMs < 0) return undefined;
+  const startedAt = finiteNumber(data.startedAt);
+  const completedAt = finiteNumber(data.completedAt);
+  if (data.startedAt !== undefined && startedAt === undefined) return undefined;
+  if (data.completedAt !== undefined && completedAt === undefined) return undefined;
+  if (startedAt !== undefined && completedAt !== undefined && durationMs !== Math.max(0, completedAt - startedAt)) return undefined;
+  return {
+    toolCallId,
+    durationMs,
+    toolName: text(data.toolName),
+    isError: typeof data.isError === "boolean" ? data.isError : undefined,
+  };
+}
+
+// Fail-closed join: a timing entry is projected only for one unambiguous call with the same
+// tool-call id in the same run and agent. Malformed, duplicated or unmatched entries are dropped,
+// and a call without a unique match exposes no timing at all (never a zero or null duration).
+function toolCallTimings(agent, transcripts) {
+  const agentId = text(agent.id);
+  if (!agentId) return undefined;
+  const entries = transcriptTiming(transcripts, agentId);
+  if (entries.length === 0) return undefined;
+  const calls = new Map();
+  for (const rawCall of array(agent.toolCalls)) {
+    const call = record(rawCall);
+    const id = text(call.id);
+    if (!id) continue;
+    const known = calls.get(id);
+    calls.set(id, known ? { ...known, ambiguous: true } : { name: text(call.name), ambiguous: false });
+  }
+  const matched = new Map();
+  const rejected = new Set();
+  for (const entry of entries) {
+    const timing = decodeToolTiming(entry);
+    if (!timing) continue;
+    const id = timing.toolCallId;
+    if (rejected.has(id)) continue;
+    if (matched.has(id)) {
+      matched.delete(id);
+      rejected.add(id);
+      continue;
+    }
+    const call = calls.get(id);
+    if (!call || call.ambiguous) {
+      rejected.add(id);
+      continue;
+    }
+    if (timing.toolName !== undefined && call.name !== undefined && timing.toolName !== call.name) {
+      rejected.add(id);
+      continue;
+    }
+    matched.set(id, timing);
+  }
+  const timings = [...calls.keys()].filter((id) => matched.has(id)).map((id) => {
+    const timing = matched.get(id);
+    return { toolCallId: id, durationMs: timing.durationMs, ...(timing.isError === undefined ? {} : { isError: timing.isError }) };
+  });
+  return timings.length > 0 ? timings : undefined;
 }
 
 function addKnownAccounting(target, value, unknown) {
@@ -405,6 +483,8 @@ export function buildExecutionGraph(input = {}) {
       if (Object.keys(workerAccounting).length > 0) mergedWorker.accounting = accountingFields(workerAccounting);
       const calls = toolCalls(agent);
       if (calls) mergedWorker.toolCalls = calls;
+      const timings = toolCallTimings(agent, record(rawRun).transcripts ?? run.transcripts);
+      if (timings) mergedWorker.toolCallTimings = timings;
       const errors = attemptErrors(agent);
       if (errors) mergedWorker.attemptErrors = errors;
       addEdge(edges, workerId, agent.parentId ? `worker:${runId}:${agent.parentId}` : workflowId, "parent");
