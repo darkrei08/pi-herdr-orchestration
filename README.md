@@ -601,6 +601,9 @@ Supervise distributed worker sessions and inspect the shared mailbox:
 node scripts/mailbox.mjs status --run <run-id>
 # or: npm run mailbox:status -- --run <run-id>
 
+# Joined history of a run: mailbox entries, worktrees, ahead/behind, checks, evidence
+node scripts/mailbox.mjs history --run <run-id> [--task <task-id>] [--json]
+
 # Run the zero-dependency source linter and unit tests
 npm run lint
 npm test

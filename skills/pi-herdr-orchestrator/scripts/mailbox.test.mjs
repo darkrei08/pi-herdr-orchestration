@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { classify, classifyLiveness, storeEvidence, readEvidence, deriveLifecycle, fileFor, parse, report, ask, reply, runDir, validateEvidenceBinding, notifyAgent, readReports, latestReport, STATES, LIFECYCLE_STATES } from "./mailbox.mjs";
+import { classify, classifyLiveness, storeEvidence, readEvidence, deriveLifecycle, fileFor, history, historyRow, parse, report, ask, reply, runDir, validateEvidenceBinding, notifyAgent, readReports, latestReport, STATES, LIFECYCLE_STATES } from "./mailbox.mjs";
 import { withLock } from "./lock.mjs";
 import { createGraphState, loadGraphState, persistGraphState } from "./graph-supervisor.mjs";
 
@@ -1773,5 +1773,118 @@ test("extension orch_loop_step reads advisory lessons without changing the decis
     if (original !== undefined) process.env.ORCH_DIR = original;
     else delete process.env.ORCH_DIR;
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function historyGit(cwd, ...args) {
+  const result = spawnSync("git", args, { cwd, encoding: "utf8" });
+  assert.equal(result.status, 0, `git ${args.join(" ")}: ${result.stderr}`);
+  return result.stdout.trim();
+}
+
+function historyFixture() {
+  const root = mkdtempSync(join(tmpdir(), "orch-history-"));
+  const repo = join(root, "repo");
+  mkdirSync(repo);
+  historyGit(repo, "init", "-q", "-b", "main");
+  historyGit(repo, "config", "user.email", "history@example.com");
+  historyGit(repo, "config", "user.name", "History Test");
+  writeFileSync(join(repo, "README.md"), "initial\n");
+  historyGit(repo, "add", "README.md");
+  historyGit(repo, "commit", "-q", "-m", "initial");
+  const worktree = join(root, "wt-247");
+  historyGit(repo, "worktree", "add", "-q", "-b", "ticket/247-history", worktree);
+  writeFileSync(join(worktree, "change.txt"), "change\n");
+  historyGit(worktree, "add", "change.txt");
+  historyGit(worktree, "commit", "-q", "-m", "change");
+  historyGit(repo, "branch", "--set-upstream-to=main", "ticket/247-history");
+  const candidate = historyGit(worktree, "rev-parse", "HEAD");
+  const orchestrator = join(root, "orchestrator");
+  const runDir = join(orchestrator, "run-a");
+  const siblingRunDir = join(orchestrator, "run-b");
+  mkdirSync(runDir, { recursive: true });
+  mkdirSync(siblingRunDir, { recursive: true });
+  const evidence = createHash("sha256").update("mailbox evidence\n").digest("hex");
+  mkdirSync(join(runDir, "evidence"));
+  writeFileSync(join(runDir, "evidence", `${evidence}.txt`), "mailbox evidence\n");
+  const joined = { run: "run-a", branch: "ticket/247-history", candidate, checks: [{ name: "unit", status: "PASS" }], evidence_ref: `ref:sha256:${evidence}` };
+  writeFileSync(join(runDir, "events.jsonl"), `${JSON.stringify({
+    ...joined, task: "I#247", state: "WORKING", lifecycle: "running", seq: 1, message_id: "event-1", event_id: "event-1", updated_at: "2026-10-09T10:00:00.000Z",
+  })}
+`);
+  writeFileSync(join(runDir, "I#247.json"), JSON.stringify({
+    ...joined, task: "I#247", state: "CLOSED", lifecycle: "closed", seq: 2, message_id: "record-2", updated_at: "2026-10-09T12:00:00.000Z",
+  }, null, 2));
+  writeFileSync(join(runDir, "I#248.json"), JSON.stringify({
+    task: "I#248", run: "run-a", state: "BLOCKED", seq: 1, message_id: "record-248", updated_at: "2026-10-09T11:00:00.000Z",
+  }));
+  writeFileSync(join(siblingRunDir, "I#999.json"), JSON.stringify({
+    task: "I#999", run: "run-b", state: "CLOSED", seq: 1, message_id: "record-999", branch: "ticket/247-history", updated_at: "2026-10-09T13:00:00.000Z",
+  }));
+  return { root, repo, worktree, candidate, orchestrator, runDir, evidence };
+}
+
+test("history joins run entries with worktree, upstream state, checks and evidence", () => {
+  const fixture = historyFixture();
+  try {
+    const result = history({ dir: fixture.runDir, run: "run-a", root: fixture.repo });
+    assert.equal(result.run, "run-a");
+    assert.equal(result.dir, fixture.runDir);
+    assert.deepEqual(result.entries.map(({ task, seq }) => [task, seq]), [["I#247", 1], ["I#248", 1], ["I#247", 2]]);
+    const [event, , closed] = result.entries;
+    assert.equal(event.source, "event");
+    assert.equal(closed.source, "record");
+    assert.equal(closed.worktree, realpathSync(fixture.worktree));
+    assert.equal(closed.worktree_state, "present");
+    assert.equal(closed.branch, "ticket/247-history");
+    assert.equal(closed.upstream, "main");
+    assert.equal(closed.upstream_state, "tracking");
+    assert.equal(closed.ahead, 1);
+    assert.equal(closed.behind, 0);
+    assert.equal(closed.candidate, fixture.candidate);
+    assert.equal(closed.candidate_state, "present");
+    assert.equal(closed.candidate_ahead, 1);
+    assert.deepEqual(closed.checks, [{ name: "unit", status: "PASS" }]);
+    assert.equal(closed.evidence, `ref:sha256:${fixture.evidence}`);
+    assert.ok(!result.entries.some((entry) => entry.task === "I#999"), "sibling run entries are not listed");
+    const filtered = history({ dir: fixture.runDir, run: "run-a", root: fixture.repo, task: "I#248" });
+    assert.deepEqual(filtered.entries.map((entry) => entry.task), ["I#248"]);
+    const display = historyRow(closed);
+    assert.equal(display.worktree, realpathSync(fixture.worktree));
+    assert.equal(display.upstream, "main +1/-0");
+    assert.equal(display.checks, "unit=PASS");
+    assert.equal(display.evidence, `ref:sha256:${fixture.evidence}`);
+
+    const cli = (args) => spawnSync(
+      process.execPath,
+      [join(dirname(fileURLToPath(import.meta.url)), "mailbox.mjs"), "history", "--run", "run-a", "--root", fixture.repo, ...args],
+      { encoding: "utf8", env: { ...process.env, ORCH_DIR: fixture.orchestrator } },
+    );
+    const json = cli(["--json"]);
+    assert.equal(json.status, 0, json.stderr);
+    assert.deepEqual(JSON.parse(json.stdout), result);
+    const text = cli([]);
+    assert.equal(text.status, 0, text.stderr);
+    for (const expected of [realpathSync(fixture.worktree), "ticket/247-history", "main +1/-0", "unit=PASS", `ref:sha256:${fixture.evidence}`]) {
+      assert.ok(text.stdout.includes(expected), `text listing is missing ${expected}`);
+    }
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("history renders a removed worktree instead of failing", () => {
+  const fixture = historyFixture();
+  try {
+    historyGit(fixture.repo, "worktree", "remove", fixture.worktree);
+    const result = history({ dir: fixture.runDir, run: "run-a", root: fixture.repo });
+    const closed = result.entries.find((entry) => entry.task === "I#247" && entry.seq === 2);
+    assert.equal(closed.worktree, null);
+    assert.equal(closed.worktree_state, "missing");
+    assert.equal(closed.branch_state, "present");
+    assert.equal(closed.upstream_state, "tracking");
+    assert.equal(historyRow(closed).worktree, "(missing)");
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true });
   }
 });
