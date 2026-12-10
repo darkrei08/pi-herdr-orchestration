@@ -64,8 +64,10 @@ git -C <repo> merge-base --is-ancestor <candidate> <target-ref>
 git -C <repo> worktree prune -n -v
 git -C <worktree> diff --check
 node scripts/mailbox.mjs status --run <run-id> --json true
-herdr agent list
+herdr agent list   # inventory only; correlate every entry with the target
 ```
+
+`herdr agent list` is a global inventory, not liveness evidence for the target worktree. Before removal, correlate each agent identity with the target branch, worktree path, session or pane and record that correlation; an entry that cannot be tied to the target leaves ownership unknown and blocks cleanup.
 
 When a persisted graph is part of the run, also capture the native `orch_graph_status({ run: <run-id> })` result. The mailbox status and graph result must show no pending ask, active task ownership or unresolved graph node for the target before removal.
 

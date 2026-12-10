@@ -122,7 +122,7 @@ git -C <repo> worktree list --porcelain
 git -C <path> status --porcelain=v1 -uall
 git -C <path> rev-parse --verify HEAD
 git -C <path> rev-parse --abbrev-ref HEAD
-git -C <repo> rev-list --count origin/main..HEAD
+git -C <path> rev-list --count origin/main..HEAD
 git -C <repo> merge-base --is-ancestor refs/heads/<branch> refs/remotes/origin/main; echo $?
 git -C <repo> ls-remote --exit-code --heads --refs origin refs/heads/<branch>
 git -C <repo> worktree prune -n -v
@@ -132,7 +132,7 @@ Interpretation of the outputs, combined with the repository statements in sectio
 
 - `worktree list --porcelain` identifies the registered path, HEAD and branch, and shows whether the record is `locked` or `prunable`.
 - Empty `status --porcelain=v1 -uall` proves no tracked modifications and no untracked files are present; this is the same cleanliness condition checked by `scripts/worktree-factory.mjs:16` and by `mailbox.mjs:336-339`.
-- `rev-list --count origin/main..HEAD` returning `0` plus `merge-base --is-ancestor` exit `0` proves the worktree tip is contained in local `origin/main`, satisfying the repository's “zero commits ahead” and “ancestor” facts.
+- `rev-list --count origin/main..HEAD` run in the target worktree returning `0` plus `merge-base --is-ancestor` exit `0` proves that worktree's tip is contained in local `origin/main`, satisfying the repository's “zero commits ahead” and “ancestor” facts.
 - `ls-remote --exit-code ...` exit `0` proves the branch exists remotely; exit `2` proves it does not. Repository docs accept either a pushed branch or commits contained in `origin/main`.
 - `git diff --check`, relevant tests and repository checks are the documented verification gates (`docs/worktree-factory.md:25`, `docs/local-factory-run.md:12-22`).
 - `worktree prune -n -v` is a preview; absence of a `prunable` record for the target means there is no stale metadata to reconcile.
