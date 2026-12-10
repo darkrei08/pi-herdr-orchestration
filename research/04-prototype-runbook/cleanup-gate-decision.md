@@ -59,7 +59,7 @@ git worktree list --porcelain
 git -C <worktree> status --porcelain=v1 -uall
 git -C <worktree> rev-parse --verify HEAD
 git -C <worktree> rev-parse --abbrev-ref HEAD
-git -C <worktree> rev-list --count origin/main..HEAD
+git -C <worktree> rev-list --count <target-ref>..HEAD
 git -C <repo> merge-base --is-ancestor <candidate> <target-ref>
 git -C <repo> worktree prune -n -v
 git -C <worktree> diff --check
@@ -71,7 +71,7 @@ herdr agent list   # inventory only; correlate every entry with the target
 
 When a persisted graph is part of the run, also capture the native `orch_graph_status({ run: <run-id> })` result. The mailbox status and graph result must show no pending ask, active task ownership or unresolved graph node for the target before removal.
 
-For a merged candidate, `<target-ref>` must contain the exact candidate. For a retained or abandoned unmerged candidate, the ancestry check is expected to fail and must be recorded as the reason the branch remains. A failed or ambiguous command blocks cleanup.
+For a merged candidate, `<target-ref>` must contain the exact candidate. The rev-list baseline is the same target ref the candidate is expected to be contained in: `origin/dev` for an integrated task and `origin/main` for the release baseline. `merge-base --is-ancestor` is the authoritative containment proof; the rev-list count only shows what the worktree adds on top of that ref. For a retained or abandoned unmerged candidate, the ancestry check is expected to fail and must be recorded as the reason the branch remains. A failed or ambiguous command blocks cleanup.
 
 Use repository-specific tests and checks from the ticket before the Git checks. `git worktree remove <worktree>` is permitted only after the master has approved the recorded result and only without `--force`.
 

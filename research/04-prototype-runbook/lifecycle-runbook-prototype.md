@@ -113,7 +113,7 @@ The prototype uses the repository's existing state vocabulary; it does not intro
 
 ### 5. Cleanup decision
 
-The cleanup gate is intentionally left for issue #143. Until that decision is recorded, retain the branch and worktree. Never infer cleanup permission from a worker's terminal state, a passing test, or a `READY` report alone.
+The cleanup gate is governed by the #143 decision artifact, `research/04-prototype-runbook/cleanup-gate-decision.md`. Cleanup still requires a recorded master decision; until one exists, retain the branch and worktree. Never infer cleanup permission from a worker's terminal state, a passing test, or a `READY` report alone.
 
 When cleanup is eventually authorized, record the actor, reason, checks, candidate/merge identity, retained branch decision and evidence path before any destructive command. If a check fails or ownership is uncertain, retain the resource and report the blocker.
 
