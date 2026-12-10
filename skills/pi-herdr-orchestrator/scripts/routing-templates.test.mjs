@@ -71,6 +71,10 @@ test("all templates respect the ADR-001 depth cap and the stated launch-budget c
     assert.ok(soft <= hard, entry.id);
     assert.ok(hard <= MAX_AGENT_LAUNCH_BUDGET_HARD, entry.id);
     assert.ok(hard >= entry.roleChain.length, `${entry.id} hard budget covers conditional roles`);
+    const required = entry.roleChain.filter((step) => !step.conditional).length;
+    const conditional = entry.roleChain.length - required;
+    assert.equal(hard, required + conditional + 1, `${entry.id} hard budget follows the header formula`);
+    assert.ok(hard <= Math.min(MAX_AGENT_LAUNCH_BUDGET_HARD, required + conditional + 1), entry.id);
   }
 });
 
@@ -153,4 +157,5 @@ test("non-type labels alongside one type signal do not change the route", () => 
     resolveRouting(["security", "ready-for-agent"]),
     resolveRouting({ type: "Possible security concern" }),
   );
+  assert.equal(resolveRouting([{ name: "type:bug" }]).id, "bug");
 });

@@ -18,6 +18,7 @@
 // Budgets: agentLaunchBudget.hard is the unconditional chain length plus the
 // conditional roles plus one retry allowance; soft is the unconditional
 // chain length. The module-wide hard ceiling is MAX_AGENT_LAUNCH_BUDGET_HARD.
+// A routing.md pointer section is a follow-up, not part of this change.
 
 export const MAX_DEPTH_CAP = 2;
 export const MAX_AGENT_LAUNCH_BUDGET_HARD = 6;
@@ -158,7 +159,7 @@ export const ROUTING_TEMPLATES = deepFreeze({
     maxDepth: 2,
     maxConcurrentAgents: 2,
     expectedAgentLaunches: 3,
-    agentLaunchBudget: { soft: 3, hard: 5 },
+    agentLaunchBudget: { soft: 3, hard: 4 },
   }),
   release: template({
     id: "release",
@@ -202,7 +203,15 @@ function collectSignals(input) {
     return { explicit: [input], labels: [] };
   }
   if (Array.isArray(input)) {
-    return { explicit: [], labels: input.filter((signal) => typeof signal === "string") };
+    const labels = [];
+    for (const signal of input) {
+      if (typeof signal === "string") {
+        labels.push(signal);
+      } else if (signal !== null && typeof signal === "object" && typeof signal.name === "string") {
+        labels.push(signal.name);
+      }
+    }
+    return { explicit: [], labels };
   }
   if (input === null || typeof input !== "object") {
     return { explicit: [], labels: [] };
