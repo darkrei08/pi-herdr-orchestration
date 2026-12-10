@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-12-10
+
+### Added
+
+- **Per-tool-call timing (`execution-graph.mjs`)**: worker nodes project `toolCallTimings` (`toolCallId`, `durationMs`, optional `isError`) from `pi-workflows:tool-timing` transcript entries exposed as `transcripts[agentId]`, joined fail-closed by run, agent transcript and tool-call id. Malformed, negative, timestamp-inconsistent, duplicated, name-mismatched and unmatched entries are dropped, and a call without a unique match exposes no timing field at all: an unknown duration is never rendered as `0` or `null`. `toolCalls` stays exactly the persisted `{id, name, state}` projection, so no field is fabricated onto the `AgentRecord`. Refs #267.
+- **Herdsman boundary policy (`docs/pi-herdsman-boundary.md`)**: records the Herdsman control-plane boundary as repository policy (forbidden registrations and actions, run-id isolation, the task mailbox collision failure, a decision table), linked from `AGENTS.md`. Refs #264.
+- **Lifecycle and cleanup research (`research/lifecycle-model/FINDINGS.md`, `research/worktree-cleanup/FINDINGS.md`, `research/04-prototype-runbook/lifecycle-runbook-prototype.md`, `research/04-prototype-runbook/cleanup-gate-decision.md`)**: the reviewed lifecycle and cleanup contracts for the #138 map (#142, #143), with their base refs aligned to `origin/dev`.
+
+### Documentation
+
+- **Work-completion rules (`references/quality.md`, `references/reporting.md`)**: the two references now own three work-completion rules (probe before declaring blocked, reply hygiene, end-to-end change completion), with a doc-contract test; a fourth rule was discarded as already owned. Refs #248.
+
 ## [1.10.0] - 2026-12-09
 
 ### Added
