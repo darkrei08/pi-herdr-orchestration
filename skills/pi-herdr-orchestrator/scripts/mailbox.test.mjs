@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { classify, classifyLiveness, storeEvidence, readEvidence, deriveLifecycle, fileFor, history, historyRow, parse, report, ask, reply, runDir, validateEvidenceBinding, notifyAgent, readReports, latestReport, STATES, LIFECYCLE_STATES } from "./mailbox.mjs";
 import { withLock } from "./lock.mjs";
+import { canonicalPath } from "../../../scripts/worktree-factory.mjs";
 import { createGraphState, loadGraphState, persistGraphState } from "./graph-supervisor.mjs";
 
 const now = Date.parse("2026-10-09T12:00:00Z");
@@ -1776,6 +1777,11 @@ test("extension orch_loop_step reads advisory lessons without changing the decis
   }
 });
 
+// Git prints the resolved long path (forward slashes on Windows), while
+// mkdtemp keeps the input spelling, which can be an 8.3 short name there.
+// Resolve natively before applying the shared canonical comparison form.
+const canonicalWorktree = (value) => canonicalPath(realpathSync.native(value));
+
 function historyGit(cwd, ...args) {
   const result = spawnSync("git", args, { cwd, encoding: "utf8" });
   assert.equal(result.status, 0, `git ${args.join(" ")}: ${result.stderr}`);
@@ -1834,7 +1840,7 @@ test("history joins run entries with worktree, upstream state, checks and eviden
     const [event, , closed] = result.entries;
     assert.equal(event.source, "event");
     assert.equal(closed.source, "record");
-    assert.equal(closed.worktree, realpathSync(fixture.worktree));
+    assert.equal(canonicalWorktree(closed.worktree), canonicalWorktree(fixture.worktree));
     assert.equal(closed.worktree_state, "present");
     assert.equal(closed.branch, "ticket/247-history");
     assert.equal(closed.upstream, "main");
@@ -1850,7 +1856,7 @@ test("history joins run entries with worktree, upstream state, checks and eviden
     const filtered = history({ dir: fixture.runDir, run: "run-a", root: fixture.repo, task: "I#248" });
     assert.deepEqual(filtered.entries.map((entry) => entry.task), ["I#248"]);
     const display = historyRow(closed);
-    assert.equal(display.worktree, realpathSync(fixture.worktree));
+    assert.equal(canonicalWorktree(display.worktree), canonicalWorktree(fixture.worktree));
     assert.equal(display.upstream, "main +1/-0");
     assert.equal(display.checks, "unit=PASS");
     assert.equal(display.evidence, `ref:sha256:${fixture.evidence}`);
@@ -1865,7 +1871,7 @@ test("history joins run entries with worktree, upstream state, checks and eviden
     assert.deepEqual(JSON.parse(json.stdout), result);
     const text = cli([]);
     assert.equal(text.status, 0, text.stderr);
-    for (const expected of [realpathSync(fixture.worktree), "ticket/247-history", "main +1/-0", "unit=PASS", `ref:sha256:${fixture.evidence}`]) {
+    for (const expected of [closed.worktree, "ticket/247-history", "main +1/-0", "unit=PASS", `ref:sha256:${fixture.evidence}`]) {
       assert.ok(text.stdout.includes(expected), `text listing is missing ${expected}`);
     }
   } finally {
