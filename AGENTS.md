@@ -7,6 +7,7 @@
 - Run the documented checks relevant to each change and report blocked checks honestly.
 - Do not commit, push, merge, or publish without explicit authorization.
 - Only `pi-extensible-workflows` (the `workflow` tool), `pi-ext-roles` roles and this package's control plane delegate. `pi-herdsman` agent tools and `gentle-ai` delegation are outside the supported path.
+- Herdsman/run boundary: [docs/pi-herdsman-boundary.md](docs/pi-herdsman-boundary.md) states which Herdsman-managed Leads may take part in a run.
 
 ## Deferred publication
 
