@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { assertLiveAgentCapabilities, assertWorktreeCapability, inspectLiveAgentCapabilities, inspectWorktreeCapability } from "./capability-preflight.mjs";
+import { assertLiveAgentCapabilities, assertWorktreeCapability, assertWorktreeOption, inspectLiveAgentCapabilities, inspectWorktreeCapability, inspectWorktreeOption } from "./capability-preflight.mjs";
 
 function context(overrides = {}) {
   return {
@@ -116,34 +116,61 @@ test("fails closed when design-taste is requested but unavailable live", () => {
   );
 });
 
-test("accepts withWorktree as a direct top-level call without script tools", () => {
-  const report = assertWorktreeCapability({ requested: true, layer: "top-level" });
+test("accepts a direct top-level call without script tools", () => {
+  const report = assertWorktreeCapability({ requested: true, layer: "top-level", callForm: "direct" });
   assert.equal(report.status, "supported");
   assert.deepEqual(report.problems, []);
 });
 
 test("rejects withWorktree from a subagent script before launch, naming the layer and the alternative", () => {
-  const report = inspectWorktreeCapability({ requested: true, layer: "subagent" });
+  const report = inspectWorktreeCapability({ requested: true, layer: "subagent", callForm: "direct" });
   assert.equal(report.status, "unsupported");
   assert.deepEqual(report.problems.map((problem) => problem.kind), ["layer"]);
   assert.throws(
-    () => assertWorktreeCapability({ requested: true, layer: "subagent" }),
+    () => assertWorktreeCapability({ requested: true, layer: "subagent", callForm: "direct" }),
     /withWorktree from a subagent script is rejected by the runtime with INVALID_METADATA.*herdr worktree create --base dev/,
   );
 });
 
+test("fails closed when the layer or the call form is not stated", () => {
+  const report = inspectWorktreeCapability({ requested: true });
+  assert.equal(report.status, "unsupported");
+  assert.deepEqual(report.problems.map((problem) => problem.kind), ["layer", "call-form"]);
+  assert.match(report.problems[0].message, /from a unknown script/);
+  assert.match(report.problems[1].message, /called as unknown/);
+});
+
+test("rejects an aliased or indirect withWorktree call", () => {
+  for (const callForm of ["alias", "indirect"]) {
+    assert.throws(
+      () => assertWorktreeCapability({ requested: true, layer: "top-level", callForm }),
+      new RegExp(`withWorktree called as ${callForm} is rejected by the runtime with INVALID_METADATA`),
+    );
+  }
+});
+
 test("rejects withWorktree when the scoped step needs script tools", () => {
-  const report = inspectWorktreeCapability({ requested: true, layer: "top-level", usesScriptTools: true });
+  const report = inspectWorktreeCapability({ requested: true, layer: "top-level", callForm: "direct", usesScriptTools: true });
   assert.equal(report.status, "unsupported");
   assert.deepEqual(report.problems.map((problem) => problem.kind), ["script-tools"]);
   assert.throws(
-    () => assertWorktreeCapability({ requested: true, layer: "top-level", usesScriptTools: true }),
+    () => assertWorktreeCapability({ requested: true, layer: "top-level", callForm: "direct", usesScriptTools: true }),
     /tools\.\* calls are unavailable inside withWorktree/,
   );
 });
 
-test("reports both worktree problems at once and stays silent when not requested", () => {
-  const both = inspectWorktreeCapability({ requested: true, layer: "subagent", usesScriptTools: true });
-  assert.deepEqual(both.problems.map((problem) => problem.kind), ["layer", "script-tools"]);
-  assert.deepEqual(inspectWorktreeCapability(), { status: "not-requested", layer: "top-level", problems: [] });
+test("reports every worktree problem at once and stays silent when not requested", () => {
+  const both = inspectWorktreeCapability({ requested: true, layer: "subagent", callForm: "alias", usesScriptTools: true });
+  assert.deepEqual(both.problems.map((problem) => problem.kind), ["layer", "call-form", "script-tools"]);
+  assert.deepEqual(inspectWorktreeCapability(), { status: "not-requested", layer: null, problems: [] });
+});
+
+test("rejects a worktree passed as an agent option instead of a scope", () => {
+  assert.equal(inspectWorktreeOption({}), null);
+  assert.equal(inspectWorktreeOption({ label: "#1 [I#42]" }), null);
+  const problem = inspectWorktreeOption({ worktree: "issue-42" });
+  assert.equal(problem.kind, "worktree-option");
+  assert.match(problem.message, /ignored by the runtime and shares the caller checkout/);
+  assert.match(problem.message, /withWorktree\(name, callback\)/);
+  assert.throws(() => assertWorktreeOption({ worktree: "issue-42" }), /Worktree dispatch unsupported before launch/);
 });

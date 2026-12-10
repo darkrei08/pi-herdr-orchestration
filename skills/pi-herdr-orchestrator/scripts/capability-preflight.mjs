@@ -54,13 +54,22 @@ export function inspectLiveAgentCapabilities({ configuration, context, roleHookA
   };
 }
 
-export function inspectWorktreeCapability({ requested = false, layer = "top-level", usesScriptTools = false } = {}) {
-  if (!requested) return { status: "not-requested", layer, problems: [] };
+const WORKTREE_LAYERS = new Set(["top-level"]);
+const WORKTREE_CALL_FORMS = new Set(["direct"]);
+
+export function inspectWorktreeCapability({ requested = false, layer, callForm, usesScriptTools = false } = {}) {
+  if (!requested) return { status: "not-requested", layer: layer ?? null, problems: [] };
   const problems = [];
-  if (layer !== "top-level") {
+  if (!WORKTREE_LAYERS.has(layer)) {
     problems.push({
       kind: "layer",
-      message: `withWorktree from a ${layer} script is rejected by the runtime with INVALID_METADATA: only a direct call in the top-level workflow script is supported. Create the worktree with \`herdr worktree create --base dev\` and pass it as the tab working directory.`,
+      message: `withWorktree from a ${layer ?? "unknown"} script is rejected by the runtime with INVALID_METADATA: only a direct call in the top-level workflow script is supported. Create the worktree with \`herdr worktree create --base dev\` and pass it as the tab working directory.`,
+    });
+  }
+  if (!WORKTREE_CALL_FORMS.has(callForm)) {
+    problems.push({
+      kind: "call-form",
+      message: `withWorktree called as ${callForm ?? "unknown"} is rejected by the runtime with INVALID_METADATA: aliases and indirect calls are unsupported, so call withWorktree(...) directly in the workflow script.`,
     });
   }
   if (usesScriptTools) {
@@ -70,6 +79,20 @@ export function inspectWorktreeCapability({ requested = false, layer = "top-leve
     });
   }
   return { status: problems.length === 0 ? "supported" : "unsupported", layer, problems };
+}
+
+export function inspectWorktreeOption(options = {}) {
+  if (options.worktree === undefined) return null;
+  return {
+    kind: "worktree-option",
+    message: "a `worktree` agent option is ignored by the runtime and shares the caller checkout: use a direct top-level withWorktree(name, callback) scope, or create the worktree with `herdr worktree create --base dev` and pass it as the tab working directory.",
+  };
+}
+
+export function assertWorktreeOption(options) {
+  const problem = inspectWorktreeOption(options);
+  if (problem) throw new Error(`Worktree dispatch unsupported before launch: ${problem.message}`);
+  return null;
 }
 
 export function assertWorktreeCapability(input) {
