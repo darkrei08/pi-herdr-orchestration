@@ -2,6 +2,12 @@
 
 Report decisions and evidence, not agent transcripts.
 
+## Reply hygiene
+
+Owns: the shape of a user-visible reply.
+
+The reply is plain prose or Markdown describing the outcome. Never paste tool-call syntax (XML/DSML tags, invoke/parameter blocks, JSON tool payloads) into it: tools are invoked only through the harness, and their results are reported as decisions and evidence.
+
 ## Dashboard
 
 Keep one concise table in the master context or an authorized artifact, refreshed after every state change:
