@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { assertLiveAgentCapabilities } from "../skills/pi-herdr-orchestrator/scripts/capability-preflight.mjs";
+import { assertLiveAgentCapabilities, assertWorktreeOption } from "../skills/pi-herdr-orchestrator/scripts/capability-preflight.mjs";
 
 const REGISTRY_SPECIFIER = "pi-extensible-workflows/registry";
 
@@ -45,6 +45,9 @@ export default async function registerCapabilityPreflight(dependencies = {}) {
       capabilityPreflight: {
         priority: Number.MAX_SAFE_INTEGER,
         prepare(configuration, context) {
+          // A `worktree` agent option is ignored by the runtime, so two "isolated"
+          // children would silently share the caller checkout. Reject before launch.
+          assertWorktreeOption(context.options);
           assertLiveAgentCapabilities({
             configuration,
             context,

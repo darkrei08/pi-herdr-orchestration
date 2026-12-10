@@ -52,6 +52,48 @@ test("propagates a failure that is not a missing module", async () => {
   );
 });
 
+function preparationContext(overrides = {}) {
+  return {
+    options: {},
+    cwd: "/repo",
+    projectCwd: "/repo",
+    agentDir: "/home/user/.pi",
+    projectTrusted: true,
+    defaults: { model: { provider: "provider", model: "root-model" } },
+    capabilities: { tools: [], skills: [], extensions: [] },
+    knownModels: new Set(["provider/root-model"]),
+    availableModels: new Set(["provider/root-model"]),
+    signal: new AbortController().signal,
+    mode: "execution",
+    ...overrides,
+  };
+}
+
+async function registeredPrepare() {
+  const state = fakeRegistry();
+  await registerCapabilityPreflight({
+    resolveModule: () => "file:///installed/pi-extensible-workflows/dist/src/index.js",
+    importModule: async () => state.registry,
+  });
+  return state.entry.agentPreparationHooks.capabilityPreflight.prepare;
+}
+
+test("rejects a worktree agent option in the real preparation hook before any launch", async () => {
+  const prepare = await registeredPrepare();
+  let launches = 0;
+  const dispatch = () => {
+    prepare({ skills: ["!*"], extensions: ["!*"] }, preparationContext({ options: { worktree: "issue-42" } }));
+    launches += 1;
+  };
+  assert.throws(dispatch, /Worktree dispatch unsupported before launch: a `worktree` agent option is ignored by the runtime/);
+  assert.equal(launches, 0);
+});
+
+test("accepts an agent inside a real withWorktree scope, where cwd differs from the project root", async () => {
+  const prepare = await registeredPrepare();
+  assert.doesNotThrow(() => prepare({ skills: ["!*"], extensions: ["!*"] }, preparationContext({ cwd: "/repo/.worktrees/issue-42", projectCwd: "/repo" })));
+});
+
 test("registers the capability hook when the registry is available", async () => {
   const state = fakeRegistry();
   await registerCapabilityPreflight({
