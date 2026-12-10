@@ -15,6 +15,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { withLock } from "./lock.mjs";
 import { buildReviewScope, verifyFindings } from "./review-contract.mjs";
+import { parseWorktreeEntries } from "../../../scripts/worktree-factory.mjs";
 
 export const STATES = ["ASSIGNED", "WORKING", "READY", "DEVELOPMENT", "BLOCKED", "FAILED", "CLOSED"];
 export const LIFECYCLE_STATES = ["pending", "running", "ready", "blocked", "failed", "closed"];
@@ -704,6 +705,11 @@ export function parse(argv) {
   const opts = { check: [], risk: [] };
   for (let i = 0; i < argv.length; i++) {
     const key = argv[i].replace(/^--/, "");
+    const next = argv[i + 1];
+    if (key === "json" && (next === undefined || next.startsWith("--"))) {
+      opts.json = "true";
+      continue;
+    }
     const value = argv[++i];
     if (value === undefined) throw new Error(`missing value for ${argv[i - 1]}`);
     if (key === "check" || key === "checks") opts.check.push(value);
@@ -1255,11 +1261,167 @@ export function status(opts) {
   process.stdout.write(`${open ? `${open} task(s) need master action` : "all tasks on track or closed"}\n`);
 }
 
+function gitOutput(root, args) {
+  const result = spawnSync("git", args, { cwd: root, encoding: "utf8", maxBuffer: GIT_MAX_BUFFER });
+  return result.status === 0 ? result.stdout.trim() : null;
+}
+
+function readEvents(directory, task) {
+  const file = join(directory, "events.jsonl");
+  if (!existsSync(file)) return [];
+  return readFileSync(file, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+    .filter((event) => typeof event?.task === "string" && (!task || event.task === task));
+}
+
+// Every persisted entry of a run: each events.jsonl snapshot plus the latest
+// task record when events.jsonl does not already contain it.
+function runEntries(directory, task) {
+  const events = readEvents(directory, task);
+  const seen = new Map();
+  for (const event of events) {
+    if (!seen.has(event.task)) seen.set(event.task, new Set());
+    for (const id of [event.message_id, ...(event.message_ids ?? [])]) {
+      if (id) seen.get(event.task).add(id);
+    }
+  }
+  const records = readReports(directory)
+    .filter((record) => !task || record.task === task)
+    .filter((record) => !seen.get(record.task)?.has(record.message_id));
+  return [...events, ...records].sort((left, right) =>
+    String(left.updated_at).localeCompare(String(right.updated_at))
+    || String(left.task).localeCompare(String(right.task))
+    || (left.seq ?? 0) - (right.seq ?? 0));
+}
+
+function worktreeBranches(root) {
+  const listing = gitOutput(root, ["worktree", "list", "--porcelain"]);
+  if (listing === null) return null;
+  return new Map(parseWorktreeEntries(listing).filter((entry) => entry.branch).map((entry) => [entry.branch, entry.path]));
+}
+
+// Cached Git lookups: every entry of a run repeats the same branch.
+function gitRefs(root) {
+  const commits = new Map();
+  const upstreams = new Map();
+  const counts = new Map();
+  const exists = (ref) => {
+    if (!ref) return false;
+    if (!commits.has(ref)) commits.set(ref, gitOutput(root, ["rev-parse", "--verify", `${ref}^{commit}`]) !== null);
+    return commits.get(ref);
+  };
+  const upstreamOf = (ref) => {
+    if (!upstreams.has(ref)) {
+      upstreams.set(ref, exists(ref) ? gitOutput(root, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", `${ref}@{upstream}`]) : null);
+    }
+    return upstreams.get(ref);
+  };
+  const aheadBehind = (base, ref) => {
+    const key = `${base}\0${ref}`;
+    if (!counts.has(key)) {
+      const value = exists(base) && exists(ref) ? gitOutput(root, ["rev-list", "--left-right", "--count", `${base}...${ref}`]) : null;
+      const [behind, ahead] = value ? value.split(/\s+/).map(Number) : [null, null];
+      counts.set(key, { ahead, behind });
+    }
+    return counts.get(key);
+  };
+  return { exists, upstreamOf, aheadBehind };
+}
+
+function historyEntry(entry, { repository, worktrees, refs }) {
+  const branch = entry.branch ?? null;
+  const candidate = entry.candidate ?? null;
+  const worktree = branch ? worktrees?.get(branch) ?? null : null;
+  const branchState = !branch || !repository ? "unknown" : refs.exists(branch) ? "present" : "missing";
+  const upstream = branchState === "present" ? refs.upstreamOf(branch) : null;
+  let upstreamState = "unknown";
+  let ahead = null;
+  let behind = null;
+  if (branchState === "present") {
+    if (!upstream) {
+      upstreamState = "no-upstream";
+    } else if (!refs.exists(upstream)) {
+      upstreamState = "gone";
+    } else {
+      ({ ahead, behind } = refs.aheadBehind(upstream, branch));
+      upstreamState = ahead === null ? "unknown" : "tracking";
+    }
+  }
+  const candidateState = !candidate || !repository ? "unknown" : refs.exists(candidate) ? "present" : "missing";
+  const base = upstream && refs.exists(upstream) ? upstream : branchState === "present" ? branch : null;
+  const candidateCounts = candidateState === "present" ? refs.aheadBehind(base, candidate) : { ahead: null, behind: null };
+  return {
+    task: entry.task,
+    seq: entry.seq ?? null,
+    state: entry.state ?? null,
+    lifecycle: entry.lifecycle ?? deriveLifecycle(entry.state),
+    updated_at: entry.updated_at ?? null,
+    source: entry.event_id ? "event" : "record",
+    branch,
+    candidate,
+    worktree,
+    worktree_state: !branch ? "unknown" : worktree ? "present" : repository ? "missing" : "unknown",
+    branch_state: branchState,
+    upstream,
+    upstream_state: upstreamState,
+    ahead,
+    behind,
+    candidate_state: candidateState,
+    candidate_ahead: candidateCounts.ahead,
+    candidate_behind: candidateCounts.behind,
+    checks: Array.isArray(entry.checks) ? entry.checks : [],
+    evidence: entry.evidence_ref ?? null,
+  };
+}
+
+// Read-only join of a run's mailbox entries with the Git worktree inventory.
+// A removed worktree, a deleted branch or a missing repository root is a
+// rendered state, never an error.
+export function history(opts = {}) {
+  const dir = runDir(opts);
+  const root = resolve(opts.root ?? process.cwd());
+  const worktrees = worktreeBranches(root);
+  const refs = gitRefs(root);
+  const entries = runEntries(dir, opts.task)
+    .map((entry) => historyEntry(entry, { repository: worktrees !== null, worktrees, refs }));
+  return { run: opts.run ?? process.env.ORCH_RUN ?? null, dir, root, entries };
+}
+
+export function historyRow(entry) {
+  const upstream = entry.upstream_state === "tracking"
+    ? `${entry.upstream} +${entry.ahead}/-${entry.behind}`
+    : entry.upstream_state;
+  const candidate = entry.candidate
+    ? `${entry.candidate.slice(0, 12)} ${entry.candidate_state}${entry.candidate_ahead === null ? "" : ` +${entry.candidate_ahead}/-${entry.candidate_behind}`}`
+    : "-";
+  return {
+    task: entry.task,
+    seq: entry.seq ?? "-",
+    state: entry.state ?? "-",
+    lifecycle: entry.lifecycle,
+    updated_at: entry.updated_at ?? "-",
+    worktree: entry.worktree ?? `(${entry.worktree_state})`,
+    branch: entry.branch ?? "-",
+    upstream,
+    candidate,
+    checks: entry.checks.map(({ name, status }) => `${name}=${status}`).join(",") || "-",
+    evidence: entry.evidence ?? "-",
+  };
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const [cmd, ...rest] = process.argv.slice(2);
   try {
     if (cmd === "report") report(parse(rest));
     else if (cmd === "status") status(parse(rest));
+    else if (cmd === "history") {
+      const opts = parse(rest);
+      const result = history(opts);
+      if (opts.json === "true") process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+      else console.table(result.entries.map(historyRow));
+    }
     else if (cmd === "ask") ask(parse(rest));
     else if (cmd === "reply") reply(parse(rest));
     else if (cmd === "evidence") {
@@ -1269,7 +1431,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       else if (opts.content) process.stdout.write(`${storeEvidence(dir, opts.content)}\n`);
       else throw new Error("--ref or --content required for evidence command");
     }
-    else throw new Error("usage: mailbox.mjs report|status|ask|reply|evidence --run R [...]");
+    else throw new Error("usage: mailbox.mjs report|status|history|ask|reply|evidence --run R [...]");
   } catch (err) {
     console.error(err.message);
     process.exit(2);

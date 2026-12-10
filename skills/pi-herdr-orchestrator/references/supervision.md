@@ -122,6 +122,7 @@ The mailbox is the durable receive path; Herdr prompts are only best-effort wake
 The master does not end its turn after dispatch. Repeat until every task is `CLOSED` or explicitly escalated to the user:
 
 1. `node mailbox.mjs status --run R` (adds `--stale-min N`, default 10, and `--json true` for scripts). It joins mailbox reports with live `herdr agent list`.
+   For the full picture of a run, `node mailbox.mjs history --run R [--task T] [--json]` lists every mailbox entry joined with its worktree path, branch ahead/behind and upstream state, checks and evidence ref; a removed worktree renders as `missing`.
 2. Act on each flag:
 
 | Flag | Meaning | Action |
