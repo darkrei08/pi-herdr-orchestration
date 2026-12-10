@@ -23,6 +23,7 @@ agents/gga-pi.local/
 opencode.json
 .gentle-ai-default-agent.json
 graphify-out/
+.archify/
 
 # Rust build output
 target/

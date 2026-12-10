@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Documentation
+
+- **Archify architecture diagram (`docs/archify/pi-herdr-orchestration.svg`)**: the README intro now shows an [Archify](https://github.com/tt-a1i/archify)-generated architecture diagram (Master control plane, Department Chiefs, PiWorkflow scheduler, Workers in isolated worktrees, mailbox evidence, integration gate) exported as a static SVG for the README.
+
 ## [1.11.0] - 2026-12-10
 
 ### Added
