@@ -187,7 +187,10 @@ function decodeToolTiming(value) {
   const completedAt = finiteNumber(data.completedAt);
   if (data.startedAt !== undefined && startedAt === undefined) return undefined;
   if (data.completedAt !== undefined && completedAt === undefined) return undefined;
-  if (startedAt !== undefined && completedAt !== undefined && durationMs !== Math.max(0, completedAt - startedAt)) return undefined;
+  if (startedAt !== undefined && completedAt !== undefined) {
+    if (completedAt < startedAt) return undefined;
+    if (durationMs !== completedAt - startedAt) return undefined;
+  }
   return {
     toolCallId,
     durationMs,

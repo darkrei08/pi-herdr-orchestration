@@ -421,6 +421,19 @@ test("exposes no timing field when no timing record matches", () => {
   assert.equal("durationMs" in worker.toolCalls[0], false);
 });
 
+test("rejects a timing record whose completion precedes its start", () => {
+  const graph = buildExecutionGraph({
+    trajectory: { runs: [{
+      run: { id: "run-1", agents: [{ id: "agent-1", name: "worker", toolCalls: [{ id: "tc-reversed", name: "read", state: "completed" }] }] },
+      transcripts: { "agent-1": [timingEntry({ toolCallId: "tc-reversed", toolName: "read", startedAt: 10, completedAt: 0, durationMs: 0 })] },
+    }] },
+  });
+
+  const worker = workerNode(graph);
+  assert.equal("toolCallTimings" in worker, false);
+  assert.equal("durationMs" in worker.toolCalls[0], false);
+});
+
 test("never reads a tool-call property that decodeAgentToolCall does not emit", () => {
   const fields = new Set(["id", "name", "state"]);
   const strictCall = (call) => new Proxy(call, {
