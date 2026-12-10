@@ -13,7 +13,7 @@ Show the smallest reviewable path from ticket assignment to an isolated implemen
 Ticket assigned
     |
     v
-Select dependencies and verified base (origin/main)
+Select dependencies and verified base (origin/dev)
     |
     v
 Reserve one branch + one worktree + one task session
@@ -61,10 +61,10 @@ Retain for more work              Authorized integration
 Record the ticket, dependencies, verified base, owner, branch and worktree path. Confirm that the base resolves, reserve the new worktree, then verify its initial cleanliness:
 
 ```bash
-git rev-parse --verify origin/main
+git rev-parse --verify origin/dev
 git worktree list --porcelain
 test ! -e <worktree>
-git worktree add -b <branch> <worktree> origin/main
+git worktree add -b <branch> <worktree> origin/dev
 git -C <worktree> status --porcelain=v1 -uall
 ```
 
@@ -91,7 +91,7 @@ Run the checks required by the ticket and record their exact results. The common
 ```bash
 git -C <worktree> status --porcelain=v1 -uall
 git -C <worktree> rev-parse --verify HEAD
-git -C <worktree> rev-list --count origin/main..HEAD
+git -C <worktree> rev-list --count origin/dev..HEAD
 git -C <worktree> diff --check
 git -C <worktree> add -- <changed files>
 git -C <worktree> diff --cached --check

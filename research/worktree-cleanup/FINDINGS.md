@@ -18,11 +18,11 @@ Scope: Wayfinder ticket [Which safe branch and worktree cleanup commands and pre
 - slug regex `/^[a-z0-9][a-z0-9-]{0,47}$/`;
 - branch `worktree/<slug>`;
 - path `<repoRoot>/.worktrees/<slug>`;
-- Git arguments `["worktree", "add", "-b", branch, path, base]`, with `base` defaulting to `origin/main`.
+- Git arguments `["worktree", "add", "-b", branch, path, base]`, with `base` defaulting to `origin/dev`.
 
 `scripts/worktree-factory.mjs:22-31` runs `git -C <root> rev-parse --verify <base>` before `git -C <root> worktree add -b ...`; if the base ref cannot be resolved, `execFileSync` throws and creation stops. `scripts/worktree-factory.mjs:32` implements `audit` as `git -C <root> worktree list --porcelain`. `scripts/worktree-factory.test.mjs:9-26` asserts the exact planned arguments, rejects `../escape` and `bad slug`, and tests the removal predicate.
 
-`docs/worktree-factory.md:16-21` documents `npm run worktree:create -- runtime-fix` and states that the script verifies the base ref and delegates to `git worktree add -b ... origin/main`. A related fixture, `scripts/isolated-commit-fixture.mjs:25-49`, reuses `buildWorktreePlan` to create a candidate worktree from a fixed baseline while the root stays dirty; `scripts/isolated-commit-fixture.test.mjs:24-43` verifies branch, clean status, one commit ahead, changed files, commit identity and unchanged root bytes.
+`docs/worktree-factory.md:16-21` documents `npm run worktree:create -- runtime-fix` and states that the script verifies the base ref and delegates to `git worktree add -b ... origin/dev`. A related fixture, `scripts/isolated-commit-fixture.mjs:25-49`, reuses `buildWorktreePlan` to create a candidate worktree from a fixed baseline while the root stays dirty; `scripts/isolated-commit-fixture.test.mjs:24-43` verifies branch, clean status, one commit ahead, changed files, commit identity and unchanged root bytes.
 
 ### No cleanup script exists
 
@@ -42,11 +42,11 @@ One stale description exists: `reports/2026-11-22-fast-anything-scan.md:54` says
 
 | Command | Preconditions | Documented failure modes |
 | --- | --- | --- |
-| `git -C <repo> worktree add -b <branch> <path> origin/main` | `origin/main` resolves to a commit-ish; `<branch>` does not exist; `<path>` is not already registered | Invalid start point; branch already exists; path already assigned; stale missing-worktree metadata may require `prune`/`repair` |
-| `git -C <repo> worktree add -f -b <branch> <path> origin/main` | Same, with `--force` overriding duplicate-branch/stale-path safeguards | Can override safeguards; does not by itself remove dirty files |
-| `git -C <path> checkout -b <branch> origin/main` | Existing worktree; branch name absent; start point resolves | Branch exists; local changes conflict; branch checked out in another worktree unless `--ignore-other-worktrees` |
-| `git -C <path> switch -c <branch> origin/main` | Same as `checkout -b`; Git >= 2.23 | Failed checkout caused by local changes or another worktree does not create/reset the branch |
-| `git -C <path> checkout -B <branch> origin/main` | Branch may exist and is reset to `origin/main` | Refuses reset when the branch is checked out in another linked worktree unless forced/ignored |
+| `git -C <repo> worktree add -b <branch> <path> origin/dev` | `origin/dev` resolves to a commit-ish; `<branch>` does not exist; `<path>` is not already registered | Invalid start point; branch already exists; path already assigned; stale missing-worktree metadata may require `prune`/`repair` |
+| `git -C <repo> worktree add -f -b <branch> <path> origin/dev` | Same, with `--force` overriding duplicate-branch/stale-path safeguards | Can override safeguards; does not by itself remove dirty files |
+| `git -C <path> checkout -b <branch> origin/dev` | Existing worktree; branch name absent; start point resolves | Branch exists; local changes conflict; branch checked out in another worktree unless `--ignore-other-worktrees` |
+| `git -C <path> switch -c <branch> origin/dev` | Same as `checkout -b`; Git >= 2.23 | Failed checkout caused by local changes or another worktree does not create/reset the branch |
+| `git -C <path> checkout -B <branch> origin/dev` | Branch may exist and is reset to `origin/dev` | Refuses reset when the branch is checked out in another linked worktree unless forced/ignored |
 
 Only `git worktree add` creates a linked worktree; `checkout` and `switch` create or switch branches inside an existing worktree.
 
@@ -97,7 +97,7 @@ Remote deletion can fail because the remote is unreachable, authentication or pe
 
 These are repository-documented constraints, recorded as facts rather than adopted as decisions:
 
-- `docs/worktree-factory.md:3-5`: use `origin/main` as the baseline; local `main` was observed stale, so do not branch from it until deliberately reconciled.
+- `docs/worktree-factory.md:3-5`: task worktrees start from `origin/dev`, the shared integration baseline; never branch from a local `dev` or `main`, which may be stale.
 - `docs/worktree-factory.md:7-12`: one ticket/agent session gets one `worktree/<slug>` branch, one `.worktrees/<slug>` directory and one session; create it before the first write; “Never write into the root worktree or into another agent's worktree.”
 - `docs/worktree-factory.md:25-30`: before merge or discard, run relevant tests, `git diff --check` and repository checks from inside the worktree; commit the reviewable unit; confirm the branch is pushed or every commit is contained in `origin/main`; remove a worktree only when it is clean, has zero commits ahead of `origin/main`, is an ancestor of `origin/main` and is not referenced by live configuration; use `git worktree remove <path>` without `--force`; keep the branch when in doubt, because deletion of branches with unique commits is out of scope. Worktrees referenced by `/root/.pi/agent/settings.json` are active installations, not disposable.
 - `docs/worktree-factory.md:34-38`: audit with `npm run worktree:audit` (`git worktree list --porcelain`), then check `git status --porcelain` and `git rev-list --count origin/main..HEAD` for each path.
