@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { parseEngramIdentity, report, storeEvidence, validateEvidenceBinding, verifyBindingChain } from "./mailbox.mjs";
+import { parseEngramIdentity, createMailboxSupervisor, storeEvidence, validateEvidenceBinding, verifyBindingChain } from "./mailbox.mjs";
 import { buildReviewScope } from "./review-contract.mjs";
 
 const PROFILE_PATH = "skills/pi-herdr-orchestrator/reviewer-profile.gga";
@@ -81,16 +81,16 @@ test("config digest binds the repository-tracked reviewer profile", () => {
       checks: ["unit=PASS"],
       required_checks: ["unit"],
       evidence_binding: binding,
-      providerVerifier: () => ({ status: "verified" }),
       silent: true,
       nonBlocking: true,
     };
     process.chdir(root);
-    assert.equal(report(options).state, "READY");
+    const supervisorReport = createMailboxSupervisor({ providerVerifier: () => ({ status: "verified" }) }).report;
+    assert.equal(supervisorReport(options).state, "READY");
 
     const agentsOnly = makeReview(root, task, candidate, false);
     agentsOnly.ref = storeEvidence(dir, JSON.stringify(agentsOnly));
-    assert.equal(report({ ...options, evidence_binding: { ...binding, review: agentsOnly } }).state, "BLOCKED");
+    assert.equal(supervisorReport({ ...options, evidence_binding: { ...binding, review: agentsOnly } }).state, "BLOCKED");
   } finally {
     cleanupScratch(previousCwd, root, dir);
   }
@@ -203,7 +203,8 @@ test("the mailbox records the supplied scope digest in the persisted evidence bi
     memory.receipt = storeEvidence(dir, JSON.stringify(memory));
     const binding = { task, run: "run-test", candidate, review, memory };
     process.chdir(root);
-    const entry = report({
+    const supervisorReport = createMailboxSupervisor({ providerVerifier: () => ({ status: "verified" }) }).report;
+    const entry = supervisorReport({
       dir,
       run: "run-test",
       task,
@@ -213,7 +214,6 @@ test("the mailbox records the supplied scope digest in the persisted evidence bi
       checks: ["unit=PASS"],
       required_checks: ["unit"],
       evidence_binding: binding,
-      providerVerifier: () => ({ status: "verified" }),
       silent: true,
       nonBlocking: true,
     });

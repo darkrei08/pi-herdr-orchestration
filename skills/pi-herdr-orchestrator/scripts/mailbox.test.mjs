@@ -6,7 +6,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathS
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { classify, classifyLiveness, storeEvidence, readEvidence, deriveLifecycle, fileFor, history, historyRow, parse, report, ask, reply, runDir, validateEvidenceBinding, notifyAgent, readReports, latestReport, STATES, LIFECYCLE_STATES } from "./mailbox.mjs";
+import { classify, classifyLiveness, storeEvidence, readEvidence, deriveLifecycle, fileFor, history, historyRow, parse, report, ask, reply, runDir, validateEvidenceBinding, createMailboxSupervisor, resolvePinnedVerifierCommands, notifyAgent, readReports, latestReport, STATES, LIFECYCLE_STATES } from "./mailbox.mjs";
 import { withLock } from "./lock.mjs";
 import { canonicalPath } from "../../../scripts/worktree-factory.mjs";
 import { createGraphState, loadGraphState, persistGraphState } from "./graph-supervisor.mjs";
@@ -89,6 +89,9 @@ const memoryEvidence = (dir, task, candidate, observation = "obs-test") => {
   memory.receipt = storeEvidence(dir, JSON.stringify(memory));
   return memory;
 };
+// F6 supervisor seam: terminal tests verify through a supervisor-constructed
+// mailbox, never through a per-report callback on the production report().
+const verifiedReport = () => createMailboxSupervisor({ providerVerifier: () => ({ status: "verified" }) }).report;
 
 test("identity correlation decides on a reused pane or session", () => {
   const trace = entry("WORKING", 0, { identity: recorded });
@@ -404,7 +407,7 @@ test("report persists a verified evidence binding with the candidate", () => {
       review: { ...review, ref: reviewRef },
       memory: memoryEvidence(dir, "I#108", candidate, "obs-108")
     };
-    const result = report({
+    const result = verifiedReport()({
       dir,
       run: "run-test",
       task: "I#108",
@@ -414,7 +417,6 @@ test("report persists a verified evidence binding with the candidate", () => {
       checks: ["unit=PASS"],
       required_checks: ["unit"],
       evidence_binding: binding,
-      providerVerifier: () => ({ status: "verified" }),
       silent: true,
       nonBlocking: true
     });
@@ -423,7 +425,7 @@ test("report persists a verified evidence binding with the candidate", () => {
     assert.equal(result.candidate, candidate);
     assert.equal(result.evidence_binding.status, "verified");
 
-    const replay = report({
+    const replay = verifiedReport()({
       dir,
       run: "run-test",
       task: "I#108",
@@ -433,12 +435,130 @@ test("report persists a verified evidence binding with the candidate", () => {
       checks: ["unit=PASS"],
       required_checks: ["unit"],
       evidence_binding: binding,
-      providerVerifier: () => ({ status: "verified" }),
       silent: true,
       nonBlocking: true
     });
     assert.equal(replay.state, "READY");
     assert.equal(replay.seq, result.seq);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("resolvePinnedVerifierCommands pins absolute and PATH-resolved commands, rejects relative paths", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-pin-verifier-"));
+  try {
+    const bin = join(dir, "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "fake-gga"), "#!/bin/sh\nexit 0\n");
+    chmodSync(join(bin, "fake-gga"), 0o755);
+    const fake = join(bin, "fake-gga");
+    const pinned = resolvePinnedVerifierCommands({
+      PATH: bin,
+      ORCH_GGA_VERIFY_COMMAND: "fake-gga",
+      ORCH_GENTLE_VERIFY_COMMAND: "relative/gentle",
+      ORCH_ENGRAM_VERIFY_COMMAND: fake,
+    });
+    assert.equal(pinned.gga, realpathSync(fake));
+    assert.equal(pinned.gentle, null);
+    assert.equal(pinned.engram, realpathSync(fake));
+    const missing = resolvePinnedVerifierCommands({ PATH: "", ORCH_GGA_VERIFY_COMMAND: join(dir, "nope") });
+    assert.equal(missing.gga, null);
+    assert.equal(missing.engram, null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("F6 invariant 12: reporter callback and post-pin env cannot manufacture a terminal PASS", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-f6-forge-"));
+  const savedEnv = {
+    ORCH_GGA_VERIFY_COMMAND: process.env.ORCH_GGA_VERIFY_COMMAND,
+    ORCH_ENGRAM_VERIFY_COMMAND: process.env.ORCH_ENGRAM_VERIFY_COMMAND,
+  };
+  try {
+    const candidate = candidateAtHead();
+    const review = candidateReview("I#288", candidate, "4.6.0");
+    const binding = {
+      task: "I#288",
+      run: "run-test",
+      candidate,
+      review: { ...review, ref: storeEvidence(dir, JSON.stringify(review)) },
+      memory: memoryEvidence(dir, "I#288", candidate, "obs-288")
+    };
+    const terminalOpts = {
+      dir,
+      run: "run-test",
+      task: "I#288",
+      candidate,
+      state: "READY",
+      summary: "Forged terminal attempt",
+      checks: ["unit=PASS"],
+      required_checks: ["unit"],
+      evidence_binding: binding,
+      silent: true,
+      nonBlocking: true
+    };
+    // Callback forge through the production report(): refused before persistence.
+    assert.throws(
+      () => report({ ...terminalOpts, providerVerifier: () => ({ status: "verified" }) }),
+      /providerVerifier is supervisor-only/
+    );
+    assert.equal(readReports(dir).length, 0);
+    // Env forge after the supervisor pinned its commands: env is never re-read.
+    const pinnedReport = createMailboxSupervisor({
+      verifierCommands: { gga: null, gentle: null, engram: null },
+    }).report;
+    process.env.ORCH_GGA_VERIFY_COMMAND = "/tmp/fake-gga-forge";
+    process.env.ORCH_ENGRAM_VERIFY_COMMAND = "/tmp/fake-engram-forge";
+    const blocked = pinnedReport(terminalOpts);
+    assert.equal(blocked.state, "BLOCKED");
+    assert.equal(blocked.evidence_binding.status, "unverified");
+    assert.deepEqual(blocked.evidence_binding.provider_verification, { gga: null, gentle: null, engram: null });
+  } finally {
+    for (const [key, value] of Object.entries(savedEnv)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("F6 invariant 12: supervisor-configured verification passes and records the pinned commands", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-f6-supervisor-"));
+  try {
+    const binFile = join(dir, "pinned-gga");
+    writeFileSync(binFile, "#!/bin/sh\nexit 0\n");
+    chmodSync(binFile, 0o755);
+    const candidate = candidateAtHead();
+    const review = candidateReview("I#289", candidate, "4.6.0");
+    const binding = {
+      task: "I#289",
+      run: "run-test",
+      candidate,
+      review: { ...review, ref: storeEvidence(dir, JSON.stringify(review)) },
+      memory: memoryEvidence(dir, "I#289", candidate, "obs-289")
+    };
+    const supervisor = createMailboxSupervisor({
+      verifierCommands: { gga: binFile, gentle: null, engram: null },
+      providerVerifier: () => ({ status: "verified" }),
+    });
+    const result = supervisor.report({
+      dir,
+      run: "run-test",
+      task: "I#289",
+      candidate,
+      state: "READY",
+      summary: "Supervisor verified",
+      checks: ["unit=PASS"],
+      required_checks: ["unit"],
+      evidence_binding: binding,
+      silent: true,
+      nonBlocking: true
+    });
+    assert.equal(result.state, "READY");
+    assert.equal(result.evidence_binding.status, "verified");
+    assert.equal(result.evidence_binding.provider_verification.gga, realpathSync(binFile));
+    assert.equal(result.evidence_binding.provider_verification.engram, null);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -458,7 +578,10 @@ test("report retries the same blocked terminal message when provider verificatio
       review: { ...review, ref: reviewRef },
       memory: memoryEvidence(dir, "I#109", candidate, "obs-109")
     };
-    const result = report({
+    const supervisorReport = createMailboxSupervisor({
+      providerVerifier: () => available ? ({ status: "verified" }) : undefined,
+    }).report;
+    const result = supervisorReport({
       dir,
       run: "run-test",
       task: "I#109",
@@ -468,7 +591,6 @@ test("report retries the same blocked terminal message when provider verificatio
       checks: ["unit=PASS"],
       required_checks: ["unit"],
       evidence_binding: binding,
-      providerVerifier: () => available ? ({ status: "verified" }) : undefined,
       silent: true,
       nonBlocking: true
     });
@@ -477,7 +599,7 @@ test("report retries the same blocked terminal message when provider verificatio
     const eventsAfterBlocked = readFileSync(join(dir, "events.jsonl"), "utf8").trim().split("\n");
 
     available = true;
-    const retry = report({
+    const retry = supervisorReport({
       dir,
       run: "run-test",
       task: "I#109",
@@ -487,7 +609,6 @@ test("report retries the same blocked terminal message when provider verificatio
       checks: ["unit=PASS"],
       required_checks: ["unit"],
       evidence_binding: binding,
-      providerVerifier: () => ({ status: "verified" }),
       silent: true,
       nonBlocking: true
     });
@@ -531,7 +652,7 @@ test("report verifies merge candidates with complete changed-file coverage", () 
     const review = candidateReview("I#merge", candidate, "2.10.1", root);
     const reviewRef = storeEvidence(evidenceDir, JSON.stringify(review));
     process.chdir(root);
-    const result = report({
+    const result = verifiedReport()({
       dir: evidenceDir,
       run: "run-test",
       task: "I#merge",
@@ -547,7 +668,6 @@ test("report verifies merge candidates with complete changed-file coverage", () 
         review: { ...review, ref: reviewRef },
         memory: memoryEvidence(evidenceDir, "I#merge", candidate, "obs-merge")
       },
-      providerVerifier: () => ({ status: "verified" }),
       silent: true,
       nonBlocking: true
     });
@@ -772,7 +892,7 @@ test("report preserves uppercase state, adds derived lifecycle, and persists ato
     const candidate = candidateAtHead();
     const review = candidateReview("I#101", candidate);
     const reviewRef = storeEvidence(dir, JSON.stringify(review));
-    const entry1 = report({
+    const entry1 = verifiedReport()({
       dir,
       run: "run-test",
       task: "I#101",
@@ -789,7 +909,6 @@ test("report preserves uppercase state, adds derived lifecycle, and persists ato
         review: { ...review, ref: reviewRef },
         memory: memoryEvidence(dir, "I#101", candidate, "obs-101")
       },
-      providerVerifier: () => ({ status: "verified" }),
       silent: true,
       nonBlocking: true
     });
@@ -813,7 +932,7 @@ test("CLOSED inherits a prior candidate when the master supplies fresh proof", (
     const candidate = candidateAtHead();
     const firstReview = candidateReview("I#118", candidate);
     const firstReviewRef = storeEvidence(dir, JSON.stringify(firstReview));
-    const first = report({
+    const first = verifiedReport()({
       dir,
       run: "run-test",
       task: "I#118",
@@ -829,7 +948,6 @@ test("CLOSED inherits a prior candidate when the master supplies fresh proof", (
         review: { ...firstReview, ref: firstReviewRef },
         memory: memoryEvidence(dir, "I#118", candidate, "obs-118-ready")
       },
-      providerVerifier: () => ({ status: "verified" }),
       silent: true,
       nonBlocking: true
     });
@@ -837,7 +955,7 @@ test("CLOSED inherits a prior candidate when the master supplies fresh proof", (
 
     const closeReview = candidateReview("I#118", candidate);
     const closeReviewRef = storeEvidence(dir, JSON.stringify(closeReview));
-    const closed = report({
+    const closed = verifiedReport()({
       dir,
       run: "run-test",
       task: "I#118",
@@ -852,7 +970,6 @@ test("CLOSED inherits a prior candidate when the master supplies fresh proof", (
         review: { ...closeReview, ref: closeReviewRef },
         memory: memoryEvidence(dir, "I#118", candidate, "obs-118-closed")
       },
-      providerVerifier: () => ({ status: "verified" }),
       silent: true,
       nonBlocking: true
     });
@@ -936,7 +1053,7 @@ test("a failed review never becomes READY or CLOSED", () => {
       memory: memoryEvidence(dir, "I#122", candidate, "obs-122")
     };
     for (const state of ["READY", "CLOSED"]) {
-      const result = report({
+      const result = verifiedReport()({
         dir,
         run: "run-test",
         task: "I#122",
@@ -946,7 +1063,6 @@ test("a failed review never becomes READY or CLOSED", () => {
         checks: ["unit=PASS"],
         required_checks: ["unit"],
         evidence_binding: binding,
-        providerVerifier: () => ({ status: "verified" }),
         silent: true,
         nonBlocking: true
       });
@@ -964,7 +1080,7 @@ test("CLOSED rejects review evidence bound to another candidate", () => {
   try {
     const candidate = candidateAtHead();
     const review = { ...candidateReview("I#123", candidate), candidate: "f".repeat(40) };
-    const result = report({
+    const result = verifiedReport()({
       dir,
       run: "run-test",
       task: "I#123",
@@ -980,7 +1096,6 @@ test("CLOSED rejects review evidence bound to another candidate", () => {
         review: { ...review, ref: storeEvidence(dir, JSON.stringify(review)) },
         memory: memoryEvidence(dir, "I#123", candidate, "obs-123")
       },
-      providerVerifier: () => ({ status: "verified" }),
       silent: true,
       nonBlocking: true
     });
@@ -1012,7 +1127,7 @@ test("verified READY and CLOSED never authorize or perform push or merge", () =>
         memory: memoryEvidence(dir, "I#124", candidate, observation)
       };
     };
-    const terminal = (state, observation) => report({
+    const terminal = (state, observation) => verifiedReport()({
       dir,
       run: "run-test",
       task: "I#124",
@@ -1022,7 +1137,6 @@ test("verified READY and CLOSED never authorize or perform push or merge", () =>
       checks: ["unit=PASS"],
       required_checks: ["unit"],
       evidence_binding: binding(observation),
-      providerVerifier: () => ({ status: "verified" }),
       silent: true,
       nonBlocking: true
     });

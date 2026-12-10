@@ -12,7 +12,8 @@ import {
   readEvidence,
   paneLabel,
   renamePane,
-  report,
+  createMailboxSupervisor,
+  resolvePinnedVerifierCommands,
   usageSummary,
   ask,
   reply,
@@ -22,7 +23,7 @@ import {
 import { loopRecord, planLoopStep } from "../skills/pi-herdr-orchestrator/scripts/loop-supervisor.mjs";
 import { readLessons } from "../skills/pi-herdr-orchestrator/scripts/lessons.mjs";
 import { buildExecutionReport } from "../skills/pi-herdr-orchestrator/scripts/execution-graph.mjs";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -70,7 +71,7 @@ function lessonContext(root, { candidate = null, paths = [], now }) {
 
 function readEngramLessons({ directory, root, project, context, provider = null }) {
   if (typeof provider === "function") return readLessons({ provider, project, context });
-  const file = join(directory, `.engram-lessons-${process.pid}.json`);
+  const file = join(directory, `.engram-lessons-${process.pid}-${randomUUID()}.json`);
   try {
     const memory = spawnSync(process.env.ORCH_ENGRAM_VERIFY_COMMAND ?? "engram", ["export", file], {
       cwd: root,
@@ -87,6 +88,12 @@ function readEngramLessons({ directory, root, project, context, provider = null 
 }
 
 export default function (pi, deps = {}) {
+  // Supervisor pinned once at extension startup from this process env (F6):
+  // tool params spread into report can no longer inject a verifier, and env
+  // changes after startup cannot manufacture a provider receipt.
+  //NOTE: readEngramLessons below still reads ORCH_ENGRAM_VERIFY_COMMAND per
+  // call; that is a non-gate lessons read, deferred follow-up (ORCH-05 E7).
+  const supervisor = createMailboxSupervisor({ verifierCommands: resolvePinnedVerifierCommands(process.env) });
   // 1. Tool: orch_report
   pi.registerTool({
     name: "orch_report",
@@ -189,7 +196,7 @@ export default function (pi, deps = {}) {
       required: ["task", "state"]
     },
     async execute(_id, params) {
-      const entry = report({ ...params, silent: true, nonBlocking: true });
+      const entry = supervisor.report({ ...params, silent: true, nonBlocking: true });
       // Talking label: presentation only, derived from the persisted task and
       // state, never from caller free text. A skip is a warning, not a failure.
       renamePane(entry.identity?.pane ?? params.pane ?? process.env.HERDR_PANE_ID, paneLabel(entry.task, entry.state), deps);
@@ -414,7 +421,7 @@ export default function (pi, deps = {}) {
       if (plan.mailbox_action) {
         // Usage is accumulated by the mailbox from each report; resending the
         // entry's running totals as a delta would double-count the run budget.
-        report({
+        supervisor.report({
           run,
           task: params.task,
           id: `loop:${params.task}:${plan.decision}:${plan.round}`,

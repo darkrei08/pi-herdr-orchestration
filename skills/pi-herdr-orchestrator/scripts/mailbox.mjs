@@ -10,8 +10,8 @@
 //   - Non-blocking notification dispatch and fail-closed handling for unknown states
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
+import { accessSync, appendFileSync, constants, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { withLock } from "./lock.mjs";
 import { buildReviewScope, verifyFindings } from "./review-contract.mjs";
@@ -145,13 +145,14 @@ function evidencePart(source) {
   return Object.keys(part).length ? part : undefined;
 }
 
-function evidenceBindingRecord(binding, result) {
+function evidenceBindingRecord(binding, result, providerVerification) {
   return {
     task: binding?.task ?? null,
     run: binding?.run ?? null,
     candidate: binding?.candidate ?? null,
     review: evidencePart(binding?.review) ?? null,
     memory: evidencePart(binding?.memory) ?? null,
+    provider_verification: providerVerification ?? binding?.provider_verification ?? null,
     status: result.status,
     reason: result.reason,
   };
@@ -359,7 +360,43 @@ function verifyReviewContract(candidate, review) {
   }
 }
 
-function verifyExternalEvidence(binding) {
+// F6 (invariant 12, fail-closed provenance): verifier commands are pinned by
+// the supervisor at construction time. Reporter env read per report and
+// per-report injected callbacks can no longer manufacture a provider receipt.
+// A bare name is resolved through PATH once, here; a relative path with a
+// separator or an unresolvable command pins to null and fails closed downstream.
+function isExecutableFile(path) {
+  try {
+    accessSync(path, constants.X_OK);
+    return true;
+  } catch {
+    return process.platform === "win32" && existsSync(path);
+  }
+}
+
+function pinVerifierCommand(raw, env) {
+  if (typeof raw !== "string" || !raw) return null;
+  if (isAbsolute(raw)) {
+    return existsSync(raw) && isExecutableFile(raw) ? realpathSync(raw) : null;
+  }
+  if (raw.includes("/") || raw.includes("\\")) return null;
+  for (const dir of String(env?.PATH ?? "").split(delimiter)) {
+    if (!dir) continue;
+    const candidate = join(dir, raw);
+    if (existsSync(candidate) && isExecutableFile(candidate)) return realpathSync(candidate);
+  }
+  return null;
+}
+
+export function resolvePinnedVerifierCommands(env = process.env) {
+  return Object.freeze({
+    gga: pinVerifierCommand(env?.ORCH_GGA_VERIFY_COMMAND ?? "gga", env),
+    gentle: pinVerifierCommand(env?.ORCH_GENTLE_VERIFY_COMMAND, env),
+    engram: pinVerifierCommand(env?.ORCH_ENGRAM_VERIFY_COMMAND ?? "engram", env),
+  });
+}
+
+function verifyExternalEvidence(binding, verifierCommands) {
   const repo = spawnSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" });
   if (repo.status !== 0) return { status: "unverified", reason: "candidate repository is unavailable for provider verification" };
   const root = repo.stdout.trim();
@@ -380,8 +417,8 @@ function verifyExternalEvidence(binding) {
     return { status: "unverified", reason: "provider evidence metadata is not bound to the candidate tree" };
   }
   const command = provider === "gga"
-    ? process.env.ORCH_GGA_VERIFY_COMMAND ?? "gga"
-    : process.env.ORCH_GENTLE_VERIFY_COMMAND;
+    ? verifierCommands?.gga
+    : verifierCommands?.gentle;
   if (!command) {
     return { status: "unverified", reason: `no verifier is configured for review provider ${provider}` };
   }
@@ -435,9 +472,12 @@ function verifyExternalEvidence(binding) {
   const contract = verifyReviewContract(binding.candidate, binding.review);
   if (contract.status !== "verified") return contract;
 
+  if (!verifierCommands?.engram) {
+    return { status: "unverified", reason: "Engram verifier is not pinned by the supervisor" };
+  }
   const receiptFile = join(root, `.orch-engram-${process.pid}-${randomUUID()}.json`);
   try {
-    const memory = spawnSync(process.env.ORCH_ENGRAM_VERIFY_COMMAND ?? "engram", ["export", receiptFile], {
+    const memory = spawnSync(verifierCommands.engram, ["export", receiptFile], {
       cwd: root,
       encoding: "utf8",
       timeout: 30_000,
@@ -466,10 +506,11 @@ function verifyExternalEvidence(binding) {
 }
 
 function verifyProviderEvidence(binding, providerVerifier) {
+  if (typeof providerVerifier !== "function") {
+    return { status: "unverified", reason: "provider verification requires a supervisor-configured verifier" };
+  }
   try {
-    const result = providerVerifier
-      ? providerVerifier({ binding })
-      : verifyExternalEvidence(binding);
+    const result = providerVerifier({ binding });
     return result ?? { status: "unverified", reason: "provider verification returned no result" };
   } catch {
     return { status: "unverified", reason: "provider verification failed" };
@@ -524,6 +565,9 @@ function validateStoredReviewEvidence(dir, binding, result) {
   }
 }
 
+// Supervisor-only: the verifier argument must come from a mailbox supervisor
+// (createMailboxSupervisor), never from a report caller. With requireProvider
+// and no supervisor verifier the chain fails closed instead of reading env.
 export function verifyBindingChain(dir, binding, expected, providerVerifier, { requireProvider = false } = {}) {
   if (!binding) return { status: "blocked", reason: "evidence binding is unavailable" };
   const shape = validateEvidenceBinding(binding, expected);
@@ -537,6 +581,43 @@ function replayTerminalEvidence(dir, prev, expected, providerVerifier, requirePr
   if (!["READY", "CLOSED"].includes(prev.state)) return null;
   if (!prev.evidence_binding) return { status: "blocked", reason: "terminal reports must retain a candidate-bound evidence binding" };
   return verifyBindingChain(dir, prev.evidence_binding, expected, providerVerifier, { requireProvider });
+}
+
+// The ONLY place a provider verifier or verifier commands may be injected:
+// whoever constructs the supervisor (extension entrypoint, mailbox CLI main,
+// or a test harness acting as supervisor). Commands supplied here are still
+// normalized to pinned absolute paths; a custom verifier function is recorded
+// with null pinned commands so the persisted record stays honest.
+export function createMailboxSupervisor({ verifierCommands, providerVerifier } = {}) {
+  if (providerVerifier !== undefined && typeof providerVerifier !== "function") {
+    throw new Error("supervisor providerVerifier must be a function");
+  }
+  const pinned = Object.freeze(verifierCommands
+    ? {
+        gga: pinVerifierCommand(verifierCommands.gga, process.env),
+        gentle: pinVerifierCommand(verifierCommands.gentle, process.env),
+        engram: pinVerifierCommand(verifierCommands.engram, process.env),
+      }
+    : providerVerifier
+      ? { gga: null, gentle: null, engram: null }
+      : resolvePinnedVerifierCommands(process.env));
+  const supervisorVerifier = providerVerifier
+    ?? (({ binding }) => verifyExternalEvidence(binding, pinned));
+  return Object.freeze({
+    verifierCommands: pinned,
+    report: (opts) => reportWithSupervisor(opts, supervisorVerifier, pinned),
+    verifyBindingChain: (dir, binding, expected, options = {}) =>
+      verifyBindingChain(dir, binding, expected, supervisorVerifier, options),
+    replayTerminalEvidence: (dir, prev, expected, requireProvider = false) =>
+      replayTerminalEvidence(dir, prev, expected, supervisorVerifier, requireProvider),
+  });
+}
+
+let defaultSupervisor = null;
+
+export function report(opts) {
+  defaultSupervisor ??= createMailboxSupervisor();
+  return defaultSupervisor.report(opts);
 }
 
 function currentAgentName() {
@@ -625,6 +706,9 @@ function normalizeRunBudget(budget) {
 
 // Documented knobs, in order: the report's own budget, then ORCH_RUN_BUDGET as
 // JSON, then no ceiling at all.
+//NOTE(E6 deferred): the PEW-raised budget join is not locally readable here
+// (mailbox never reads a PEW RunRecord/budgetVersion), so this ceiling is not
+// demoted to advisory in the E7 slice; demoting without the join would fake it.
 function resolveRunBudget(opts = {}) {
   return normalizeRunBudget(opts.budget ?? process.env.ORCH_RUN_BUDGET);
 }
@@ -881,7 +965,11 @@ export function notifyAgent(agent, message, { nonBlocking = true, sender = curre
   }
 }
 
-export function report(opts) {
+function reportWithSupervisor(opts, supervisorVerifier, providerVerification) {
+  if (opts && typeof opts === "object"
+    && (opts.providerVerifier !== undefined || opts["provider-verifier"] !== undefined || opts.verifierCommands !== undefined)) {
+    throw new Error("providerVerifier is supervisor-only: construct a mailbox supervisor (createMailboxSupervisor) instead of injecting a verifier per report (F6, invariant 12)");
+  }
   const dir = runDir(opts);
   if (!opts.task) throw new Error("--task is required");
   if (!STATES.includes(opts.state)) throw new Error(`--state must be one of ${STATES.join(", ")}`);
@@ -965,7 +1053,7 @@ export function report(opts) {
     if (messageWasSeen(prev, messageId) && !retryUnverifiedTerminal) {
       if (prev.state === "CLOSED") {
         const replayResult = requiresTerminalEvidence
-          ? replayTerminalEvidence(dir, prev, { task: opts.task, run: prev.run ?? run, candidate: prev.candidate ?? candidate }, opts.providerVerifier, true)
+          ? replayTerminalEvidence(dir, prev, { task: opts.task, run: prev.run ?? run, candidate: prev.candidate ?? candidate }, supervisorVerifier, true)
           : null;
         if (replayResult && replayResult.status !== "verified") {
           throw new Error(`closed report evidence verification failed for ${opts.task}: ${replayResult.reason ?? "unverified evidence"}`);
@@ -974,7 +1062,7 @@ export function report(opts) {
         return;
       }
       const replayResult = requiresTerminalEvidence
-        ? replayTerminalEvidence(dir, prev, { task: opts.task, run: prev.run ?? run, candidate: prev.candidate ?? candidate }, opts.providerVerifier, terminalState)
+        ? replayTerminalEvidence(dir, prev, { task: opts.task, run: prev.run ?? run, candidate: prev.candidate ?? candidate }, supervisorVerifier, terminalState)
         : null;
       if (!replayResult || replayResult.status === "verified" || (prev.state === "BLOCKED" && sameTerminalAttempt)) {
         if (!opts.id && sameCurrentReport && prev.state === "WORKING") {
@@ -1007,7 +1095,7 @@ export function report(opts) {
         message_ids: messageHistory(prev, messageId),
         state: "BLOCKED",
         lifecycle: deriveLifecycle("BLOCKED"),
-        evidence_binding: evidenceBindingRecord(prev.evidence_binding, replayResult),
+        evidence_binding: evidenceBindingRecord(prev.evidence_binding, replayResult, providerVerification),
         updated_at: now,
       };
       entry = replayed;
@@ -1019,7 +1107,7 @@ export function report(opts) {
     const terminalEvidenceMissing = requiresTerminalEvidence && (!isPresent(candidate) || !suppliedBinding);
     const bindingResult = terminalEvidenceMissing
       ? { status: "blocked", reason: "terminal reports must supply a candidate and fresh evidence binding" }
-      : verifyBindingChain(dir, evidenceBinding, { task: opts.task, run, candidate }, opts.providerVerifier, { requireProvider: terminalState });
+      : verifyBindingChain(dir, evidenceBinding, { task: opts.task, run, candidate }, supervisorVerifier, { requireProvider: terminalState });
     const providerResult = terminalState && bindingResult?.status === "verified" ? bindingResult : null;
     const checkResults = new Map(currentChecks.map(({ name, status }) => [name, status]));
     const checksPass = !terminalState || (
@@ -1059,7 +1147,7 @@ export function report(opts) {
       required_checks: effectiveRequiredChecks,
       evidence_ref: evidenceRef ?? prev.evidence_ref ?? null,
       evidence_binding: evidenceBinding
-        ? evidenceBindingRecord(evidenceBinding, bindingResult)
+        ? evidenceBindingRecord(evidenceBinding, bindingResult, providerVerification)
         : prev.evidence_binding ?? null,
       pending_ask: prev.pending_ask ?? null,
       usage,
@@ -1413,8 +1501,13 @@ export function historyRow(entry) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const [cmd, ...rest] = process.argv.slice(2);
+  // Supervisor pinned once at CLI startup from this process env; per-report
+  // argv cannot inject a verifier (F6). A self-launched CLI is still
+  // reporter-launched: the pinned paths are recorded in the evidence binding
+  // so a master supervisor can re-verify on replay (deferred hardening).
+  const supervisor = createMailboxSupervisor({ verifierCommands: resolvePinnedVerifierCommands(process.env) });
   try {
-    if (cmd === "report") report(parse(rest));
+    if (cmd === "report") supervisor.report(parse(rest));
     else if (cmd === "status") status(parse(rest));
     else if (cmd === "history") {
       const opts = parse(rest);
