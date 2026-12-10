@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "execution-contract/1",
   "title": "Minimum cross-boundary execution envelope (ADR-001)",
-  "description": "Execution record header, event envelope, and override record. Every property traces to ADR-001 section 6; see execution-contract.schema.md. additionalProperties is false at the top level of each shape.",
+  "description": "Execution record header, event envelope, and override record. Every property traces to ADR-001 section 6; see execution-contract.schema.md. additionalProperties is false at the top level of each shape. The schema validates shape only; per-field trust is defined in ADR-001 section 6.",
   "anyOf": [
     { "$ref": "#/$defs/executionRecord" },
     { "$ref": "#/$defs/eventEnvelope" },
@@ -12,7 +12,20 @@
     "executionRecord": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["schemaVersion", "task", "run", "agent", "worktree", "candidate", "state"],
+      "required": ["schemaVersion", "task", "run", "agent", "worktree", "state"],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "state": { "enum": ["READY", "CLOSED"] }
+            },
+            "required": ["state"]
+          },
+          "then": {
+            "required": ["candidate"]
+          }
+        }
+      ],
       "properties": {
         "schemaVersion": { "const": "execution-contract/1" },
         "task": {
@@ -28,12 +41,12 @@
         "run": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["id"],
+          "required": ["mailboxRunId"],
           "properties": {
-            "id": { "type": "string", "minLength": 1 },
+            "mailboxRunId": { "type": "string", "minLength": 1 },
             "runId": { "type": "string" },
             "parentRunId": { "type": "string" },
-            "attempt": { "type": "integer", "minimum": 1 },
+            "sourceRunId": { "type": "string" },
             "workflowName": { "type": "string" },
             "retryLineageRootRunId": { "type": "string" }
           }
@@ -47,7 +60,6 @@
             "sessionId": { "type": "string", "minLength": 1 },
             "parentId": { "type": "string" },
             "role": { "type": "string", "minLength": 1 },
-            "depth": { "type": "integer", "minimum": 1, "maximum": 2 },
             "modelAlias": { "type": "string" },
             "model": {
               "type": "object",
@@ -73,8 +85,6 @@
         },
         "candidate": { "type": "string", "pattern": "^[0-9a-f]{40,64}$" },
         "state": { "enum": ["ASSIGNED", "WORKING", "READY", "DEVELOPMENT", "BLOCKED", "FAILED", "CLOSED"] },
-        "lifecycle": { "enum": ["pending", "running", "ready", "blocked", "failed", "closed", "unknown"] },
-        "phase": { "type": ["string", "null"] },
         "checks": {
           "type": "array",
           "items": {
@@ -103,16 +113,23 @@
             "version": { "type": "string" },
             "config_digest": { "type": "string" },
             "output_digest": { "type": "string" },
-            "scope_digest": { "type": "string" },
-            "reviewerSessionId": { "type": "string" },
-            "reviewerAgentId": { "type": "string" }
+            "scope_digest": { "type": "string" }
           }
         },
         "budget": {
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "workflowBudget": { "type": "object" },
+            "workflowBudget": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "tokens": { "$ref": "#/$defs/budgetLimits" },
+                "costUsd": { "$ref": "#/$defs/budgetLimits" },
+                "durationMs": { "$ref": "#/$defs/budgetLimits" },
+                "agentLaunches": { "$ref": "#/$defs/budgetLimits" }
+              }
+            },
             "workflowUsage": {
               "type": "object",
               "additionalProperties": false,
@@ -144,27 +161,63 @@
               }
             }
           }
-        },
-        "provenance": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["producedBy", "producedAt", "sourceRecord"],
-          "properties": {
-            "producedBy": { "enum": ["piworkflow-journal", "mailbox-supervisor", "git"] },
-            "producedAt": { "type": "string", "format": "date-time" },
-            "sourceRecord": { "type": "string", "minLength": 1 }
-          }
         }
+      }
+    },
+    "budgetLimits": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "soft": { "type": "number", "minimum": 0 },
+        "hard": { "type": "number", "minimum": 0 }
       }
     },
     "eventEnvelope": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["schemaVersion", "eventId", "type", "producer", "seq", "timestamp"],
+      "required": ["schemaVersion", "eventId", "type", "producer", "timestamp"],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "producer": {
+                "type": "object",
+                "properties": {
+                  "kind": { "const": "mailbox-supervisor" }
+                },
+                "required": ["kind"]
+              }
+            },
+            "required": ["producer"]
+          },
+          "then": {
+            "required": ["seq"]
+          }
+        }
+      ],
       "properties": {
         "schemaVersion": { "const": "execution-contract/1" },
         "eventId": { "type": "string", "minLength": 1 },
-        "type": { "type": "string", "minLength": 1 },
+        "type": {
+          "enum": [
+            "workflow:run-started",
+            "workflow:run-resumed",
+            "workflow:run-state-changed",
+            "workflow:run-completed",
+            "workflow:run-failed",
+            "workflow:agent-state-changed",
+            "workflow:phase-changed",
+            "workflow:checkpoint-state-changed",
+            "workflow:budget-event",
+            "workflow:worktree-created",
+            "workflow:blocked",
+            "mailbox:report",
+            "mailbox:ask",
+            "mailbox:reply",
+            "mailbox:heartbeat",
+            "mailbox:replay"
+          ]
+        },
         "producer": {
           "type": "object",
           "additionalProperties": false,
@@ -180,9 +233,10 @@
         "agentId": { "type": "string" },
         "sessionId": { "type": "string" },
         "workflowName": { "type": "string" },
+        "structuralPath": { "type": "string" },
+        "attempt": { "type": "integer", "minimum": 1 },
         "seq": { "type": "integer", "minimum": 0 },
-        "timestamp": { "type": "string", "format": "date-time" },
-        "payloadRef": { "type": "string", "pattern": "^ref:sha256:[0-9a-f]{64}$" }
+        "timestamp": { "type": "string", "format": "date-time" }
       }
     },
     "overrideRecord": {

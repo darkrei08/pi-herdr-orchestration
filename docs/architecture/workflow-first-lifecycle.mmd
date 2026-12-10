@@ -2,17 +2,20 @@ flowchart TD
     START["Ticket or local task"]
     CLAIM["Claim - mailbox task record"]
     ADMIT["Contract admission - budget depth worktree role"]
+    REFUSE["Admission refused - no launch"]
+    OVERRIDE["Operator override record - one-shot expiring, budget and closure excluded"]
     LAUNCH["Workflow launch - runId and parentRunId"]
+    RESUME["Run resume - same runId, PEW budget raise"]
+    RETRY["Run retry - new runId with sourceRunId lineage"]
     WORK["Worker session in isolated worktree"]
     EVID["Evidence - checks and candidate commit"]
-    REVIEW["Independent review bound to exact commit"]
+    REVIEW["Review bound to exact commit - provider rerun or distinct agent reviewer"]
     GATE["GGA and CI gates"]
     READY["Integration readiness - READY"]
-    DEVSTATE["Development - awaiting merge authorization"]
+    DEVSTATE["DEVELOPMENT - non-terminal, insufficiently verified branch placement"]
     CLOSE["Closure - explicit publication decision"]
-    BLOCKED["BLOCKED or FAILED"]
-    OVERRIDE["Operator override record - one-shot expiring"]
-    REFUSE["Admission refused - no launch"]
+    BLOCKED["BLOCKED or FAILED - FAILED is terminal for this attempt"]
+    CLOSEHOLD["Hold - master never implements inline"]
 
     START --> CLAIM
     CLAIM --> ADMIT
@@ -23,14 +26,21 @@ flowchart TD
     LAUNCH --> WORK
     WORK -->|"worker settles completed"| EVID
     WORK -->|"worker fails or exits before settle"| BLOCKED
+    BLOCKED -->|"agent retry within run - same runId"| WORK
+    BLOCKED -->|"budget exhausted - PEW raises budget"| RESUME
+    RESUME -->|"same runId continues"| WORK
+    BLOCKED -->|"attempt exhausted - new run retry"| RETRY
+    RETRY -->|"new runId, lineage recorded"| ADMIT
     EVID -->|"checks pass and evidence_ref stored"| REVIEW
     EVID -->|"checks fail or evidence unverified"| BLOCKED
     REVIEW -->|"PASS bound to candidate and scope digest"| GATE
     REVIEW -->|"FAIL or reviewer equals developer"| BLOCKED
     GATE -->|"GGA PASS and CI green on candidate"| READY
     GATE -->|"gate FAIL or new commit invalidates PASS"| BLOCKED
+    EVID -->|"insufficiently verified - development branch placement"| DEVSTATE
+    DEVSTATE -->|"rework repeated"| WORK
+    DEVSTATE -->|"merge rejected by master"| BLOCKED
+    DEVSTATE -->|"verified and authorized - terminal gate"| READY
     BLOCKED -->|"new report with fresh binding after re-admission"| ADMIT
-    BLOCKED -->|"no inline master implementation"| CLOSE_HOLD
-    CLOSE_HOLD["Hold - master never implements inline"]
-    READY --> DEVSTATE
-    DEVSTATE --> CLOSE
+    BLOCKED -->|"no inline master implementation"| CLOSEHOLD
+    READY --> CLOSE
