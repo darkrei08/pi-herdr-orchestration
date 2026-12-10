@@ -8,6 +8,20 @@ Run pertinent unit/integration/E2E tests, lint, types, build, security checks an
 
 Order checks from narrow to wide: targeted tests, affected package, lint/types, build, integration, repository-wide, runtime, UI. Compiling is not success.
 
+## Blocked claims
+
+Owns: when a task may be reported as blocked or impossible.
+
+- Attempt the task with the real command before calling it blocked or impossible. A capability is declared missing only after that attempt fails or from a capability report, and the report names the exact command and its error.
+- A timeout or an unread error is never upgraded to `BLOCKED`: classify it with [supervision.md](supervision.md)'s cause table (`TIMEOUT` or `UNKNOWN`, not `BLOCKED`), never as a new cause.
+
+## End-to-end changes
+
+Owns: one pass over every declaration and reference of a changed thing.
+
+- Find every place the thing is declared or referenced, edit all of them consistently, then read the changed files back and re-run the affected check.
+- For a global install, config file or dotfile, prove the change from a newly started process or session, not from the current one.
+
 ## Runtime and UI validation
 
 For Pi/Herdr boundary changes, prefer a relevant deterministic simulated smoke scenario first when it covers the behavior. Simulation may replace model decisions, but Pi, Herdr, worktrees, sessions, delegation, and cleanup must still run for real. Use live-model smoke when model decisions, provider behavior, instruction adherence, or uncovered integration paths matter; do not claim simulated evidence as live-model acceptance. Record the selected scenario and whether it was simulated.
