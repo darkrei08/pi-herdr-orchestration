@@ -103,6 +103,19 @@
           "type": "object",
           "additionalProperties": false,
           "required": ["task", "run", "candidate", "provider", "status", "ref"],
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "status": { "const": "PASS" }
+                },
+                "required": ["status"]
+              },
+              "then": {
+                "required": ["version", "config_digest", "output_digest", "file_hashes", "deleted_files", "scope_digest", "findings"]
+              }
+            }
+          ],
           "properties": {
             "task": { "type": "string" },
             "run": { "type": "string" },
@@ -110,10 +123,42 @@
             "provider": { "enum": ["gga", "gentle"] },
             "status": { "enum": ["PASS", "FAIL", "BLOCKED", "NOT RUN", "UNVERIFIED"] },
             "ref": { "type": "string", "pattern": "^ref:sha256:[0-9a-f]{64}$" },
+            "receipt": { "type": "string" },
+            "reason": { "type": "string" },
             "version": { "type": "string" },
             "config_digest": { "type": "string" },
-            "output_digest": { "type": "string" },
-            "scope_digest": { "type": "string" }
+            "output_digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+            "file_hashes": {
+              "type": "object",
+              "additionalProperties": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+            },
+            "deleted_files": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path", "diff_hash"],
+                "properties": {
+                  "path": { "type": "string", "minLength": 1 },
+                  "diff_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+                }
+              }
+            },
+            "scope_digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+            "findings": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path", "start_line", "end_line", "snippet"],
+                "properties": {
+                  "path": { "type": "string", "minLength": 1 },
+                  "start_line": { "type": "integer", "minimum": 1 },
+                  "end_line": { "type": "integer", "minimum": 1 },
+                  "snippet": { "type": "string", "minLength": 1 }
+                }
+              }
+            }
           }
         },
         "budget": {

@@ -10,11 +10,13 @@ flowchart TD
     WORK["Worker session in isolated worktree"]
     EVID["Evidence - checks and candidate commit"]
     REVIEW["Review bound to exact commit - provider rerun or distinct agent reviewer"]
-    GATE["GGA and CI gates"]
+    GATE["Mailbox terminal gate - checks, binding and provider verification"]
     READY["Integration readiness - READY"]
+    CI["CI / master rerun - publication verification, execution truth after READY"]
     DEVSTATE["DEVELOPMENT - non-terminal, insufficiently verified branch placement"]
     CLOSE["Closure - explicit publication decision"]
-    BLOCKED["BLOCKED or FAILED - FAILED is terminal for this attempt"]
+    BLOCKED["BLOCKED - may recover via fresh report, PEW resume or PEW-internal agent retry"]
+    FAILED["FAILED - terminal for this attempt"]
     CLOSEHOLD["Hold - master never implements inline"]
 
     START --> CLAIM
@@ -22,25 +24,27 @@ flowchart TD
     ADMIT -->|"admission ok: typed budget and depth at most 2"| LAUNCH
     ADMIT -->|"admission fails"| REFUSE
     REFUSE --> OVERRIDE
-    OVERRIDE -->|"valid unexpired operator record"| ADMIT
+    OVERRIDE -->|"valid unexpired operator record - non-budget refusals only (budget excluded - PEW BudgetApprovalRequest only)"| ADMIT
     LAUNCH --> WORK
     WORK -->|"worker settles completed"| EVID
-    WORK -->|"worker fails or exits before settle"| BLOCKED
-    BLOCKED -->|"agent retry within run - same runId"| WORK
+    WORK -->|"worker fails or exits before settle"| FAILED
+    FAILED -->|"retry = new runId with lineage, fresh binding - terminal for this attempt, never in-place reopen"| RETRY
+    BLOCKED -->|"agent retry within run - same runId (PEW-internal attempt, invariant 2a)"| WORK
     BLOCKED -->|"budget exhausted - PEW raises budget"| RESUME
     RESUME -->|"same runId continues"| WORK
-    BLOCKED -->|"attempt exhausted - new run retry"| RETRY
     RETRY -->|"new runId, lineage recorded"| ADMIT
     EVID -->|"checks pass and evidence_ref stored"| REVIEW
     EVID -->|"checks fail or evidence unverified"| BLOCKED
     REVIEW -->|"PASS bound to candidate and scope digest"| GATE
     REVIEW -->|"FAIL or reviewer equals developer"| BLOCKED
-    GATE -->|"GGA PASS and CI green on candidate"| READY
+    GATE -->|"checks, binding and provider verification pass"| READY
     GATE -->|"gate FAIL or new commit invalidates PASS"| BLOCKED
+    READY -->|"publication verification on exact candidate"| CI
+    CI -->|"CI green / master rerun confirms execution truth"| CLOSE
+    CI -->|"CI FAIL on candidate"| BLOCKED
     EVID -->|"insufficiently verified - development branch placement"| DEVSTATE
     DEVSTATE -->|"rework repeated"| WORK
     DEVSTATE -->|"merge rejected by master"| BLOCKED
-    DEVSTATE -->|"verified and authorized - terminal gate"| READY
-    BLOCKED -->|"new report with fresh binding after re-admission"| ADMIT
+    DEVSTATE -->|"rework verified - re-enter terminal gate"| REVIEW
+    BLOCKED -->|"new report with fresh binding after re-admission - retry = new runId, rebind per invariant 2"| ADMIT
     BLOCKED -->|"no inline master implementation"| CLOSEHOLD
-    READY --> CLOSE

@@ -14,25 +14,25 @@ and 9, never by schema validation alone.
 |---|---|---|---|
 | `schemaVersion` | section 6 | FUTURE header version; mailbox records version as `v` (`mailbox.mjs:1045`) | claim-till-joined (const value) |
 | `task.id` | sections 2, 6 | mailbox `task` (`mailbox.mjs:1050`) | stamped by master at dispatch; collision-guarded |
-| `task.source` | sections 2, 5 (inv. 16), 6 | `github` / `local` discriminator over the `task` convention (`I#42`, state-protocol.md:41) | claim-till-joined (E1) |
-| `task.ref` | sections 2, 5 (inv. 16), 6 | GitHub ref convention `I#42` (state-protocol.md:41); `null` for local tasks | claim-till-joined (E1) |
+| `task.source` | sections 2, 5 (inv. 16), 6 | `github` / `local` discriminator over the `task` convention (`I#42`, state-protocol.md:44-54) | claim-till-joined (E1) |
+| `task.ref` | sections 2, 5 (inv. 16), 6 | GitHub ref convention `I#42` (state-protocol.md:44-54); `null` for local tasks | claim-till-joined (E1) |
 | `run.mailboxRunId` | sections 2, 6 | mailbox `run` = `ORCH_RUN` namespace (`mailbox.mjs:734`) | stamped by supervisor/mailbox |
 | `run.runId` | sections 2, 6 | PEW `WorkflowEventBase.runId` / `RunRecord.id` (`types.d.ts:118,436`) | claim-till-joined to PEW journal (E2) |
 | `run.parentRunId` | sections 5 (inv. 2), 6 | PEW `RunRecord.parentRunId` (`types.d.ts:442`) | claim-till-joined to PEW journal (E2) |
 | `run.sourceRunId` | sections 5 (inv. 2), 6 | PEW `WorkflowRetryProvenance.sourceRunId` (`types.d.ts:403-410`) | claim-till-joined to PEW journal (E2) |
 | `run.workflowName` | sections 2, 6, 9 | PEW `WorkflowEventBase.workflowName` (`types.d.ts:121`) | claim-till-joined to PEW journal (E2) |
 | `run.retryLineageRootRunId` | sections 5 (inv. 2), 6 | PEW `WorkflowRetryProvenance.lineageRootRunId` (`types.d.ts:403`) | claim-till-joined to PEW journal (E2) |
-| `agent.agentId` | sections 2, 6 | PEW `AgentRecord.id` (`types.d.ts:356`) | claim-till-joined to PEW `AgentRecord` (E3) |
-| `agent.sessionId` | sections 2, 3, 6 | PEW `WorkflowAgentSessionReference.sessionId` (`types.d.ts:566`) | claim-till-joined to PEW record + session registry (E3); mailbox `identity` is an advisory claim only |
-| `agent.parentId` | section 5 (inv. 5), 6 | PEW `AgentRecord.parentId` (`types.d.ts:360`) | claim-till-joined to PEW `AgentRecord` (E3) |
+| `agent.agentId` | sections 2, 6 | PEW `AgentRecord.id` (`types.d.ts:358`) | claim-till-joined to PEW `AgentRecord` (E3) |
+| `agent.sessionId` | sections 2, 3, 6 | PEW `WorkflowAgentSessionReference.sessionId` (`types.d.ts:568`) | claim-till-joined to PEW record + session registry (E3); mailbox `identity` is an advisory claim only |
+| `agent.parentId` | section 5 (inv. 5), 6 | PEW `AgentRecord.parentId` (`types.d.ts:363`) | claim-till-joined to PEW `AgentRecord` (E3) |
 | `agent.role` | sections 2, 3, 5 (inv. 3), 6, 8 | `ResolvedRole.name` (`roles.d.ts:46`) exists at resolution; persistence route UNVERIFIED (local settings stamp on persisted `PreparedAgentConfiguration` vs upstream `AgentRecord` field; ADR section 8, F17) + FUTURE mailbox echo | claim until the F17 probe/ORCH-05 stamp (E3) |
-| `agent.modelAlias` | section 6 | PEW `AgentRecord.requestedModel` (`types.d.ts:375`) | claim-till-joined to PEW `AgentRecord` (E5) |
-| `agent.model.provider` | sections 2, 6 | PEW `ModelSpec.provider` (`types.d.ts:170-174,376`) | claim-till-joined to PEW `AgentRecord` (E5) |
-| `agent.model.model` | sections 2, 6 | PEW `ModelSpec.model` (`types.d.ts:170-174,376`) | claim-till-joined to PEW `AgentRecord` (E5) |
-| `agent.model.thinking` | sections 2, 6 | PEW `ModelSpec.thinking` (`types.d.ts:170-174,376`) | claim-till-joined to PEW `AgentRecord` (E5) |
+| `agent.modelAlias` | section 6 | PEW `AgentRecord.requestedModel` (`types.d.ts:371`) | claim-till-joined to PEW `AgentRecord` (E5) |
+| `agent.model.provider` | sections 2, 6 | PEW `ModelSpec.provider` (`types.d.ts:170-174,372`) | claim-till-joined to PEW `AgentRecord` (E5) |
+| `agent.model.model` | sections 2, 6 | PEW `ModelSpec.model` (`types.d.ts:170-174,372`) | claim-till-joined to PEW `AgentRecord` (E5) |
+| `agent.model.thinking` | sections 2, 6 | PEW `ModelSpec.thinking` (`types.d.ts:170-174,372`) | claim-till-joined to PEW `AgentRecord` (E5) |
 | `worktree.branch` | sections 2, 6 | PEW `WorkflowWorktreeReference.branch`; mailbox `branch` (`mailbox.mjs:1055`) | claim-till-joined to `git worktree list` + PEW ownership (E4) |
 | `worktree.path` | sections 2, 6 | PEW `WorkflowWorktreeReference.path` (`types.d.ts:352`); FUTURE mailbox echo | claim-till-joined to `git worktree list` + PEW ownership (E4) |
-| `worktree.owner` | section 6 | PEW `worktreeOwner` / `ownership.json` (`types.d.ts:359`) | claim-till-joined to PEW ownership record (E4) |
+| `worktree.owner` | section 6 | PEW `worktreeOwner` / `ownership.json` (`types.d.ts:367`) | claim-till-joined to PEW ownership record (E4) |
 | `candidate` | sections 2, 3, 4, 6 | mailbox `candidate` (`mailbox.mjs:1076`), immutable Git commit; required only for `READY`/`CLOSED` (schema `allOf` if-then, F9) | claim until recomputed from Git objects (E4/E7) |
 | `state` | sections 2, 4, 6 | mailbox `state` (`mailbox.mjs:20`); derived `lifecycle` and PEW-internal `phase` are deliberately NOT schema properties (ADR section 6 note) | stamped by mailbox supervisor transition |
 | `checks[].name` | sections 2, 6 | mailbox `checks` (`mailbox.mjs:81,1058`) | worker claim; hash-stored evidence, execution truth from CI/master rerun (E7, F8) |
@@ -48,7 +48,16 @@ and 9, never by schema validation alone.
 | `review.version` | sections 2, 6 | mailbox `evidence_binding.review.version` (`mailbox.mjs:142`) | claim until provider receipt matches (E7) |
 | `review.config_digest` | sections 2, 6 | mailbox `evidence_binding.review.config_digest` (`mailbox.mjs:142`) | claim until recomputed from candidate tree (E7/E8) |
 | `review.output_digest` | sections 2, 6 | mailbox `evidence_binding.review.output_digest` (`mailbox.mjs:142`) | claim until provider receipt matches (E7) |
-| `review.scope_digest` | sections 2, 6 | mailbox `evidence_binding.review.scope_digest` (`mailbox.mjs:142`) | claim until rebuilt from candidate (E8) |
+| `review.scope_digest` | sections 2, 6 | mailbox `evidence_binding.review.scope_digest` (`mailbox.mjs:142`); 64-hex sha256, PASS-required paired with `findings` (`mailbox.mjs:190-196`) | claim until rebuilt from candidate (E8) |
+| `review.receipt` | sections 2, 6 | mailbox `evidence_binding.review.receipt`, string copied when present (`mailbox.mjs:142`) | claim until provider receipt matches (E7/E8) |
+| `review.reason` | sections 2, 6 | mailbox `evidence_binding.review.reason`, string copied when present (`mailbox.mjs:142`) | claim until provider receipt matches (E7/E8) |
+| `review.file_hashes` | sections 2, 6 | mailbox `evidence_binding.review.file_hashes`: object mapping repository-relative paths to 64-hex sha256 (`mailbox.mjs:142,184`); presence required for `PASS` via `allOf` if-then (`mailbox.mjs:181-199`) | claim until recomputed from candidate tree (E7/E8) |
+| `review.deleted_files[].path` | sections 2, 6 | mailbox `evidence_binding.review.deleted_files[].path`, string (`mailbox.mjs:187`); presence of the array required for `PASS` via `allOf` if-then | claim until deletion recomputed from candidate diff (E7/E8) |
+| `review.deleted_files[].diff_hash` | sections 2, 6 | mailbox `evidence_binding.review.deleted_files[].diff_hash`: 64-hex sha256 of the binary parent diff (`mailbox.mjs:187`) | claim until deletion hash recomputed (E7/E8) |
+| `review.findings[].path` | sections 2, 6 | mailbox `evidence_binding.review.findings[].path`, repository-relative (`review-contract.mjs:159-164`); presence of the array required for `PASS` via `allOf` if-then, paired with `scope_digest` (`mailbox.mjs:190-199`) | claim until verified against candidate tree (E8) |
+| `review.findings[].start_line` | sections 2, 6 | mailbox `evidence_binding.review.findings[].start_line`, integer >= 1 (`review-contract.mjs:166-169`) | claim until verified against candidate tree (E8) |
+| `review.findings[].end_line` | sections 2, 6 | mailbox `evidence_binding.review.findings[].end_line`, integer >= `start_line` (`review-contract.mjs:166-169`) | claim until verified against candidate tree (E8) |
+| `review.findings[].snippet` | sections 2, 6 | mailbox `evidence_binding.review.findings[].snippet`, exact quoted candidate lines (`review-contract.mjs:170-188`) | claim until verified against candidate tree (E8) |
 | `budget.workflowBudget.tokens.soft`, `budget.workflowBudget.tokens.hard` | sections 2, 6, 9 | PEW `WorkflowBudget` dim `tokens` `{soft, hard}` (`types.d.ts:73-82`) on `RunRecord.budget` (`types.d.ts:455`) | PEW-stamped; PEW is the sole budget authority (E6, F15) |
 | `budget.workflowBudget.costUsd.soft`, `budget.workflowBudget.costUsd.hard` | sections 2, 6, 9 | PEW `WorkflowBudget` dim `costUsd` `{soft, hard}` (`types.d.ts:73-82`) | PEW-stamped; sole budget authority (E6, F15) |
 | `budget.workflowBudget.durationMs.soft`, `budget.workflowBudget.durationMs.hard` | sections 2, 6, 9 | PEW `WorkflowBudget` dim `durationMs` `{soft, hard}` (`types.d.ts:73-82`) | PEW-stamped; sole budget authority (E6, F15) |
