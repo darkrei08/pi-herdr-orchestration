@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-12-10
+
+### Added
+
+- **Mailbox run history (`mailbox.mjs`)**: `mailbox history --run R [--task T] [--json]` lists every mailbox entry of a run (task records plus `events.jsonl`) joined with the Git worktree inventory, the branch's ahead/behind and upstream state, checks and evidence ref. A removed worktree renders as missing instead of failing, and the join test compares worktree paths canonically on every platform (Windows drive-letter case, 8.3 short names, slash direction). Refs #247.
+- **Experimental change-aware test selection (`scripts/test-changed.mjs`)**: maps changed files to test files through transitive static imports and takes one conservative union diff of committed, staged, unstaged and untracked changes against the base (deletions included, renames as deletion plus addition), falling back to the full suite on any unmapped file, dynamic import or `require`, subprocess dependency, package manifest, CI workflow, baseline, build config, fixture, unreadable inventory or empty inventory, and printing the file and reason for every fallback. It fails closed on unresolved imports, unreadable files, an empty inventory and runtime dependencies (a test reaching one is always selected); an empty selection is reported as unverified with exit code 2, and `--run` executes the selection (the full suite on fallback) and propagates its exit code. It stays an experimental opt-in tool (`npm run test:changed`): the measured static mapping covers 78% of source files, every sampled commit still fell back to the full suite, and the full suite takes 7.1 s, so #260 stays open. Refs #260.
+- **Per-tool-call timing (`execution-graph.mjs`)**: worker nodes project `toolCallTimings` (`toolCallId`, `durationMs`, optional `isError`) from `pi-workflows:tool-timing` transcript entries exposed as `transcripts[agentId]`, joined fail-closed by run, agent transcript and tool-call id. Malformed, negative, timestamp-inconsistent, duplicated, name-mismatched and unmatched entries are dropped, and a call without a unique match exposes no timing field at all: an unknown duration is never rendered as `0` or `null`. `toolCalls` stays exactly the persisted `{id, name, state}` projection, so no field is fabricated onto the `AgentRecord`. Refs #267.
+- **Herdsman boundary policy (`docs/pi-herdsman-boundary.md`)**: records the Herdsman control-plane boundary as repository policy (forbidden registrations and actions, run-id isolation, the task mailbox collision failure, a decision table), linked from `AGENTS.md`. Refs #264.
+- **Lifecycle and cleanup research (`research/lifecycle-model/FINDINGS.md`, `research/worktree-cleanup/FINDINGS.md`, `research/04-prototype-runbook/lifecycle-runbook-prototype.md`, `research/04-prototype-runbook/cleanup-gate-decision.md`)**: the reviewed lifecycle and cleanup contracts for the #138 map (#142, #143), with their base refs aligned to `origin/dev`.
+
+### Documentation
+
+- **Work-completion rules (`references/quality.md`, `references/reporting.md`)**: the two references now own three work-completion rules (probe before declaring blocked, reply hygiene, end-to-end change completion), with a doc-contract test; a fourth rule was discarded as already owned. Refs #248.
+
+### Fixed
+
+- **Worktree capability preflight (`capability-preflight.mjs`)**: `inspectWorktreeCapability` and `assertWorktreeCapability` now fail closed before any agent launch instead of passing silently. A `withWorktree` dispatch from a layer that does not support it is rejected: a subagent script, where the runtime fails with `INVALID_METADATA`, or a scoped step that needs `tools.*`, which the scope does not provide. The layer and the call form have no default, so an unstated fact is unsupported rather than assumed top-level/direct, and the preparation hook rejects a `worktree` agent option that the runtime ignores, which would otherwise let two "isolated" children share the caller checkout. `references/execution.md` states the top-level-only, no-alias and script-tools rules with their failures. Refs #261.
+
 ## [1.10.0] - 2026-12-09
 
 ### Added
