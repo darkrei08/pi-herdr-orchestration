@@ -314,3 +314,141 @@ test("caps model totals, reports truncation, and sorts deterministically", () =>
   assert.equal(workflow.modelTotalsOmitted, 10);
   assert.deepEqual(workflow.modelTotals, shuffledWorkflow.modelTotals);
 });
+
+// Session entries as emitted by pi-workflows:tool-timing: the runtime appends
+// { type: "custom", customType, data } with the tool call identity and duration.
+const timingEntry = (data) => ({ type: "custom", customType: "pi-workflows:tool-timing", data });
+const metadataTranscript = (...entries) => ({ revision: 1, status: "available", bytes: 1, timing: entries });
+const workerNode = (graph, id = "worker:run-1:agent-1") => graph.nodes.find((node) => node.id === id);
+
+test("joins tool-call timing from transcript entries by run, agent and tool-call id", () => {
+  const graph = buildExecutionGraph({
+    trajectory: { runs: [{
+      run: {
+        id: "run-1",
+        agents: [{
+          id: "agent-1",
+          name: "worker",
+          toolCalls: [
+            { id: "tc-1", name: "read", state: "completed" },
+            { id: "tc-2", name: "bash", state: "failed" },
+          ],
+        }],
+      },
+      transcripts: {
+        "agent-1": [
+          timingEntry({ toolCallId: "tc-1", toolName: "read", startedAt: 100, completedAt: 140, durationMs: 40, isError: false }),
+        ],
+        "agent-2": [
+          timingEntry({ toolCallId: "tc-2", toolName: "bash", startedAt: 100, completedAt: 180, durationMs: 80, isError: true }),
+        ],
+      },
+    }] },
+  });
+
+  const worker = workerNode(graph);
+  assert.deepEqual(worker.toolCalls, [
+    { id: "tc-1", name: "read", state: "completed" },
+    { id: "tc-2", name: "bash", state: "failed" },
+  ]);
+  assert.deepEqual(worker.toolCallTimings, [{ toolCallId: "tc-1", durationMs: 40, isError: false }]);
+  assert.equal("durationMs" in worker.toolCalls[0], false);
+  assert.equal("durationMs" in worker.toolCalls[1], false);
+});
+
+test("accepts the metadata transcript shape the trajectory publisher emits", () => {
+  const graph = buildExecutionGraph({
+    trajectory: { publishers: [{ id: "publisher-1", runs: [{
+      run: { id: "run-1", agents: [{ id: "agent-1", name: "worker", toolCalls: [{ id: "tc-1", name: "read", state: "completed" }] }] },
+      transcripts: {
+        "agent-1": metadataTranscript(
+          timingEntry({ toolCallId: "tc-1", toolName: "read", startedAt: 100, completedAt: 125, durationMs: 25, isError: false }),
+        ),
+      },
+    }] }] },
+  });
+
+  assert.deepEqual(workerNode(graph).toolCallTimings, [{ toolCallId: "tc-1", durationMs: 25, isError: false }]);
+});
+
+test("rejects malformed, duplicated, mismatched and unmatched timing records", () => {
+  const graph = buildExecutionGraph({
+    trajectory: { runs: [{
+      run: {
+        id: "run-1",
+        agents: [{
+          id: "agent-1",
+          name: "worker",
+          toolCalls: [
+            { id: "tc-duplicate", name: "read", state: "completed" },
+            { id: "tc-malformed", name: "read", state: "completed" },
+            { id: "tc-negative", name: "read", state: "completed" },
+            { id: "tc-inconsistent", name: "read", state: "completed" },
+            { id: "tc-name", name: "read", state: "completed" },
+            { id: "tc-ambiguous", name: "read", state: "completed" },
+            { id: "tc-ambiguous", name: "bash", state: "failed" },
+            { id: "tc-valid", name: "read", state: "completed" },
+          ],
+        }],
+      },
+      transcripts: { "agent-1": [
+        timingEntry({ toolCallId: "tc-duplicate", toolName: "read", startedAt: 0, completedAt: 10, durationMs: 10 }),
+        timingEntry({ toolCallId: "tc-duplicate", toolName: "read", startedAt: 0, completedAt: 20, durationMs: 20 }),
+        timingEntry({ toolCallId: "tc-malformed", toolName: "read" }),
+        timingEntry({ toolCallId: "tc-negative", toolName: "read", startedAt: 10, completedAt: 0, durationMs: -10 }),
+        timingEntry({ toolCallId: "tc-inconsistent", toolName: "read", startedAt: 10, completedAt: 20, durationMs: 99 }),
+        timingEntry({ toolCallId: "tc-name", toolName: "bash", startedAt: 0, completedAt: 10, durationMs: 10 }),
+        timingEntry({ toolCallId: "tc-ambiguous", toolName: "read", startedAt: 0, completedAt: 10, durationMs: 10 }),
+        timingEntry({ toolCallId: "tc-unknown", toolName: "read", startedAt: 0, completedAt: 10, durationMs: 10 }),
+        timingEntry({ toolCallId: "tc-valid", toolName: "read", startedAt: 0, completedAt: 7, durationMs: 7 }),
+      ] },
+    }] },
+  });
+
+  assert.deepEqual(workerNode(graph).toolCallTimings, [{ toolCallId: "tc-valid", durationMs: 7 }]);
+});
+
+test("exposes no timing field when no timing record matches", () => {
+  const graph = buildExecutionGraph({
+    trajectory: { runs: [{
+      run: { id: "run-1", agents: [{ id: "agent-1", name: "worker", toolCalls: [{ id: "tc-1", name: "read", state: "running" }] }] },
+      transcripts: { "agent-1": [timingEntry({ toolCallId: "tc-other", toolName: "read", startedAt: 0, completedAt: 5, durationMs: 5 })] },
+    }] },
+  });
+
+  const worker = workerNode(graph);
+  assert.equal("toolCallTimings" in worker, false);
+  assert.equal("durationMs" in worker.toolCalls[0], false);
+});
+
+test("rejects a timing record whose completion precedes its start", () => {
+  const graph = buildExecutionGraph({
+    trajectory: { runs: [{
+      run: { id: "run-1", agents: [{ id: "agent-1", name: "worker", toolCalls: [{ id: "tc-reversed", name: "read", state: "completed" }] }] },
+      transcripts: { "agent-1": [timingEntry({ toolCallId: "tc-reversed", toolName: "read", startedAt: 10, completedAt: 0, durationMs: 0 })] },
+    }] },
+  });
+
+  const worker = workerNode(graph);
+  assert.equal("toolCallTimings" in worker, false);
+  assert.equal("durationMs" in worker.toolCalls[0], false);
+});
+
+test("never reads a tool-call property that decodeAgentToolCall does not emit", () => {
+  const fields = new Set(["id", "name", "state"]);
+  const strictCall = (call) => new Proxy(call, {
+    get(target, key) {
+      if (typeof key === "symbol" || fields.has(key)) return target[key];
+      throw new Error(`unexpected tool-call property: ${String(key)}`);
+    },
+  });
+  const graph = buildExecutionGraph({
+    trajectory: { runs: [{
+      run: { id: "run-1", agents: [{ id: "agent-1", name: "worker", toolCalls: [strictCall({ id: "tc-1", name: "read", state: "completed" })] }] },
+      transcripts: { "agent-1": [timingEntry({ toolCallId: "tc-1", toolName: "read", startedAt: 0, completedAt: 9, durationMs: 9 })] },
+    }] },
+  });
+
+  assert.deepEqual(workerNode(graph).toolCalls, [{ id: "tc-1", name: "read", state: "completed" }]);
+  assert.deepEqual(workerNode(graph).toolCallTimings, [{ toolCallId: "tc-1", durationMs: 9 }]);
+});

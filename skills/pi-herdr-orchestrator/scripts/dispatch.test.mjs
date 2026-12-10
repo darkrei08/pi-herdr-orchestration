@@ -50,6 +50,26 @@ test("dispatch contract documents fallback and failure states for missing runtim
   assert.match(execution, /Herdr unavailable/);
 });
 
+test("work-completion rules are owned by reviewed reference sections", () => {
+  const quality = read("skills/pi-herdr-orchestrator/references/quality.md");
+  const reporting = read("skills/pi-herdr-orchestrator/references/reporting.md");
+
+  assert.match(quality, /## Blocked claims/);
+  assert.match(quality, /Owns: when a task may be reported as blocked or impossible/);
+  assert.match(quality, /Attempt the task with the real command/);
+  assert.match(quality, /exact command and its error/);
+  assert.match(quality, /`UNKNOWN`, not `BLOCKED`/);
+
+  assert.match(quality, /## End-to-end changes/);
+  assert.match(quality, /every place the thing is declared or referenced/);
+  assert.match(quality, /read the changed files back/);
+  assert.match(quality, /newly started process or session/);
+
+  assert.match(reporting, /## Reply hygiene/);
+  assert.match(reporting, /tool-call syntax/);
+  assert.match(reporting, /invoked only through the harness/);
+});
+
 test("workflow auto-start has one repo-owned extension", () => {
   const manifest = JSON.parse(read("package.json"));
   const owner = JSON.parse(read(".pi/workflow-owner.json"));
