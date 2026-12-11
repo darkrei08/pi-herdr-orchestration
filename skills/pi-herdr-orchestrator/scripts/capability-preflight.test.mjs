@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { assertLiveAgentCapabilities, assertManagedPiRuntime, assertWorktreeCapability, assertWorktreeOption, inspectLiveAgentCapabilities, inspectManagedPiRuntime, inspectWorktreeCapability, inspectWorktreeOption, managedInstallRoot, managedReleaseVersionFromPath, piEntrypointFromResolvedUrl, readManagedCurrentVersion, resolveManagedPiRuntime } from "./capability-preflight.mjs";
@@ -171,17 +171,21 @@ test("reports every worktree problem at once and stays silent when not requested
 });
 
 const STALE_ENTRYPOINT = "/root/.pi/agent/install/releases/1.6.0/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js";
+// The production resolver joins with path.join, so expected paths use the platform separator.
+const platformPath = (posixPath) => posixPath.split("/").join(sep);
+// Windows paths contain backslashes, which a RegExp reads as escapes.
+const regexpEscape = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 test("reports a missing captured Pi entrypoint with the missing release, current version, and remedy", () => {
   const report = inspectManagedPiRuntime({ currentVersion: "1.8.0", entrypoint: STALE_ENTRYPOINT, exists: () => false });
   assert.equal(report.status, "missing");
-  assert.equal(report.missingPath, STALE_ENTRYPOINT);
+  assert.equal(report.missingPath, platformPath(STALE_ENTRYPOINT));
   assert.equal(report.missingRelease, "1.6.0");
   assert.throws(
     () => assertManagedPiRuntime({ currentVersion: "1.8.0", entrypoint: STALE_ENTRYPOINT, exists: () => false }),
     (error) => {
       assert.match(error.message, /Stale Pi runtime before launch/);
-      assert.match(error.message, new RegExp(STALE_ENTRYPOINT.replaceAll("/", "\\/")));
+      assert.match(error.message, new RegExp(regexpEscape(platformPath(STALE_ENTRYPOINT))));
       assert.match(error.message, /release 1\.6\.0/);
       assert.match(error.message, /Current Pi version \(install\/current-version\): 1\.8\.0/);
       assert.match(error.message, /Remedy: restart the parent Pi pane\/session/);
@@ -196,7 +200,7 @@ test("missing-release fixture exits nonzero with the actionable message", () => 
   const script = `import { assertManagedPiRuntime } from "${href}"; assertManagedPiRuntime({ currentVersion: "1.8.0", entrypoint: "${STALE_ENTRYPOINT}", exists: () => false });`;
   const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8" });
   assert.notEqual(result.status, 0);
-  assert.match(`${result.stdout}${result.stderr}`, /releases\/1\.6\.0/);
+  assert.match(`${result.stdout}${result.stderr}`, new RegExp(regexpEscape(platformPath(STALE_ENTRYPOINT))));
   assert.match(`${result.stdout}${result.stderr}`, /restart the parent Pi pane/);
 });
 
@@ -212,7 +216,8 @@ test("passes a retained previous release and the current release; only missing f
 test("fails when the launcher-resolved current release directory is missing", () => {
   const report = inspectManagedPiRuntime({ currentVersion: "1.6.0", installRoot: "/root/.pi/agent/install", exists: () => false });
   assert.equal(report.status, "missing");
-  assert.equal(report.missingPath, "/root/.pi/agent/install/releases/1.6.0");
+  // path.join uses the platform separator (backslashes on win32).
+  assert.equal(report.missingPath, join("/root/.pi/agent/install", "releases", "1.6.0"));
   assert.equal(report.missingRelease, "1.6.0");
   assert.match(report.problems[0].message, /restart the parent Pi pane\/session/);
 });
