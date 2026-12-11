@@ -105,11 +105,16 @@ const REVIEW_PROVIDERS = new Set(["gga", "gentle"]);
 const REVIEW_STATUSES = new Set(["PASS", "FAIL", "BLOCKED", "NOT RUN", "UNVERIFIED"]);
 const MEMORY_STATUSES = new Set(["PERSISTED", "BLOCKED", "NOT RUN", "UNVERIFIED"]);
 const REVIEW_REF = /^ref:sha256:[0-9a-f]{64}$/;
-// E8 guard (invariant 8): reviewer identity asserted as free fields in the
-// developer's evidence binding is unverifiable — no reviewer-report link
-// exists yet — so it blocks instead of being silently dropped by
-// evidencePart. Provider-only review (no such fields) is unaffected.
-const REVIEWER_FREE_FIELDS = ["reviewerSessionId", "reviewer_session_id", "reviewerAgentId", "reviewer_agent_id", "reviewerId", "reviewer_id", "reviewerSession", "reviewerAgent"];
+// E8 guard (invariant 8): the review/memory objects in a developer
+// evidence binding may carry ONLY the fields evidencePart emits (the
+// allowlist below). Any other key at any nesting level — reviewer
+// identity in any spelling, a nested reviewer object, a free session
+// field — is unverifiable (no reviewer-report link exists yet) and
+// BLOCKS instead of being silently dropped by evidencePart.
+// Provider-only evidence carrying only allowlisted fields is unaffected.
+const EVIDENCE_PART_FIELDS = ["task", "run", "candidate", "provider", "status", "ref", "receipt", "reason", "version", "config_digest", "output_digest", "file_hashes", "deleted_files", "scope_digest", "findings"];
+const DELETED_FILE_FIELDS = new Set(["path", "diff_hash"]);
+const FINDING_FIELDS = new Set(["path", "start_line", "end_line", "snippet"]);
 const ENGRAM_REF = /^engram:[A-Za-z0-9._:-]+$/;
 
 function isPresent(value) {
@@ -158,10 +163,56 @@ const identityText = (identity) => JSON.stringify(identity ?? {});
 function evidencePart(source) {
   if (!source || typeof source !== "object") return undefined;
   const part = {};
-  for (const field of ["task", "run", "candidate", "provider", "status", "ref", "receipt", "reason", "version", "config_digest", "output_digest", "file_hashes", "deleted_files", "scope_digest", "findings"]) {
+  for (const field of EVIDENCE_PART_FIELDS) {
     if (isPresent(source[field])) part[field] = source[field];
   }
   return Object.keys(part).length ? part : undefined;
+}
+
+const NO_NESTED_EVIDENCE_FIELDS = new Set();
+
+// Allowlist walk (E8): returns the first key path outside the emitted
+// evidence shape, or null. file_hashes keys are paths (their values must
+// be scalars), deleted_files/findings items have their own small
+// allowlists, and any other nested object may carry no keys at all — so
+// a nested reviewer object or a free identity field in any spelling
+// blocks here instead of being dropped downstream.
+function findDisallowedEvidenceKey(value, allowed, path) {
+  if (!value || typeof value !== "object") return null;
+  if (Array.isArray(value)) {
+    for (const [index, item] of value.entries()) {
+      const hit = findDisallowedEvidenceKey(item, allowed, `${path}[${index}]`);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  for (const key of Object.keys(value)) {
+    if (!allowed.has(key)) return `${path}.${key}`;
+    const child = value[key];
+    const childPath = `${path}.${key}`;
+    let hit = null;
+    if (key === "file_hashes" && child && typeof child === "object" && !Array.isArray(child)) {
+      for (const [entry, entryValue] of Object.entries(child)) {
+        hit = findDisallowedEvidenceKey(entryValue, NO_NESTED_EVIDENCE_FIELDS, `${childPath}.${entry}`);
+        if (hit) return hit;
+      }
+      continue;
+    } else if (key === "deleted_files") {
+      hit = findDisallowedEvidenceKey(child, DELETED_FILE_FIELDS, childPath);
+    } else if (key === "findings") {
+      hit = findDisallowedEvidenceKey(child, FINDING_FIELDS, childPath);
+    } else {
+      hit = findDisallowedEvidenceKey(child, NO_NESTED_EVIDENCE_FIELDS, childPath);
+    }
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function evidenceAllowlistViolation(source, label) {
+  const hit = findDisallowedEvidenceKey(source, new Set(EVIDENCE_PART_FIELDS), label);
+  if (!hit) return null;
+  return `${hit} is outside the evidence allowlist; reviewer or free identity fields in the developer evidence binding are unverifiable without an E3-joined reviewer report and block instead of being silently dropped`;
 }
 
 function evidenceBindingRecord(binding, result, providerVerification) {
@@ -190,11 +241,12 @@ export function validateEvidenceBinding(binding, expected) {
   if (!review || typeof review !== "object" || !memory || typeof memory !== "object") {
     return { status: "unverified", reason: "review or memory evidence is unavailable" };
   }
+  const reviewAllowlistViolation = evidenceAllowlistViolation(review, "review");
+  if (reviewAllowlistViolation) return { status: "blocked", reason: reviewAllowlistViolation };
+  const memoryAllowlistViolation = evidenceAllowlistViolation(memory, "memory");
+  if (memoryAllowlistViolation) return { status: "blocked", reason: memoryAllowlistViolation };
   const reviewMismatch = identityMismatch(review, expected, "review evidence");
   if (reviewMismatch) return { status: "blocked", reason: reviewMismatch };
-  if (REVIEWER_FREE_FIELDS.some((field) => isPresent(review[field]))) {
-    return { status: "blocked", reason: "reviewer identity asserted as a free field in the developer evidence binding without an E3-joined reviewer report; distinct-reviewer evidence must come from the reviewer's own joined report, never free fields" };
-  }
   if (!REVIEW_PROVIDERS.has(review.provider) || !REVIEW_STATUSES.has(review.status)) {
     return { status: "blocked", reason: "review evidence provider or status is invalid" };
   }
@@ -919,6 +971,60 @@ function assertAgentGraph(record) {
   }
 }
 
+// Invariant 7 (ADR-001): a bound run must carry a typed PEW budget in
+// its journal record — WorkflowBudget dimensions (tokens, costUsd,
+// durationMs, agentLaunches) each {soft, hard} — plus a budgetVersion.
+// PEW stays the sole budget authority; this gate only refuses to bind a
+// run the journal cannot prove was launched under a typed budget. The
+// mailbox run_budget echo is not a substitute and is never consulted.
+const PEW_BUDGET_DIMENSIONS = new Set(["tokens", "costUsd", "durationMs", "agentLaunches"]);
+
+function assertTypedPewBudget(record) {
+  const budget = record?.budget;
+  const entries = budget && typeof budget === "object" && !Array.isArray(budget) ? Object.entries(budget) : [];
+  const typed = entries.length > 0 && entries.every(([dimension, limits]) => (
+    PEW_BUDGET_DIMENSIONS.has(dimension)
+    && limits && typeof limits === "object" && !Array.isArray(limits)
+    && Object.keys(limits).every((key) => key === "soft" || key === "hard")
+    && (Number.isFinite(limits.soft) || Number.isFinite(limits.hard))
+    && (limits.soft === undefined || Number.isFinite(limits.soft))
+    && (limits.hard === undefined || Number.isFinite(limits.hard))
+  ));
+  const version = record?.budgetVersion;
+  const hasVersion = (typeof version === "number" && Number.isFinite(version))
+    || (typeof version === "string" && version !== "");
+  if (!typed || !hasVersion) {
+    throw new Error(`PEW run ${record?.id} has no typed budget in its journal record (budget/budgetVersion missing or untyped); bind refused fail-closed, launch the run with a typed PEW budget first`);
+  }
+}
+
+// B4 (invariant 3, partial): when the bound agent's journal
+// configuration carries the supervisor stamp, pin expectedRole from
+// that stamp at bind so later reports are checked against the
+// bind-time journal, never a caller claim made at report time. Agent
+// selection reuses the existing join inputs: expectedAgentId first,
+// then the supplied session, then a sole agent record. No identifiable
+// agent or no stamp -> null (recorded residual: no role check).
+function journalStampedRole(record, { expectedAgentId = null, session = null } = {}) {
+  const agents = recordAgents(record);
+  let agent = null;
+  if (expectedAgentId) {
+    agent = agents.find((item) => item?.id === expectedAgentId) ?? null;
+  } else if (session) {
+    const supplied = normalizeIdentity({ session })?.session ?? null;
+    agent = supplied ? agents.find((item) => agentSessionIdsOf(item).includes(supplied)) ?? null : null;
+  } else if (agents.length === 1) {
+    agent = agents[0];
+  }
+  if (!agent) return null;
+  const label = agent.label ?? agent.name;
+  if (!label) return null;
+  const roles = [...new Set((Array.isArray(record.agentConfigurations) ? record.agentConfigurations : [])
+    .filter((config) => config.label === label && config.settingsRole)
+    .map((config) => config.settingsRole))];
+  return roles.length === 1 ? roles[0] : null;
+}
+
 function normalizeModelSpec(value) {
   if (typeof value === "string") {
     const slash = value.indexOf("/");
@@ -1195,8 +1301,13 @@ function bindTaskWithSupervisor(opts, reader) {
   if (typeof runId !== "string" || !RUN_ID.test(runId)) throw new Error(`invalid PEW run identifier: ${runId}`);
   // Supervisor-pinned expectations (E3): recorded on the binding and
   // enforced at report time against journal records, never trusted from
-  // the reporter. Optional: legacy binds pin neither field.
-  const expectedRole = opts.expectedRole ?? opts.expected_role ?? opts["expected-role"] ?? opts.role ?? null;
+  // the reporter. A supervisor caller pin wins; otherwise expectedRole
+  // is journal-derived at bind from the bound agent's settings stamp
+  // (B4), never caller-supplied at report time. Absent stamp and no
+  // caller pin = recorded residual, no role check. expectedAgentId has
+  // no journal-derived fallback.
+  const callerExpectedRole = opts.expectedRole ?? opts.expected_role ?? opts["expected-role"] ?? opts.role ?? null;
+  let expectedRole = callerExpectedRole;
   const expectedAgentId = opts.expectedAgentId ?? opts.expected_agent_id ?? opts["expected-agent-id"] ?? null;
   const dir = runDir(opts);
   mkdirSync(dir, { recursive: true });
@@ -1224,11 +1335,19 @@ function bindTaskWithSupervisor(opts, reader) {
       if (isPewTerminal(existing.state)) {
         throw new Error(`PEW run ${runId} is terminal (${existing.state}); cannot bind a new execution`);
       }
+      assertTypedPewBudget(existing);
       assertAgentGraph(existing);
       // Refresh a still-pathless binding from the journal (worktree
       // recorded after the bind) and persist only that change; an
       // unchanged rebind stays a no-persist idempotent return.
-      const refreshed = refreshBinding(prevBound, existing);
+      let refreshed = refreshBinding(prevBound, existing);
+      if (!refreshed.expectedRole) {
+        const stampedRole = journalStampedRole(existing, {
+          expectedAgentId: refreshed.expectedAgentId ?? expectedAgentId,
+          session: opts.session ?? null,
+        });
+        if (stampedRole) refreshed = { ...refreshed, expectedRole: stampedRole };
+      }
       if (JSON.stringify(refreshed) === JSON.stringify(prevBound)) {
         entry = prev;
       } else {
@@ -1246,11 +1365,17 @@ function bindTaskWithSupervisor(opts, reader) {
     if (isPewTerminal(record.state)) {
       throw new Error(`PEW run ${runId} is terminal (${record.state}); cannot bind a new execution`);
     }
+    // Invariant 7: typed PEW budget on the journal record or the bind
+    // refuses before anything is persisted (nothing stamped, no record).
+    assertTypedPewBudget(record);
     // E3 graph at bind (unknown parent / cycle / depth > 2 refuse before
     // anything is stamped). The session/role join needs the reporter
     // session, which supervisor pre-launch pinning usually does not
     // supply; when supplied it is enforced here too, otherwise at report.
     assertAgentGraph(record);
+    if (!expectedRole) {
+      expectedRole = journalStampedRole(record, { expectedAgentId, session: opts.session ?? null });
+    }
     if (opts.session) {
       assertE3Join({ record, binding: { expectedRole, expectedAgentId }, session: opts.session, task: opts.task });
     }
@@ -1522,11 +1647,10 @@ function normalizeRunBudget(budget) {
 // is the sole budget authority; budget_exhausted resumes in place via
 // workflow_resume with a PEW-raised budget under the same runId. The echo
 // is recorded (run_budget/budget_block) but never blocks a transition, so
-// a stale mailbox ceiling can never veto a PEW-raised budget. Hard
-// typed-budget-at-bind is deferred: only a small minority of current runs
-// carry a typed PEW budget, and requiring one would refuse nearly every
-// current launch until ORCH-04 templates always pass one; the reader
-// exposes record.budget/budgetVersion for that future gate.
+// a stale mailbox ceiling can never veto a PEW-raised budget. The hard
+// typed-budget gate lives at bindTask (assertTypedPewBudget, invariant
+// 7): a run whose journal record lacks a typed budget/budgetVersion
+// cannot be bound at all, so the advisory echo is never load-bearing.
 function resolveRunBudget(opts = {}) {
   return normalizeRunBudget(opts.budget ?? process.env.ORCH_RUN_BUDGET);
 }

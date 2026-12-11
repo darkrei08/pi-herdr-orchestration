@@ -84,7 +84,7 @@ test("workflow auto-start has one repo-owned extension", () => {
   assert.match(autostart, /agentPreparationHooks/);
   assert.match(autostart, /foreground: true/);
   assert.match(autostart, /omit timeoutMs/);
-  assert.match(autostart, /no budget/);
+  assert.match(autostart, /typed PEW budget/);
   assert.match(autostart, /pi-ext-roles/);
   assert.match(autostart, /pi-herdr-orchestrator/);
   assert.match(autostart, /builtin:codemode/);
@@ -107,8 +107,8 @@ test("workflow auto-start has one repo-owned extension", () => {
   assert.match(autostart, /createRequire/);
   assert.match(autostart, /pathToFileURL/);
   assert.match(autostart, /homedir\(\)/);
-  assert.match(autostart, /@sting8k\/pi-vcc/);
-  assert.match(autostart, /vcc_recall/);
+  assert.match(autostart, /compaction owner/);
+  assert.match(autostart, /typed PEW budget/);
   assert.match(autostart, /gentle-engram/);
   assert.match(autostart, /300000/);
   assert.match(autostart, /localForks/);
@@ -204,7 +204,7 @@ test("dispatch contract names deterministic workflow fan-out and explicit role l
   assert.match(skill, /Herdr tabs and panes are inspectable transport/);
   assert.match(routing, /capability rejection is a pre-dispatch routing result/);
   assert.match(execution, /foreground: true/);
-  assert.match(execution, /no budget/);
+  assert.match(execution, /typed PEW budget/);
   for (const source of [skill, routing, readme]) {
     assert.match(source, /skills:\s*\[\"!\*\",/);
     assert.match(source, /extensions:\s*(?:\[\"!\*\",|mcpExtensions)/);

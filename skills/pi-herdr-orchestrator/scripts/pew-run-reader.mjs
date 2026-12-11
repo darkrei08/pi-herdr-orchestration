@@ -73,13 +73,14 @@ function minimalAgent(agent) {
   };
 }
 
+// Only the supervisor-registered stamp namespace counts (extensions/
+// role-stamp.mjs). A caller-claimed pi-ext-roles settings entry is a
+// claim in the launch snapshot, not a stamp, so it never satisfies a
+// role check: absent stamp reads null and admission fails closed.
 function settingsRole(settings) {
   if (!settings || typeof settings !== "object") return null;
-  for (const namespace of ["pi-herdr-orchestrator", "pi-ext-roles"]) {
-    const role = settings[namespace]?.role;
-    if (typeof role === "string" && role) return role;
-  }
-  return null;
+  const role = settings["pi-herdr-orchestrator"]?.role;
+  return typeof role === "string" && role ? role : null;
 }
 
 function readSnapshot(dir) {

@@ -36,6 +36,10 @@ function pewRun(overrides = {}) {
       sessionId: SESSION_A,
       sessionIds: [SESSION_A],
     }],
+    // Typed PEW budget (invariant 7): bindTask refuses a journal record
+    // without it, so fixtures carry one unless a test overrides it away.
+    budget: { tokens: { soft: 100000, hard: 200000 }, agentLaunches: { hard: 32 } },
+    budgetVersion: 1,
     worktrees: [],
     ...overrides,
     id,
@@ -1632,16 +1636,147 @@ test("E5-lite: a requestedModel alias resolving to a different model than the Ag
   }
 });
 
-test("E8 inv8 guard: reviewer identity asserted as free fields in the developer evidence binding is blocked, not silently dropped", () => {
+test("E8 inv8 allowlist: any review/memory key outside the emitted evidence shape blocks, in every probed spelling, never silently dropped", () => {
   const expected = { task: "I#288", run: "r1", candidate: "a".repeat(40) };
-  const review = {
+  const validReview = () => ({
     task: expected.task, run: expected.run, candidate: expected.candidate,
-    provider: "gga", status: "PASS", reviewerSessionId: SESSION_B, reviewerAgentId: `${RUN_A}:9`,
-  };
-  const memory = { task: expected.task, run: expected.run, candidate: expected.candidate, provider: "engram", status: "PERSISTED" };
-  const result = validateEvidenceBinding({ ...expected, review, memory }, expected);
-  assert.equal(result.status, "blocked");
-  assert.match(result.reason, /reviewer/);
+    provider: "gga", status: "PASS", ref: `ref:sha256:${"d".repeat(64)}`,
+    version: "2.10.1", config_digest: "e".repeat(64), output_digest: "f".repeat(64),
+    file_hashes: { "mailbox.mjs": "a".repeat(64) }, deleted_files: [],
+    scope_digest: "b".repeat(64), findings: [],
+  });
+  const validMemory = () => ({
+    task: expected.task, run: expected.run, candidate: expected.candidate,
+    provider: "engram", status: "PERSISTED", ref: "engram:obs-288", receipt: `ref:sha256:${"c".repeat(64)}`,
+  });
+  // Provider-only PASS with only allowlisted fields stands unchanged.
+  assert.equal(validateEvidenceBinding({ ...expected, review: validReview(), memory: validMemory() }, expected).status, "verified");
+  const reviewExtras = [
+    ["reviewerSessionId", { reviewerSessionId: SESSION_B }],
+    ["reviewer_session_id", { reviewer_session_id: SESSION_B }],
+    ["reviewer_session", { reviewer_session: SESSION_B }],
+    ["reviewerAgentId", { reviewerAgentId: `${RUN_A}:9` }],
+    ["reviewer_agent_id", { reviewer_agent_id: `${RUN_A}:9` }],
+    ["reviewerId", { reviewerId: SESSION_B }],
+    ["reviewer_id", { reviewer_id: SESSION_B }],
+    ["reviewerSession", { reviewerSession: SESSION_B }],
+    ["reviewerAgent", { reviewerAgent: `${RUN_A}:9` }],
+    ["sessionId", { sessionId: SESSION_B }],
+    ["session_id", { session_id: SESSION_B }],
+    ["agentId", { agentId: `${RUN_A}:9` }],
+    ["reviewer object", { reviewer: { sessionId: SESSION_B } }],
+    ["reviewer nested session", { reviewer: { session: { sessionId: SESSION_B } } }],
+    ["unknown free field", { attestedBy: "someone" }],
+  ];
+  for (const [label, extra] of reviewExtras) {
+    const result = validateEvidenceBinding({ ...expected, review: { ...validReview(), ...extra }, memory: validMemory() }, expected);
+    assert.equal(result.status, "blocked", `review ${label} must block`);
+    assert.match(result.reason, /allowlist/);
+  }
+  const memoryExtras = [
+    ["reviewerSessionId", { reviewerSessionId: SESSION_B }],
+    ["reviewer_session", { reviewer_session: SESSION_B }],
+    ["sessionId", { sessionId: SESSION_B }],
+    ["reviewer object", { reviewer: { sessionId: SESSION_B } }],
+    ["unknown free field", { writtenBy: "someone" }],
+  ];
+  for (const [label, extra] of memoryExtras) {
+    const result = validateEvidenceBinding({ ...expected, review: validReview(), memory: { ...validMemory(), ...extra } }, expected);
+    assert.equal(result.status, "blocked", `memory ${label} must block`);
+    assert.match(result.reason, /allowlist/);
+  }
+  const nestedFinding = validateEvidenceBinding({
+    ...expected,
+    review: { ...validReview(), findings: [{ path: "mailbox.mjs", start_line: 1, end_line: 1, snippet: "x", reviewerSessionId: SESSION_B }] },
+    memory: validMemory(),
+  }, expected);
+  assert.equal(nestedFinding.status, "blocked");
+  assert.match(nestedFinding.reason, /allowlist/);
+  const nestedDeletion = validateEvidenceBinding({
+    ...expected,
+    review: { ...validReview(), deleted_files: [{ path: "old.mjs", diff_hash: "a".repeat(64), sessionId: SESSION_B }] },
+    memory: validMemory(),
+  }, expected);
+  assert.equal(nestedDeletion.status, "blocked");
+  assert.match(nestedDeletion.reason, /allowlist/);
+});
+
+test("E6 inv7 B3: bind refuses a run with no typed PEW budget or no budgetVersion and persists nothing", () => {
+  const cases = [
+    ["budget null", { budget: null }],
+    ["budgetVersion null", { budgetVersion: null }],
+    ["budget empty", { budget: {} }],
+    ["budget untyped scalar", { budget: { tokens: 1000 } }],
+    ["budget unknown dimension", { budget: { widgets: { hard: 1 } } }],
+    ["budget dimension without soft/hard", { budget: { tokens: {} } }],
+  ];
+  for (const [label, overrides] of cases) {
+    const dir = mkdtempSync(join(tmpdir(), "orch-e3-budget-bind-"));
+    try {
+      const sup = supervisorWith(new Map([[RUN_A, pewRun(overrides)]]));
+      assert.throws(
+        () => sup.bindTask({ dir, run: "r1", task: "I#288", pew_run_id: RUN_A }),
+        /typed budget/,
+        label,
+      );
+      assert.throws(() => readRecord(dir, "I#288"), /ENOENT/, label);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test("E3 inv3 B4: bind without a caller pin pins expectedRole from the journal stamp; later stamp drift is refused", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e3-autopin-"));
+  try {
+    const config = (role) => [{ label: "dev", model: { provider: "p", model: "m", thinking: "high" }, settingsRole: role }];
+    const runs = new Map([[RUN_A, pewRun({ agentConfigurations: config("developer") })]]);
+    const sup = supervisorWith(runs);
+    const bound = sup.bindTask({ dir, run: "r1", task: "I#288", pew_run_id: RUN_A });
+    assert.equal(bound.pew_binding.expectedRole, "developer");
+    runs.set(RUN_A, pewRun({ agentConfigurations: config("reviewer") }));
+    assert.throws(
+      () => sup.report({ dir, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A, session: SESSION_A, summary: "journal stamp drifted after bind", silent: true, nonBlocking: true }),
+      /role/,
+    );
+    assert.equal(readRecord(dir, "I#288").seq, bound.seq);
+    runs.set(RUN_A, pewRun({ agentConfigurations: config("developer") }));
+    const ok = sup.report({ dir, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A, session: SESSION_A, summary: "stamp still matches bind-time pin", silent: true, nonBlocking: true });
+    assert.equal(ok.state, "WORKING");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("E3 inv3 B4: the journal-stamp pin uses the claimed agentId at bind; absent stamp leaves no pin and no role check", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e3-autopin-agent-"));
+  try {
+    const other = { id: `${RUN_A}:2`, name: "rev", label: "rev", state: "running", parentId: null, structuralPath: [], model: null, requestedModel: null, sessionId: SESSION_B, sessionIds: [SESSION_B] };
+    const run = pewRun({
+      agents: [pewRun().agents[0], other],
+      agentConfigurations: [
+        { label: "dev", model: null, settingsRole: "developer" },
+        { label: "rev", model: null, settingsRole: "reviewer" },
+      ],
+    });
+    const sup = supervisorWith(new Map([[RUN_A, run]]));
+    const bound = sup.bindTask({ dir, run: "r1", task: "I#288", pew_run_id: RUN_A, expectedAgentId: other.id });
+    assert.equal(bound.pew_binding.expectedRole, "reviewer");
+    const ok = sup.report({ dir, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A, session: SESSION_B, summary: "claimed agent stamp matches", silent: true, nonBlocking: true });
+    assert.equal(ok.state, "WORKING");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  const dir2 = mkdtempSync(join(tmpdir(), "orch-e3-autopin-absent-"));
+  try {
+    const sup = supervisorWith(new Map([[RUN_A, pewRun({ agentConfigurations: [] })]]));
+    const bound = sup.bindTask({ dir: dir2, run: "r1", task: "I#288", pew_run_id: RUN_A });
+    assert.equal(bound.pew_binding.expectedRole, undefined);
+    const ok = sup.report({ dir: dir2, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A, session: SESSION_A, summary: "pre-stamp run: recorded residual, no role check", silent: true, nonBlocking: true });
+    assert.equal(ok.state, "WORKING");
+  } finally {
+    rmSync(dir2, { recursive: true, force: true });
+  }
 });
 
 test("reader: state agents expose parent/session/model join fields, snapshot exposes budget/aliases/configurations, malformed snapshot reads empty", () => {
@@ -1690,6 +1825,39 @@ test("reader: state agents expose parent/session/model join fields, snapshot exp
     const degraded = readPewRun({ runId: RUN_A, scanRoots: [root] });
     assert.deepEqual(degraded.agentConfigurations, []);
     assert.deepEqual(degraded.modelAliases, {});
+    // B1: a caller-claimed pi-ext-roles settings entry is not a stamp.
+    writeFileSync(join(runDirPath, "snapshot.json"), JSON.stringify({
+      budget: { tokens: { soft: 1, hard: 2 } },
+      modelAliases: {},
+      agentConfigurations: {
+        "agent/callsite%3A1/occurrence%3A1": {
+          label: "dev",
+          model: { provider: "p", model: "m", thinking: "high" },
+          settings: { "pi-ext-roles": { role: "developer" } },
+        },
+      },
+    }));
+    const claimedOnly = readPewRun({ runId: RUN_A, scanRoots: [root] });
+    assert.equal(claimedOnly.agentConfigurations.length, 1);
+    assert.equal(claimedOnly.agentConfigurations[0].settingsRole, null);
+    // B1 end-to-end: snapshot carries only a pi-ext-roles claim and the
+    // supervisor pinned expectedRole developer at bind -> REFUSED,
+    // because the supervisor stamp is absent, not because it mismatches.
+    const dir = mkdtempSync(join(tmpdir(), "orch-e3-claimed-role-"));
+    try {
+      const sup = createMailboxSupervisor({
+        providerVerifier: () => ({ status: "verified" }),
+        pewRunReader: ({ runId }) => readPewRun({ runId, scanRoots: [root] }),
+      });
+      const bound = sup.bindTask({ dir, run: "r1", task: "I#288", pew_run_id: RUN_A, expectedRole: "developer" });
+      assert.throws(
+        () => sup.report({ dir, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A, session: SESSION_A, summary: "pi-ext-roles claim is not a stamp", silent: true, nonBlocking: true }),
+        /role/,
+      );
+      assert.equal(readRecord(dir, "I#288").seq, bound.seq);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
