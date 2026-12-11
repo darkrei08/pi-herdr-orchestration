@@ -255,6 +255,558 @@ test("E4: a self-declared candidate outside the bound worktree branch is refused
   }
 });
 
+test("E1 sibling no-claim: a WORKING report in a sibling mailbox run without a PEW claim is refused when the task is bound active in another run", () => {
+  const root = mkdtempSync(join(tmpdir(), "orch-e1-sib-noclaim-"));
+  try {
+    const r1 = join(root, "orchestrator", "r1");
+    const r2 = join(root, "orchestrator", "r2");
+    const sup = supervisorWith(new Map([[RUN_A, pewRun()]]));
+    sup.bindTask({ dir: r1, run: "r1", task: "I#288", pew_run_id: RUN_A });
+    const holder = sup.report({ dir: r1, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A, summary: "holder", silent: true, nonBlocking: true });
+    assert.throws(
+      () => sup.report({ dir: r2, run: "r2", task: "I#288", state: "WORKING", summary: "sibling no-claim forge", silent: true, nonBlocking: true }),
+      /second active execution.*another mailbox run|must claim pew_run_id/,
+    );
+    assert.throws(() => readRecord(r2, "I#288"), /ENOENT/);
+    assert.equal(readRecord(r1, "I#288").seq, holder.seq);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("E1 sibling correct-claim shadow: a report in a sibling run claiming the bound PEW run is refused as a second active record; holder unchanged and still admitted", () => {
+  const root = mkdtempSync(join(tmpdir(), "orch-e1-sib-shadow-"));
+  try {
+    const r1 = join(root, "orchestrator", "r1");
+    const r2 = join(root, "orchestrator", "r2");
+    const sup = supervisorWith(new Map([[RUN_A, pewRun()]]));
+    sup.bindTask({ dir: r1, run: "r1", task: "I#288", pew_run_id: RUN_A });
+    const holder = sup.report({ dir: r1, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A, summary: "holder", silent: true, nonBlocking: true });
+    assert.throws(
+      () => sup.report({ dir: r2, run: "r2", task: "I#288", state: "WORKING", pew_run_id: RUN_A, summary: "shadow correct-claim forge", silent: true, nonBlocking: true }),
+      /second active execution|another mailbox run/,
+    );
+    assert.throws(() => readRecord(r2, "I#288"), /ENOENT/);
+    const saved = readRecord(r1, "I#288");
+    assert.equal(saved.seq, holder.seq);
+    assert.equal(saved.pew_binding.runId, RUN_A);
+    const stillHolder = sup.report({ dir: r1, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A, summary: "holder still works", silent: true, nonBlocking: true });
+    assert.equal(stillHolder.seq, holder.seq + 1);
+    assert.equal(stillHolder.pew_binding.runId, RUN_A);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("E1 sibling correct-claim shadow: bindTask for the bound run in a sibling mailbox run is refused and persists nothing", () => {
+  const root = mkdtempSync(join(tmpdir(), "orch-e1-sib-bindshadow-"));
+  try {
+    const r1 = join(root, "orchestrator", "r1");
+    const r2 = join(root, "orchestrator", "r2");
+    const sup = supervisorWith(new Map([[RUN_A, pewRun()]]));
+    sup.bindTask({ dir: r1, run: "r1", task: "I#288", pew_run_id: RUN_A });
+    const holder = sup.report({ dir: r1, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A, summary: "holder", silent: true, nonBlocking: true });
+    assert.throws(
+      () => sup.bindTask({ dir: r2, run: "r2", task: "I#288", pew_run_id: RUN_A }),
+      /second active execution|another mailbox run/,
+    );
+    assert.throws(() => readRecord(r2, "I#288"), /ENOENT/);
+    assert.equal(readRecord(r1, "I#288").seq, holder.seq);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("E1 sibling ask: ask in a sibling mailbox run is refused when the task is bound active in another run and persists nothing; holder ask still works in its own run", () => {
+  const root = mkdtempSync(join(tmpdir(), "orch-e1-sib-ask-"));
+  try {
+    const r1 = join(root, "orchestrator", "r1");
+    const r2 = join(root, "orchestrator", "r2");
+    const sup = supervisorWith(new Map([[RUN_A, pewRun()]]));
+    sup.bindTask({ dir: r1, run: "r1", task: "I#288", pew_run_id: RUN_A });
+    const holder = sup.report({ dir: r1, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A, summary: "holder", silent: true, nonBlocking: true });
+    assert.throws(
+      () => sup.ask({ dir: r2, run: "r2", task: "I#288", question: "which branch?", silent: true, nonBlocking: true }),
+      /second active execution.*another mailbox run|must claim pew_run_id|bound in another mailbox run/,
+    );
+    assert.throws(
+      () => sup.ask({ dir: r2, run: "r2", task: "I#288", question: "which branch?", pew_run_id: RUN_A, silent: true, nonBlocking: true }),
+      /second active execution|another mailbox run/,
+    );
+    assert.throws(() => readRecord(r2, "I#288"), /ENOENT/);
+    assert.equal(readRecord(r1, "I#288").seq, holder.seq);
+    const asked = sup.ask({ dir: r1, run: "r1", task: "I#288", question: "which branch?", silent: true, nonBlocking: true });
+    assert.equal(asked.state, "BLOCKED");
+    assert.equal(asked.pew_binding.runId, RUN_A);
+    const answered = sup.reply({ dir: r1, run: "r1", task: "I#288", question_id: asked.pending_ask.message_id, answer: "the bound one", silent: true, nonBlocking: true });
+    assert.equal(answered.state, "WORKING");
+    assert.equal(answered.pew_binding.runId, RUN_A);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("E1 sibling reply: reply in a sibling mailbox run to a pre-bind shadow record is refused and persists nothing", () => {
+  const root = mkdtempSync(join(tmpdir(), "orch-e1-sib-reply-"));
+  try {
+    const r1 = join(root, "orchestrator", "r1");
+    const r2 = join(root, "orchestrator", "r2");
+    const sup = supervisorWith(new Map([[RUN_A, pewRun()]]));
+    const shadowAsk = sup.ask({ dir: r2, run: "r2", task: "I#288", question: "pre-bind question?", silent: true, nonBlocking: true });
+    sup.bindTask({ dir: r1, run: "r1", task: "I#288", pew_run_id: RUN_A });
+    const holder = sup.report({ dir: r1, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A, summary: "holder", silent: true, nonBlocking: true });
+    assert.throws(
+      () => sup.reply({ dir: r2, run: "r2", task: "I#288", question_id: shadowAsk.pending_ask.message_id, answer: "shadow answer", silent: true, nonBlocking: true }),
+      /second active execution.*another mailbox run|bound in another mailbox run|must claim pew_run_id/,
+    );
+    const shadow = readRecord(r2, "I#288");
+    assert.equal(shadow.seq, shadowAsk.seq);
+    assert.equal(shadow.state, "BLOCKED");
+    assert.equal(shadow.pending_ask.question, "pre-bind question?");
+    assert.equal(readRecord(r1, "I#288").seq, holder.seq);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("E1 sibling heartbeat replay: an exact replay in a sibling run is refused after bind+WORKING in another run; seq unchanged in both runs", () => {
+  const root = mkdtempSync(join(tmpdir(), "orch-e1-sib-replay-"));
+  try {
+    const r1 = join(root, "orchestrator", "r1");
+    const r2 = join(root, "orchestrator", "r2");
+    const sup = supervisorWith(new Map([[RUN_A, pewRun()]]));
+    const preBind = sup.report({ dir: r2, run: "r2", task: "I#288", state: "WORKING", summary: "pre-bind work", silent: true, nonBlocking: true });
+    sup.bindTask({ dir: r1, run: "r1", task: "I#288", pew_run_id: RUN_A });
+    const holder = sup.report({ dir: r1, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A, summary: "pre-bind work", silent: true, nonBlocking: true });
+    assert.throws(
+      () => sup.report({ dir: r2, run: "r2", task: "I#288", state: "WORKING", summary: "pre-bind work", silent: true, nonBlocking: true }),
+      /second active execution.*another mailbox run|must claim pew_run_id|bound in another mailbox run/,
+    );
+    assert.throws(
+      () => sup.report({ dir: r2, run: "r2", task: "I#288", state: "WORKING", pew_run_id: RUN_A, summary: "pre-bind work", silent: true, nonBlocking: true }),
+      /second active execution|another mailbox run/,
+    );
+    assert.equal(readRecord(r2, "I#288").seq, preBind.seq);
+    assert.equal(readRecord(r1, "I#288").seq, holder.seq);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("E1: bindTask idempotent same-run rebind revalidates the journal and refuses a terminal run", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e1-rebind-"));
+  try {
+    const runs = new Map([[RUN_A, pewRun()]]);
+    const sup = supervisorWith(runs);
+    const bound = sup.bindTask({ dir, run: "r1", task: "I#288", pew_run_id: RUN_A });
+    runs.set(RUN_A, pewRun({ state: "completed" }));
+    assert.throws(
+      () => sup.bindTask({ dir, run: "r1", task: "I#288", pew_run_id: RUN_A }),
+      /terminal \(completed\)|cannot bind/,
+    );
+    assert.equal(readRecord(dir, "I#288").seq, bound.seq);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("E1 sibling: a BLOCKED sibling bound to a terminal PEW run still requires lineage for a new bind in another run", () => {
+  const RUN_C = "33333333-3333-4333-8333-333333333333";
+  const root = mkdtempSync(join(tmpdir(), "orch-e1-sib-blocked-"));
+  try {
+    const r1 = join(root, "orchestrator", "r1");
+    const r2 = join(root, "orchestrator", "r2");
+    mkdirSync(r1, { recursive: true });
+    writeFileSync(join(r1, fileFor("I#288")), JSON.stringify({
+      task: "I#288", state: "BLOCKED", seq: 3,
+      pew_binding: { runId: RUN_A, state: "failed", branch: null, worktreePath: null },
+    }));
+    const sup = supervisorWith(new Map([
+      [RUN_A, pewRun({ state: "failed" })],
+      [RUN_B, pewRun({ id: RUN_B, retry: { sourceRunId: RUN_A } })],
+      [RUN_C, pewRun({ id: RUN_C })],
+    ]));
+    assert.throws(
+      () => sup.bindTask({ dir: r2, run: "r2", task: "I#288", pew_run_id: RUN_C }),
+      /second active execution.*another mailbox run/,
+    );
+    assert.throws(() => readRecord(r2, "I#288"), /ENOENT/);
+    const successor = sup.bindTask({ dir: r2, run: "r2", task: "I#288", pew_run_id: RUN_B });
+    assert.equal(successor.pew_binding.runId, RUN_B);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("E1: bindTask refuses a terminal-evidence state and an unverifiable owner, persisting nothing", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e1-bind-state-owner-"));
+  try {
+    const sup = supervisorWith(new Map([[RUN_A, pewRun()], [RUN_B, pewRun({ id: RUN_B, worktrees: [{ owner: null, path: join(dir, "wt"), branch: null }] })]]));
+    assert.throws(
+      () => sup.bindTask({ dir, run: "r1", task: "I#288", pew_run_id: RUN_A, state: "CLOSED" }),
+      /terminal-evidence/,
+    );
+    assert.throws(() => readRecord(dir, "I#288"), /ENOENT/);
+    assert.throws(
+      () => sup.bindTask({ dir, run: "r1", task: "I#288", pew_run_id: RUN_B, owner: "claimed-owner" }),
+      /owner claimed-owner does not match/,
+    );
+    assert.throws(() => readRecord(dir, "I#288"), /ENOENT/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("E1: a FAILED bound task reopens WORKING under the same run only while its journal is non-terminal (in-run retry / budget resume)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e1-failed-samerun-"));
+  try {
+    const runs = new Map([[RUN_A, pewRun()]]);
+    const sup = supervisorWith(runs);
+    sup.bindTask({ dir, run: "r1", task: "I#288", pew_run_id: RUN_A });
+    sup.report({ dir, run: "r1", task: "I#288", state: "FAILED", pew_run_id: RUN_A, summary: "attempt failed", silent: true, nonBlocking: true });
+    const resumed = sup.report({ dir, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A, summary: "in-run retry", silent: true, nonBlocking: true });
+    assert.equal(resumed.state, "WORKING");
+    assert.equal(resumed.pew_binding.runId, RUN_A);
+    const failedAgain = sup.report({ dir, run: "r1", task: "I#288", state: "FAILED", pew_run_id: RUN_A, summary: "failed again", silent: true, nonBlocking: true });
+    runs.set(RUN_A, pewRun({ state: "completed" }));
+    assert.throws(
+      () => sup.report({ dir, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A, summary: "reopen over completed run", silent: true, nonBlocking: true }),
+      /is terminal \(completed\)/,
+    );
+    assert.equal(readRecord(dir, "I#288").seq, failedAgain.seq);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("E1: bindTask for a successor run resets a READY record to a fresh ASSIGNED attempt without stale candidate or evidence", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e1-bind-reset-"));
+  try {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, fileFor("I#288")), JSON.stringify({
+      task: "I#288", state: "READY", seq: 4, summary: "ready", candidate: "a".repeat(40),
+      checks: [{ name: "unit", status: "PASS" }], evidence_ref: "ref:sha256:abc",
+      evidence_binding: { task: "I#288", status: "verified" },
+      pew_binding: { runId: RUN_A, state: "failed", branch: null, worktreePath: null },
+    }));
+    const sup = supervisorWith(new Map([[RUN_A, pewRun({ state: "failed" })], [RUN_B, pewRun({ id: RUN_B, retry: { sourceRunId: RUN_A } })]]));
+    const bound = sup.bindTask({ dir, run: "r1", task: "I#288", pew_run_id: RUN_B });
+    assert.equal(bound.state, "ASSIGNED");
+    assert.equal(bound.pew_binding.runId, RUN_B);
+    assert.equal(bound.candidate, undefined);
+    assert.deepEqual(bound.checks, []);
+    assert.equal(bound.evidence_binding, null);
+    assert.equal(bound.evidence_ref, null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("E4: bindTask refuses a second task on the same PEW run and worktree; the same run on a different worktree is admitted", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e4-samerun-wt-"));
+  try {
+    const wt1 = join(dir, "wt1");
+    const wt2 = join(dir, "wt2");
+    const sup = supervisorWith(new Map([[RUN_A, pewRun({ worktrees: [
+      { owner: "o1", path: wt1, branch: null },
+      { owner: "o2", path: wt2, branch: null },
+    ] })]]));
+    sup.bindTask({ dir, run: "r1", task: "I#288-A", pew_run_id: RUN_A, worktreePath: wt1 });
+    assert.throws(
+      () => sup.bindTask({ dir, run: "r1", task: "I#288-B", pew_run_id: RUN_A, worktreePath: wt1 }),
+      /already bound to PEW run .*same worktree \(.*wt1\)/
+    );
+    assert.throws(() => readRecord(dir, "I#288-B"), /ENOENT/);
+    const other = sup.bindTask({ dir, run: "r1", task: "I#288-B", pew_run_id: RUN_A, worktreePath: wt2 });
+    assert.equal(other.pew_binding.runId, RUN_A);
+    assert.equal(other.pew_binding.worktreePath, wt2);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("E2: ask and reply claiming or inheriting a journal-terminal PEW run are refused and persist nothing", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e2-interaction-terminal-"));
+  try {
+    const runs = new Map([[RUN_A, pewRun()]]);
+    const sup = supervisorWith(runs);
+    sup.bindTask({ dir, run: "r1", task: "I#288", pew_run_id: RUN_A });
+    sup.report({ dir, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A, summary: "holder", silent: true, nonBlocking: true });
+    const asked = sup.ask({ dir, run: "r1", task: "I#288", question: "before terminal?", silent: true, nonBlocking: true });
+    runs.set(RUN_A, pewRun({ state: "completed" }));
+    assert.throws(
+      () => sup.ask({ dir, run: "r1", task: "I#288", question: "after terminal?", pew_run_id: RUN_A, silent: true, nonBlocking: true }),
+      /is terminal \(completed\)/,
+    );
+    assert.throws(
+      () => sup.reply({ dir, run: "r1", task: "I#288", question_id: asked.pending_ask.message_id, answer: "too late", silent: true, nonBlocking: true }),
+      /is terminal \(completed\)/,
+    );
+    const saved = readRecord(dir, "I#288");
+    assert.equal(saved.seq, asked.seq);
+    assert.equal(saved.state, "BLOCKED");
+    assert.equal(saved.pending_ask.question, "before terminal?");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("E2: a READY report claiming a failure-terminal PEW run is refused; a completed run stays claimable by terminal reports", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e2-ready-failed-"));
+  try {
+    const runs = new Map([[RUN_A, pewRun()]]);
+    const sup = supervisorWith(runs);
+    sup.bindTask({ dir, run: "r1", task: "I#288", pew_run_id: RUN_A });
+    const before = readRecord(dir, "I#288");
+    for (const bad of ["failed", "stopped", "interrupted", "cancelled"]) {
+      runs.set(RUN_A, pewRun({ state: bad }));
+      assert.throws(
+        () => sup.report({ dir, run: "r1", task: "I#288", state: "READY", pew_run_id: RUN_A, summary: `ready over ${bad} run`, silent: true, nonBlocking: true }),
+        new RegExp("is terminal \\(" + bad + "\\)"),
+      );
+    }
+    assert.equal(readRecord(dir, "I#288").seq, before.seq);
+    runs.set(RUN_A, pewRun({ state: "completed" }));
+    const terminalClaim = sup.report({ dir, run: "r1", task: "I#288", state: "READY", pew_run_id: RUN_A, summary: "ready over completed run", silent: true, nonBlocking: true });
+    assert.equal(terminalClaim.pew_binding.runId, RUN_A);
+    assert.equal(terminalClaim.state, "BLOCKED");
+    runs.set(RUN_A, pewRun({ state: "failed" }));
+    const blockedOverFailed = sup.report({ dir, run: "r1", task: "I#288", state: "BLOCKED", pew_run_id: RUN_A, summary: "blocked over failed run", silent: true, nonBlocking: true });
+    assert.equal(blockedOverFailed.state, "BLOCKED");
+    const failedOverFailed = sup.report({ dir, run: "r1", task: "I#288", state: "FAILED", pew_run_id: RUN_A, summary: "failed over failed run", silent: true, nonBlocking: true });
+    assert.equal(failedOverFailed.state, "FAILED");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("E4: bindTask refuses a second task on the same worktree under a different PEW run", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e4-samewt-diff-"));
+  try {
+    const wt1 = join(dir, "wt1");
+    const sup = supervisorWith(new Map([
+      [RUN_A, pewRun({ worktrees: [{ owner: "o1", path: wt1, branch: null }] })],
+      [RUN_B, pewRun({ id: RUN_B, worktrees: [{ owner: "o2", path: wt1, branch: null }] })],
+    ]));
+    sup.bindTask({ dir, run: "r1", task: "I#288-A", pew_run_id: RUN_A, worktreePath: wt1 });
+    assert.throws(
+      () => sup.bindTask({ dir, run: "r1", task: "I#288-B", pew_run_id: RUN_B, worktreePath: wt1 }),
+      /already bound to PEW run .*same worktree/,
+    );
+    assert.throws(() => readRecord(dir, "I#288-B"), /ENOENT/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("E4: a bound candidate is refused when the bound worktree has been switched to another branch at the same commit", () => {
+  const repo = gitRepo();
+  try {
+    const runs = new Map([[RUN_A, pewRun({ worktrees: [{ owner: "owner-a", path: repo.dir, branch: "ticket/288-bound", cwd: repo.dir, base: repo.base }] })]]);
+    const sup = supervisorWith(runs);
+    sup.bindTask({ dir: repo.dir, run: "r1", task: "I#288", pew_run_id: RUN_A });
+    const ok = sup.report({
+      dir: repo.dir, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A,
+      candidate: repo.boundHead, branch: "ticket/288-bound", summary: "on bound branch", silent: true, nonBlocking: true,
+    });
+    const git = (args) => spawnSync("git", args, { cwd: repo.dir, encoding: "utf8" });
+    assert.equal(git(["checkout", "-qb", "switched-branch", repo.boundHead]).status, 0);
+    assert.equal(git(["rev-parse", "HEAD"]).stdout.trim(), repo.boundHead);
+    assert.throws(
+      () => sup.report({
+        dir: repo.dir, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A,
+        candidate: repo.boundHead, branch: "ticket/288-bound", summary: "worktree switched branch", silent: true, nonBlocking: true,
+      }),
+      /current branch switched-branch|not an ancestor of the bound worktree/,
+    );
+    assert.equal(readRecord(repo.dir, "I#288").seq, ok.seq);
+    assert.equal(git(["checkout", "-q", "--detach", repo.boundHead]).status, 0);
+    assert.throws(
+      () => sup.report({
+        dir: repo.dir, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A,
+        candidate: repo.boundHead, branch: "ticket/288-bound", summary: "worktree detached HEAD", silent: true, nonBlocking: true,
+      }),
+      /detached|current branch/,
+    );
+    assert.equal(readRecord(repo.dir, "I#288").seq, ok.seq);
+    assert.equal(git(["checkout", "-q", "ticket/288-bound"]).status, 0);
+  } finally {
+    rmSync(repo.dir, { recursive: true, force: true });
+  }
+});
+
+test("E1: a FAILED bound task cannot move to READY, CLOSED or BLOCKED under the same run; only a FAILED update or a successor/resume may follow", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e1-failed-terminal-"));
+  try {
+    const sup = supervisorWith(new Map([[RUN_A, pewRun()]]));
+    sup.bindTask({ dir, run: "r1", task: "I#288", pew_run_id: RUN_A });
+    const failed = sup.report({ dir, run: "r1", task: "I#288", state: "FAILED", pew_run_id: RUN_A, summary: "attempt failed", silent: true, nonBlocking: true });
+    for (const bad of ["READY", "CLOSED", "BLOCKED", "DEVELOPMENT"]) {
+      assert.throws(
+        () => sup.report({ dir, run: "r1", task: "I#288", state: bad, pew_run_id: RUN_A, summary: `escape to ${bad}`, silent: true, nonBlocking: true }),
+        /FAILED \(terminal per attempt\)|successor run/,
+      );
+    }
+    assert.equal(readRecord(dir, "I#288").seq, failed.seq);
+    const stillFailed = sup.report({ dir, run: "r1", task: "I#288", state: "FAILED", pew_run_id: RUN_A, summary: "failure detail", silent: true, nonBlocking: true });
+    assert.equal(stillFailed.state, "FAILED");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("E4: bindTask reclaims a CLOSED task worktree only after its bound PEW run is journal-terminal", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e4-reclaim-"));
+  try {
+    const wt1 = join(dir, "wt1");
+    const runs = new Map([
+      [RUN_A, pewRun({ worktrees: [{ owner: "o1", path: wt1, branch: null }] })],
+      [RUN_B, pewRun({ id: RUN_B, worktrees: [{ owner: "o2", path: wt1, branch: null }] })],
+    ]);
+    const sup = supervisorWith(runs);
+    sup.bindTask({ dir, run: "r1", task: "I#288-A", pew_run_id: RUN_A, worktreePath: wt1 });
+    const closed = readRecord(dir, "I#288-A");
+    writeFileSync(join(dir, fileFor("I#288-A")), JSON.stringify({ ...closed, state: "CLOSED" }));
+    assert.throws(
+      () => sup.bindTask({ dir, run: "r1", task: "I#288-B", pew_run_id: RUN_B, worktreePath: wt1 }),
+      /already bound to PEW run .*same worktree/,
+    );
+    runs.set(RUN_A, pewRun({ state: "completed", worktrees: [{ owner: "o1", path: wt1, branch: null }] }));
+    const reclaimed = sup.bindTask({ dir, run: "r1", task: "I#288-B", pew_run_id: RUN_B, worktreePath: wt1 });
+    assert.equal(reclaimed.pew_binding.runId, RUN_B);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("E4: a successor binding does not inherit the previous run branch, path or owner its journal does not identify", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e4-successor-owner-"));
+  try {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, fileFor("I#288")), JSON.stringify({
+      task: "I#288", state: "FAILED", seq: 2, summary: "old attempt",
+      pew_binding: { runId: RUN_A, state: "failed", branch: "old-branch", worktreePath: "/old/wt", owner: "old-owner" },
+    }));
+    const sup = supervisorWith(new Map([[RUN_A, pewRun({ state: "failed" })], [RUN_B, pewRun({ id: RUN_B, retry: { sourceRunId: RUN_A } })]]));
+    const bound = sup.bindTask({ dir, run: "r1", task: "I#288", pew_run_id: RUN_B });
+    assert.equal(bound.pew_binding.runId, RUN_B);
+    assert.equal(bound.pew_binding.branch, null);
+    assert.equal(bound.pew_binding.worktreePath, null);
+    assert.equal(bound.pew_binding.owner, null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("E4: a successor report stamps the new run own worktree, not the previous binding branch and path", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e4-successor-report-"));
+  try {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, fileFor("I#288")), JSON.stringify({
+      task: "I#288", state: "WORKING", seq: 2, summary: "old attempt",
+      pew_binding: { runId: RUN_A, state: "failed", branch: "old-branch", worktreePath: "/old/wt", owner: "old-owner" },
+    }));
+    const sup = supervisorWith(new Map([
+      [RUN_A, pewRun({ state: "failed" })],
+      [RUN_B, pewRun({ id: RUN_B, retry: { sourceRunId: RUN_A }, worktrees: [{ owner: "new-owner", path: "/new/wt", branch: "new-branch" }] })],
+    ]));
+    const reported = sup.report({ dir, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_B, summary: "successor attempt", silent: true, nonBlocking: true });
+    assert.equal(reported.pew_binding.runId, RUN_B);
+    assert.equal(reported.pew_binding.branch, "new-branch");
+    assert.equal(reported.pew_binding.worktreePath, "/new/wt");
+    assert.equal(reported.pew_binding.owner, "new-owner");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("E4: a FAILED task worktree is reclaimable by another task once its bound run is journal-terminal", () => {
+  const RUN_C = "33333333-3333-4333-8333-333333333333";
+  const dir = mkdtempSync(join(tmpdir(), "orch-e4-reclaim-failed-"));
+  try {
+    const wt1 = join(dir, "wt1");
+    const runs = new Map([
+      [RUN_A, pewRun({ worktrees: [{ owner: "o1", path: wt1, branch: null }] })],
+      [RUN_C, pewRun({ id: RUN_C, worktrees: [{ owner: "o3", path: wt1, branch: null }] })],
+    ]);
+    const sup = supervisorWith(runs);
+    sup.bindTask({ dir, run: "r1", task: "I#288-A", pew_run_id: RUN_A, worktreePath: wt1 });
+    const bound = readRecord(dir, "I#288-A");
+    writeFileSync(join(dir, fileFor("I#288-A")), JSON.stringify({ ...bound, state: "FAILED" }));
+    assert.throws(
+      () => sup.bindTask({ dir, run: "r1", task: "I#288-C", pew_run_id: RUN_C, worktreePath: wt1 }),
+      /already bound to PEW run .*same worktree/,
+    );
+    runs.set(RUN_A, pewRun({ state: "completed", worktrees: [{ owner: "o1", path: wt1, branch: null }] }));
+    const reclaimed = sup.bindTask({ dir, run: "r1", task: "I#288-C", pew_run_id: RUN_C, worktreePath: wt1 });
+    assert.equal(reclaimed.pew_binding.runId, RUN_C);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("E1 sibling CLOSED: a task CLOSED in another mailbox run cannot be bound or reported again in a sibling run", () => {
+  const root = mkdtempSync(join(tmpdir(), "orch-e1-sib-closed-"));
+  try {
+    const r1 = join(root, "orchestrator", "r1");
+    const r2 = join(root, "orchestrator", "r2");
+    mkdirSync(r1, { recursive: true });
+    writeFileSync(join(r1, fileFor("I#288")), JSON.stringify({
+      task: "I#288", state: "CLOSED", seq: 5,
+      pew_binding: { runId: RUN_A, state: "completed", branch: null, worktreePath: null },
+    }));
+    const sup = supervisorWith(new Map([[RUN_A, pewRun({ state: "completed" })], [RUN_B, pewRun({ id: RUN_B })]]));
+    assert.throws(
+      () => sup.bindTask({ dir: r2, run: "r2", task: "I#288", pew_run_id: RUN_B }),
+      /CLOSED in another mailbox run|CLOSED is irreversible/,
+    );
+    assert.throws(
+      () => sup.report({ dir: r2, run: "r2", task: "I#288", state: "WORKING", pew_run_id: RUN_B, summary: "reopen closed", silent: true, nonBlocking: true }),
+      /CLOSED in another mailbox run|CLOSED is irreversible/,
+    );
+    assert.throws(() => readRecord(r2, "I#288"), /ENOENT/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("E4: bindTask fails closed when the local worktree listing cannot verify a PEW worktree branch", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e4-listing-fail-"));
+  try {
+    const missing = join(dir, "no-such-worktree");
+    const sup = supervisorWith(new Map([[RUN_A, pewRun({ cwd: missing, worktrees: [{ owner: "o1", path: missing, branch: "ticket/288-bound" }] })]]));
+    assert.throws(
+      () => sup.bindTask({ dir, run: "r1", task: "I#288", pew_run_id: RUN_A }),
+      /cannot be verified against a local worktree/,
+    );
+    assert.throws(() => readRecord(dir, "I#288"), /ENOENT/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("E4: bindTask refuses a second task when the new binding has a path and the existing binding has only the same branch", () => {
+  const repo = gitRepo();
+  try {
+    writeFileSync(join(repo.dir, fileFor("I#288-A")), JSON.stringify({
+      task: "I#288-A", state: "WORKING", seq: 1,
+      pew_binding: { runId: RUN_A, state: "running", branch: "ticket/288-bound", worktreePath: null },
+    }));
+    const runs = new Map([
+      [RUN_A, pewRun()],
+      [RUN_B, pewRun({ id: RUN_B, worktrees: [{ owner: "o2", path: repo.dir, branch: "ticket/288-bound", cwd: repo.dir, base: repo.base }] })],
+    ]);
+    const sup = supervisorWith(runs);
+    assert.throws(
+      () => sup.bindTask({ dir: repo.dir, run: "r1", task: "I#288-B", pew_run_id: RUN_B }),
+      /already bound to PEW run .*same worktree/,
+    );
+    assert.throws(() => readRecord(repo.dir, "I#288-B"), /ENOENT/);
+  } finally {
+    rmSync(repo.dir, { recursive: true, force: true });
+  }
+});
+
 test("E2: bindTask refuses an invented PEW run and persists nothing", () => {
   const dir = mkdtempSync(join(tmpdir(), "orch-e2-bind-"));
   try {
