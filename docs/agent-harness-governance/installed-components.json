@@ -47,7 +47,7 @@
         "branch": "research/eahg-05-inventory",
         "commit": "199b8ec87187b1aa25db4571d3ea4eb4998e4520",
         "path": "docs/agent-harness-governance/research/eahg-05-inventory.SANITIZED.md",
-        "line": 81
+        "line": 83
       }
     },
     {
@@ -72,7 +72,7 @@
         "branch": "research/eahg-05-inventory",
         "commit": "199b8ec87187b1aa25db4571d3ea4eb4998e4520",
         "path": "docs/agent-harness-governance/research/eahg-05-inventory.SANITIZED.md",
-        "line": 82
+        "line": 84
       }
     },
     {
@@ -97,7 +97,7 @@
         "branch": "research/eahg-05-inventory",
         "commit": "199b8ec87187b1aa25db4571d3ea4eb4998e4520",
         "path": "docs/agent-harness-governance/research/eahg-05-inventory.SANITIZED.md",
-        "line": 83
+        "line": 85
       }
     },
     {
@@ -122,7 +122,7 @@
         "branch": "research/eahg-05-inventory",
         "commit": "199b8ec87187b1aa25db4571d3ea4eb4998e4520",
         "path": "docs/agent-harness-governance/research/eahg-05-inventory.SANITIZED.md",
-        "line": 84
+        "line": 86
       }
     },
     {
@@ -147,7 +147,7 @@
         "branch": "research/eahg-05-inventory",
         "commit": "199b8ec87187b1aa25db4571d3ea4eb4998e4520",
         "path": "docs/agent-harness-governance/research/eahg-05-inventory.SANITIZED.md",
-        "line": 85
+        "line": 87
       }
     },
     {
@@ -172,7 +172,7 @@
         "branch": "research/eahg-05-inventory",
         "commit": "199b8ec87187b1aa25db4571d3ea4eb4998e4520",
         "path": "docs/agent-harness-governance/research/eahg-05-inventory.SANITIZED.md",
-        "line": 86
+        "line": 88
       }
     },
     {
@@ -197,7 +197,7 @@
         "branch": "research/eahg-05-inventory",
         "commit": "199b8ec87187b1aa25db4571d3ea4eb4998e4520",
         "path": "docs/agent-harness-governance/research/eahg-05-inventory.SANITIZED.md",
-        "line": 87
+        "line": 89
       }
     },
     {
@@ -215,7 +215,7 @@
         "ENABLED",
         "INVOKED"
       ],
-      "lifecycle_raw": "INSTALLED, LOADED, ENABLED; INVOKED unproven (see §4)",
+      "lifecycle_raw": "INSTALLED, LOADED, ENABLED; INVOKED unproven (see \u00a74)",
       "owner_repo": null,
       "owner_basis": "BLOCKED_UNVERIFIED: npm/local package not listed as owned in EAHG-01 s2/s3; owner not invented. Identity from EAHG-05 s1.3 only",
       "evidence": {
@@ -223,7 +223,7 @@
         "branch": "research/eahg-05-inventory",
         "commit": "199b8ec87187b1aa25db4571d3ea4eb4998e4520",
         "path": "docs/agent-harness-governance/research/eahg-05-inventory.SANITIZED.md",
-        "line": 88
+        "line": 90
       }
     },
     {
@@ -248,7 +248,7 @@
         "branch": "research/eahg-05-inventory",
         "commit": "199b8ec87187b1aa25db4571d3ea4eb4998e4520",
         "path": "docs/agent-harness-governance/research/eahg-05-inventory.SANITIZED.md",
-        "line": 89
+        "line": 91
       }
     },
     {
@@ -273,7 +273,7 @@
         "branch": "research/eahg-05-inventory",
         "commit": "199b8ec87187b1aa25db4571d3ea4eb4998e4520",
         "path": "docs/agent-harness-governance/research/eahg-05-inventory.SANITIZED.md",
-        "line": 90
+        "line": 92
       }
     },
     {
@@ -299,7 +299,7 @@
         "branch": "research/eahg-05-inventory",
         "commit": "199b8ec87187b1aa25db4571d3ea4eb4998e4520",
         "path": "docs/agent-harness-governance/research/eahg-05-inventory.SANITIZED.md",
-        "line": 91
+        "line": 93
       }
     },
     {
@@ -324,7 +324,7 @@
         "branch": "research/eahg-05-inventory",
         "commit": "199b8ec87187b1aa25db4571d3ea4eb4998e4520",
         "path": "docs/agent-harness-governance/research/eahg-05-inventory.SANITIZED.md",
-        "line": 92
+        "line": 94
       }
     },
     {
@@ -349,7 +349,7 @@
         "branch": "research/eahg-05-inventory",
         "commit": "199b8ec87187b1aa25db4571d3ea4eb4998e4520",
         "path": "docs/agent-harness-governance/research/eahg-05-inventory.SANITIZED.md",
-        "line": 93
+        "line": 95
       }
     },
     {
@@ -374,7 +374,7 @@
         "branch": "research/eahg-05-inventory",
         "commit": "199b8ec87187b1aa25db4571d3ea4eb4998e4520",
         "path": "docs/agent-harness-governance/research/eahg-05-inventory.SANITIZED.md",
-        "line": 94
+        "line": 96
       }
     },
     {
@@ -400,7 +400,7 @@
         "branch": "research/eahg-05-inventory",
         "commit": "199b8ec87187b1aa25db4571d3ea4eb4998e4520",
         "path": "docs/agent-harness-governance/research/eahg-05-inventory.SANITIZED.md",
-        "line": 95
+        "line": 97
       }
     },
     {
@@ -425,7 +425,7 @@
         "branch": "research/eahg-05-inventory",
         "commit": "199b8ec87187b1aa25db4571d3ea4eb4998e4520",
         "path": "docs/agent-harness-governance/research/eahg-05-inventory.SANITIZED.md",
-        "line": 96
+        "line": 98
       }
     },
     {
@@ -450,7 +450,7 @@
         "branch": "research/eahg-05-inventory",
         "commit": "199b8ec87187b1aa25db4571d3ea4eb4998e4520",
         "path": "docs/agent-harness-governance/research/eahg-05-inventory.SANITIZED.md",
-        "line": 97
+        "line": 99
       }
     },
     {
@@ -475,7 +475,7 @@
         "branch": "research/eahg-05-inventory",
         "commit": "199b8ec87187b1aa25db4571d3ea4eb4998e4520",
         "path": "docs/agent-harness-governance/research/eahg-05-inventory.SANITIZED.md",
-        "line": 98
+        "line": 100
       }
     },
     {
@@ -500,7 +500,7 @@
         "branch": "research/eahg-05-inventory",
         "commit": "199b8ec87187b1aa25db4571d3ea4eb4998e4520",
         "path": "docs/agent-harness-governance/research/eahg-05-inventory.SANITIZED.md",
-        "line": 99
+        "line": 101
       }
     },
     {
@@ -510,7 +510,7 @@
       "version": "6.4.0",
       "revision_or_lock": "tarball",
       "path": "npm/node_modules/@piewf/herdr",
-      "provides": "`dist/index.js`, workflow↔Herdr handoff",
+      "provides": "`dist/index.js`, workflow\u2194Herdr handoff",
       "filtered": false,
       "lifecycle": [
         "INSTALLED",
@@ -525,7 +525,7 @@
         "branch": "research/eahg-05-inventory",
         "commit": "199b8ec87187b1aa25db4571d3ea4eb4998e4520",
         "path": "docs/agent-harness-governance/research/eahg-05-inventory.SANITIZED.md",
-        "line": 100
+        "line": 102
       }
     },
     {
@@ -551,7 +551,7 @@
         "branch": "research/eahg-05-inventory",
         "commit": "199b8ec87187b1aa25db4571d3ea4eb4998e4520",
         "path": "docs/agent-harness-governance/research/eahg-05-inventory.SANITIZED.md",
-        "line": 101
+        "line": 103
       }
     },
     {
@@ -576,7 +576,7 @@
         "branch": "research/eahg-05-inventory",
         "commit": "199b8ec87187b1aa25db4571d3ea4eb4998e4520",
         "path": "docs/agent-harness-governance/research/eahg-05-inventory.SANITIZED.md",
-        "line": 102
+        "line": 104
       }
     },
     {
@@ -601,7 +601,7 @@
         "branch": "research/eahg-05-inventory",
         "commit": "199b8ec87187b1aa25db4571d3ea4eb4998e4520",
         "path": "docs/agent-harness-governance/research/eahg-05-inventory.SANITIZED.md",
-        "line": 103
+        "line": 105
       }
     },
     {
@@ -626,7 +626,7 @@
         "branch": "research/eahg-05-inventory",
         "commit": "199b8ec87187b1aa25db4571d3ea4eb4998e4520",
         "path": "docs/agent-harness-governance/research/eahg-05-inventory.SANITIZED.md",
-        "line": 104
+        "line": 106
       }
     },
     {
@@ -651,13 +651,13 @@
         "branch": "research/eahg-05-inventory",
         "commit": "199b8ec87187b1aa25db4571d3ea4eb4998e4520",
         "path": "docs/agent-harness-governance/research/eahg-05-inventory.SANITIZED.md",
-        "line": 105
+        "line": 107
       }
     },
     {
       "index": 25,
       "name": "pi-ext-roles",
-      "source": "git:github.com/darkrei08/pi-ext-roles@58b4031…",
+      "source": "git:github.com/darkrei08/pi-ext-roles@58b4031\u2026",
       "version": "0.2.1",
       "revision_or_lock": "58b4031932ba` (branch `chore/toolchain-npm12-normalisation`)",
       "path": "git/.../pi-ext-roles",
@@ -676,7 +676,7 @@
         "branch": "research/eahg-05-inventory",
         "commit": "199b8ec87187b1aa25db4571d3ea4eb4998e4520",
         "path": "docs/agent-harness-governance/research/eahg-05-inventory.SANITIZED.md",
-        "line": 106
+        "line": 108
       }
     },
     {
@@ -702,13 +702,13 @@
         "branch": "research/eahg-05-inventory",
         "commit": "199b8ec87187b1aa25db4571d3ea4eb4998e4520",
         "path": "docs/agent-harness-governance/research/eahg-05-inventory.SANITIZED.md",
-        "line": 107
+        "line": 109
       }
     },
     {
       "index": 27,
       "name": "pi-tool-display",
-      "source": "git:github.com/sonSunnoi/pi-tool-display@e8a568b…",
+      "source": "git:github.com/sonSunnoi/pi-tool-display@e8a568b\u2026",
       "version": "0.6.0",
       "revision_or_lock": "e8a568bed563",
       "path": "git/.../pi-tool-display",
@@ -727,7 +727,7 @@
         "branch": "research/eahg-05-inventory",
         "commit": "199b8ec87187b1aa25db4571d3ea4eb4998e4520",
         "path": "docs/agent-harness-governance/research/eahg-05-inventory.SANITIZED.md",
-        "line": 108
+        "line": 110
       }
     }
   ],
