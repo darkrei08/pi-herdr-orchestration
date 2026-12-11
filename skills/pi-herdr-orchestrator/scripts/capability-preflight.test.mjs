@@ -179,13 +179,14 @@ const regexpEscape = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 test("reports a missing captured Pi entrypoint with the missing release, current version, and remedy", () => {
   const report = inspectManagedPiRuntime({ currentVersion: "1.8.0", entrypoint: STALE_ENTRYPOINT, exists: () => false });
   assert.equal(report.status, "missing");
-  assert.equal(report.missingPath, platformPath(STALE_ENTRYPOINT));
+  // The resolver reports the captured entrypoint verbatim; only paths it builds itself use path.join.
+  assert.equal(report.missingPath, STALE_ENTRYPOINT);
   assert.equal(report.missingRelease, "1.6.0");
   assert.throws(
     () => assertManagedPiRuntime({ currentVersion: "1.8.0", entrypoint: STALE_ENTRYPOINT, exists: () => false }),
     (error) => {
       assert.match(error.message, /Stale Pi runtime before launch/);
-      assert.match(error.message, new RegExp(regexpEscape(platformPath(STALE_ENTRYPOINT))));
+      assert.match(error.message, new RegExp(regexpEscape(STALE_ENTRYPOINT)));
       assert.match(error.message, /release 1\.6\.0/);
       assert.match(error.message, /Current Pi version \(install\/current-version\): 1\.8\.0/);
       assert.match(error.message, /Remedy: restart the parent Pi pane\/session/);
@@ -200,7 +201,7 @@ test("missing-release fixture exits nonzero with the actionable message", () => 
   const script = `import { assertManagedPiRuntime } from "${href}"; assertManagedPiRuntime({ currentVersion: "1.8.0", entrypoint: "${STALE_ENTRYPOINT}", exists: () => false });`;
   const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8" });
   assert.notEqual(result.status, 0);
-  assert.match(`${result.stdout}${result.stderr}`, new RegExp(regexpEscape(platformPath(STALE_ENTRYPOINT))));
+  assert.match(`${result.stdout}${result.stderr}`, new RegExp(regexpEscape(STALE_ENTRYPOINT)));
   assert.match(`${result.stdout}${result.stderr}`, /restart the parent Pi pane/);
 });
 
