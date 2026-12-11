@@ -1637,7 +1637,7 @@ test("report accumulates usage deltas and records unknown metrics as unknown", (
   }
 });
 
-test("an exceeded run budget blocks the next transition and names the dimension", () => {
+test("an exceeded mailbox run budget is recorded advisory and names the dimension without blocking (E6 demotion)", () => {
   const dir = mkdtempSync(join(tmpdir(), "orch-budget-"));
   try {
     const start = Date.parse("2026-11-26T11:00:00Z");
@@ -1671,11 +1671,11 @@ test("an exceeded run budget blocks the next transition and names the dimension"
       silent: true,
       nonBlocking: true
     });
-    assert.equal(blocked.state, "BLOCKED");
-    assert.equal(blocked.lifecycle, "blocked");
+    assert.equal(blocked.state, "WORKING");
+    assert.equal(blocked.lifecycle, "running");
     assert.deepEqual(blocked.budget_block, { dimension: "tokens", limit: 10_000, observed: 10_401 });
     const saved = JSON.parse(readFileSync(join(dir, "I-501.json"), "utf8"));
-    assert.equal(saved.state, "BLOCKED");
+    assert.equal(saved.state, "WORKING");
     assert.equal(saved.budget_block.dimension, "tokens");
 
     // An unknown dimension can never prove the ceiling was exceeded.
@@ -1698,7 +1698,48 @@ test("an exceeded run budget blocks the next transition and names the dimension"
   }
 });
 
-test("extension reports and shows accumulated usage until the run budget blocks", async () => {
+test("a WORKING heartbeat replay that exceeds the recorded mailbox budget stays WORKING with an advisory block (E6 demotion)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-budget-heartbeat-"));
+  try {
+    const start = Date.parse("2026-11-26T11:00:00Z");
+    const first = report({
+      dir,
+      run: "run-budget",
+      task: "I#503",
+      state: "WORKING",
+      summary: "still working",
+      now: start,
+      usage: { tokens: 400 },
+      budget: { tokens: 10_000, wall_ms: 3_600_000 },
+      silent: true,
+      nonBlocking: true
+    });
+    assert.equal(first.state, "WORKING");
+    assert.equal(first.budget_block, null);
+    const heartbeat = report({
+      dir,
+      run: "run-budget",
+      task: "I#503",
+      state: "WORKING",
+      summary: "still working",
+      now: start + 4_000,
+      usage: { tokens: 10_001 },
+      silent: true,
+      nonBlocking: true
+    });
+    assert.equal(heartbeat.seq, first.seq + 1);
+    assert.equal(heartbeat.state, "WORKING");
+    assert.equal(heartbeat.lifecycle, "running");
+    assert.deepEqual(heartbeat.budget_block, { dimension: "tokens", limit: 10_000, observed: 10_401 });
+    const saved = JSON.parse(readFileSync(join(dir, "I-503.json"), "utf8"));
+    assert.equal(saved.state, "WORKING");
+    assert.equal(saved.budget_block.dimension, "tokens");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("extension reports and shows accumulated usage; an exceeded mailbox budget is advisory (E6 demotion)", async () => {
   const dir = mkdtempSync(join(tmpdir(), "orch-ext-usage-"));
   const origEnv = process.env.ORCH_DIR;
   process.env.ORCH_DIR = dir;
@@ -1735,7 +1776,7 @@ test("extension reports and shows accumulated usage until the run budget blocks"
       usage: { tokens: 200 },
       budget: { tokens: 1000 }
     });
-    assert.match(blocked.content[0].text, /I#601 BLOCKED/);
+    assert.match(blocked.content[0].text, /I#601 WORKING/);
     assert.match(blocked.content[0].text, /BUDGET tokens/);
   } finally {
     if (origEnv !== undefined) process.env.ORCH_DIR = origEnv;

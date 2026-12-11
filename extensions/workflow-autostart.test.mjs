@@ -9,13 +9,13 @@ import registerWorkflowAutostart, {
 
 test("the autostart directive is idempotent and includes the context tool directive", () => {
   const once = withDirective("base prompt");
-  assert.match(once, /@sting8k\/pi-vcc/);
-  assert.match(once, /vcc_recall/);
+  assert.match(once, /compaction owner/);
+  assert.match(once, /300000/);
   assert.match(once, /gentle-engram/);
   assert.match(once, /builtin:codemode/);
   assert.match(once, /P agent/);
   assert.match(once, /Pain Header/);
-  assert.match(once, /origin\/main/);
+  assert.match(once, /origin\/dev/);
   assert.match(once, /explicit merge authorization/);
   assert.equal(withDirective(once), once);
   assert.ok(once.includes(MARKER));
@@ -67,7 +67,7 @@ test("registers agentPreparationHooks and appends the directive to child prompts
   assert.equal(registrations[0].agentPreparationHooks.herdrWorkflowLoadout.priority, Number.MAX_SAFE_INTEGER - 1);
   const configuration = { systemPromptAppend: "child prompt" };
   registrations[0].agentPreparationHooks.herdrWorkflowLoadout.prepare(configuration);
-  assert.match(configuration.systemPromptAppend, /@sting8k\/pi-vcc/);
+  assert.match(configuration.systemPromptAppend, /compaction owner/);
   assert.match(configuration.systemPromptAppend, /child prompt/);
 });
 

@@ -93,7 +93,11 @@ export default function (pi, deps = {}) {
   // changes after startup cannot manufacture a provider receipt.
   //NOTE: readEngramLessons below still reads ORCH_ENGRAM_VERIFY_COMMAND per
   // call; that is a non-gate lessons read, deferred follow-up (ORCH-05 E7).
-  const supervisor = createMailboxSupervisor({ verifierCommands: resolvePinnedVerifierCommands(process.env) });
+  const supervisor = createMailboxSupervisor({
+    verifierCommands: resolvePinnedVerifierCommands(process.env),
+    pewRunReader: deps.pewRunReader,
+    pewScanRoots: deps.pewScanRoots,
+  });
   // 1. Tool: orch_report
   pi.registerTool({
     name: "orch_report",
@@ -171,6 +175,7 @@ export default function (pi, deps = {}) {
           }
         },
         run: { type: "string", description: "Run identifier (defaults to ORCH_RUN env)" },
+        pew_run_id: { type: "string", description: "Claimed PEW workflow run id; validated against the supervisor-pinned local journal reader and against the task PEW binding when one is stamped (ORCH-05 E1/E2)" },
         agent: { type: "string", description: "Herdr agent name" },
         usage: {
           type: "object",
@@ -183,7 +188,7 @@ export default function (pi, deps = {}) {
         },
         budget: {
           type: "object",
-          description: "Per-run ceiling for this report; defaults to ORCH_RUN_BUDGET as JSON. Any dimension over its limit blocks the transition",
+          description: "Per-run advisory budget echo for this report; defaults to ORCH_RUN_BUDGET as JSON. PEW WorkflowBudget is the sole budget authority: a dimension over its limit is recorded as budget_block (advisory) and never blocks the transition or vetoes a PEW-raised budget",
           properties: {
             agent_launches: { type: "number", minimum: 0 },
             wall_ms: { type: "number", minimum: 0 },

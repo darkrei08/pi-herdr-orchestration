@@ -1,6 +1,6 @@
 {
   "name": "pi-herdr-orchestration",
-  "version": "1.11.0",
+  "version": "1.11.1",
   "description": "Deterministic multi-agent repository orchestration for Pi, Herdr, and AI coding agents",
   "type": "module",
   "main": "skills/pi-herdr-orchestrator/scripts/check-environment.mjs",
@@ -65,6 +65,7 @@
     "extensions": [
       "./extensions/index.mjs",
       "./extensions/capability-preflight.mjs",
+      "./extensions/role-stamp.mjs",
       "./extensions/workflow-autostart.mjs",
       "./workflows/pr-follow.mjs"
     ],
