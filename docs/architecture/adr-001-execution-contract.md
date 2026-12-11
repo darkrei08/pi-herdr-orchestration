@@ -393,6 +393,17 @@ report joined after E3 — never free fields in the developer's binding; candida
 invalidation) · **E9** fallback/override gate (no inline implementation; override record
 validation, budget and closure excluded).
 
+ORCH-05 slice 2 (#288, landed) implements the E1/E2/E4 subset of the above: a supervisor-pinned
+PEW journal reader (`pew-run-reader.mjs`, raw JSON only) validates claimed `pew_run_id`s;
+`bindTask` (supervisor-only) stamps `pew_binding {runId,parentRunId,sourceRunId,state,branch,worktreePath,owner}`
+before launch, and bound reports must claim that run (successor allowed only when the bound run is
+journal-terminal AND the new run cites it as retry source/parent), including across sibling mailbox
+runs under `orchestrator/`. Candidates on bound tasks are recomputed locally against the bound
+worktree HEAD/branch. Residuals, explicitly not closed by this slice: unbound legacy reports
+(no `bindTask`) keep the pre-slice behaviour except the session-conflict and FAILED-terminal
+checks; `pr-follow` still passes the PEW runId as the mailbox `run` namespace (F4); a pane-only
+identity change on an unbound active task is still admitted.
+
 Each invariant -> the concrete negative test that proves it (mutation-style: tamper exactly one
 join, expect BLOCKED/FAILED/refusal, never READY):
 

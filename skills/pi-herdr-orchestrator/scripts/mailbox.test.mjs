@@ -1698,6 +1698,47 @@ test("an exceeded run budget blocks the next transition and names the dimension"
   }
 });
 
+test("a WORKING heartbeat replay that exceeds the recorded run budget is blocked", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-budget-heartbeat-"));
+  try {
+    const start = Date.parse("2026-11-26T11:00:00Z");
+    const first = report({
+      dir,
+      run: "run-budget",
+      task: "I#503",
+      state: "WORKING",
+      summary: "still working",
+      now: start,
+      usage: { tokens: 400 },
+      budget: { tokens: 10_000, wall_ms: 3_600_000 },
+      silent: true,
+      nonBlocking: true
+    });
+    assert.equal(first.state, "WORKING");
+    assert.equal(first.budget_block, null);
+    const heartbeat = report({
+      dir,
+      run: "run-budget",
+      task: "I#503",
+      state: "WORKING",
+      summary: "still working",
+      now: start + 4_000,
+      usage: { tokens: 10_001 },
+      silent: true,
+      nonBlocking: true
+    });
+    assert.equal(heartbeat.seq, first.seq + 1);
+    assert.equal(heartbeat.state, "BLOCKED");
+    assert.equal(heartbeat.lifecycle, "blocked");
+    assert.deepEqual(heartbeat.budget_block, { dimension: "tokens", limit: 10_000, observed: 10_401 });
+    const saved = JSON.parse(readFileSync(join(dir, "I-503.json"), "utf8"));
+    assert.equal(saved.state, "BLOCKED");
+    assert.equal(saved.budget_block.dimension, "tokens");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("extension reports and shows accumulated usage until the run budget blocks", async () => {
   const dir = mkdtempSync(join(tmpdir(), "orch-ext-usage-"));
   const origEnv = process.env.ORCH_DIR;

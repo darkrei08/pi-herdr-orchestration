@@ -11,11 +11,12 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { accessSync, appendFileSync, constants, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
-import { delimiter, isAbsolute, join, resolve } from "node:path";
+import { delimiter, basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { withLock } from "./lock.mjs";
 import { buildReviewScope, verifyFindings } from "./review-contract.mjs";
-import { parseWorktreeEntries } from "../../../scripts/worktree-factory.mjs";
+import { canonicalPath, parseWorktreeEntries } from "../../../scripts/worktree-factory.mjs";
+import { createPewRunReader } from "./pew-run-reader.mjs";
 
 export const STATES = ["ASSIGNED", "WORKING", "READY", "DEVELOPMENT", "BLOCKED", "FAILED", "CLOSED"];
 export const LIFECYCLE_STATES = ["pending", "running", "ready", "blocked", "failed", "closed"];
@@ -78,6 +79,14 @@ export function renamePane(pane, label, { run = spawnSync, warn = (message) => p
 }
 
 const PENDING = new Set(["ASSIGNED", "WORKING"]);
+// E1 (invariant 1): an execution is active in these states; a second one for
+// the same task must be refused unless it legitimately supersedes (invariant 2).
+const ACTIVE_STATES = new Set(["ASSIGNED", "WORKING", "DEVELOPMENT"]);
+// PEW journal-terminal states; a WORKING report claiming a terminal run is a
+// zombie execution, and a terminal bound run may be superseded. NOTE:
+// budget_exhausted is NOT terminal here: PEW resumes it in place under the
+// same runId (workflow_resume), so it must keep its binding.
+const PEW_TERMINAL_STATES = new Set(["completed", "failed", "stopped", "interrupted", "cancelled"]);
 const CHECKS = new Set(["PASS", "FAIL", "BLOCKED", "NOT RUN"]);
 const HERDR_AGENT_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
 const RUN_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -87,6 +96,11 @@ const SESSION_UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{1
 const GIT_MAX_BUFFER = 64 * 1024 * 1024;
 const REVIEW_PROFILE_PATH = "skills/pi-herdr-orchestrator/reviewer-profile.gga";
 const IDENTITY_FIELDS = ["pane", "session"];
+//NOTE: "gentle" here names a review-evidence provider: a supervisor-pinned
+//external verifier command (ORCH_GENTLE_VERIFY_COMMAND, pinned below) that
+//produces a candidate-bound review receipt. It is not gentle-ai subagent
+//delegation, which stays outside the supported path (AGENTS.md;
+//docs/issue-254-loop-and-lessons-design.md).
 const REVIEW_PROVIDERS = new Set(["gga", "gentle"]);
 const REVIEW_STATUSES = new Set(["PASS", "FAIL", "BLOCKED", "NOT RUN", "UNVERIFIED"]);
 const MEMORY_STATUSES = new Set(["PERSISTED", "BLOCKED", "NOT RUN", "UNVERIFIED"]);
@@ -565,6 +579,625 @@ function validateStoredReviewEvidence(dir, binding, result) {
   }
 }
 
+// --- ORCH-05 slice 2 (E1/E2/E4): supervisor-pinned PEW admission binding ---
+// The PEW run reader is pinned at supervisor construction (same seam as the
+// F6 provider verifier): a report caller may only *claim* a pew_run_id, and
+// the claim is validated against the local journal record the reader returns.
+// A bound task (stamped by bindTask before launch) can only be reported by
+// the bound run, or by a legitimate successor (invariant 2): the bound run
+// journal-terminal, or the new run citing the bound run as retry source or
+// parent. Candidate identity is recomputed from the bound worktree with git,
+// never taken from the reporter.
+function pewRecordFor(reader, runId) {
+  try {
+    return reader({ runId });
+  } catch (error) {
+    throw new Error(`PEW run ${runId} cannot be read from the local journal: ${error.message}`);
+  }
+}
+
+function isPewTerminal(state) {
+  return PEW_TERMINAL_STATES.has(state);
+}
+
+// Worktree identity compares a PEW-stored path with a git-reported path:
+// git prints the long resolved spelling (forward slashes; expanded on
+// Windows) while the record may hold an 8.3 short backslash spelling
+// (RUNNER~1). Plain realpathSync preserves 8.3 names on Windows, so
+// resolve natively first (expands short names and symlinks), fall back to
+// lexical resolve for paths that do not exist yet, then apply the shared
+// canonical form (slash unification, extended-prefix strip, win32
+// lowercase). Comparison stays exact after normalization.
+function normalizeWorktreePath(value) {
+  let resolved;
+  try {
+    resolved = (realpathSync.native ?? realpathSync)(value);
+  } catch {
+    resolved = resolve(value);
+  }
+  return canonicalPath(resolved);
+}
+
+export function sameWorktreePath(left, right) {
+  if (typeof left !== "string" || !left || typeof right !== "string" || !right) return false;
+  return normalizeWorktreePath(left) === normalizeWorktreePath(right);
+}
+
+function bindingFromRecord(record, { branch = null, worktreePath = null } = {}) {
+  const worktree = record.worktrees?.find((item) => branch && item.branch === branch)
+    ?? record.worktrees?.find((item) => worktreePath && sameWorktreePath(item.path, worktreePath))
+    ?? record.worktrees?.[0]
+    ?? null;
+  return {
+    runId: record.id,
+    parentRunId: record.parentRunId ?? null,
+    sourceRunId: record.retry?.sourceRunId ?? null,
+    state: record.state ?? null,
+    branch: branch ?? worktree?.branch ?? null,
+    worktreePath: worktreePath ?? worktree?.path ?? null,
+    owner: worktree?.owner ?? null,
+  };
+}
+
+function refreshBinding(binding, record) {
+  if (!record) return binding;
+  // Fill only still-null ownership fields from the journal record: a task
+  // bound before its run recorded a worktree stays pathless otherwise and
+  // cross-task ownership checks (and candidate resolution) miss it once
+  // the journal later identifies the worktree. Pinned fields never move.
+  const identified = bindingFromRecord(record, {
+    branch: binding.branch ?? null,
+    worktreePath: binding.worktreePath ?? null,
+  });
+  return {
+    ...binding,
+    state: record.state ?? binding.state ?? null,
+    parentRunId: record.parentRunId ?? binding.parentRunId ?? null,
+    sourceRunId: record.retry?.sourceRunId ?? binding.sourceRunId ?? null,
+    branch: binding.branch ?? identified.branch ?? null,
+    worktreePath: binding.worktreePath ?? identified.worktreePath ?? null,
+    owner: binding.owner ?? identified.owner ?? null,
+  };
+}
+
+// Successor binding from the NEW run's own journal record (E4): prefer the
+// worktree the successor itself identifies that matches the old binding;
+// otherwise its first journal-identified worktree. Never force the old
+// binding's branch/path/owner onto a run whose journal does not identify
+// them: with no worktree references the successor stamp is pathless.
+function successorBinding(record, bound) {
+  const owned = record.worktrees?.find((item) => bound?.branch && item.branch === bound.branch)
+    ?? record.worktrees?.find((item) => bound?.worktreePath && sameWorktreePath(item.path, bound.worktreePath))
+    ?? null;
+  if (owned) return bindingFromRecord(record, { branch: owned.branch ?? bound.branch, worktreePath: owned.path ?? bound.worktreePath });
+  return bindingFromRecord(record, {});
+}
+
+function boundRunIsTerminal(reader, binding) {
+  if (!binding) return false;
+  // The journal is authoritative: a cached terminal state must never release
+  // ownership after the run resumed (e.g. budget_exhausted -> resumed), and
+  // a missing journal record can never authorize replacement (invariant 12).
+  const record = pewRecordFor(reader, binding.runId);
+  return Boolean(record && isPewTerminal(record.state));
+}
+
+// Supersede (invariant 2) requires BOTH: the bound run journal-terminal AND
+// explicit lineage from it (retry source or parent). Either alone is not
+// enough: lineage while active leaves two executions, and terminal-without-
+// lineage would let an unrelated run take over the task.
+function canSupersede(reader, bound, record) {
+  if (!bound || !record) return false;
+  return boundRunIsTerminal(reader, bound) && lineageFrom(record, bound);
+}
+
+function lineageFrom(record, binding) {
+  return Boolean(record && binding && (record.retry?.sourceRunId === binding.runId || record.parentRunId === binding.runId));
+}
+
+// Sibling mailbox runs live under <git-common>/orchestrator/<run>/ or,
+// with a custom ORCH_DIR root, under <ORCH_DIR>/<run>/; only those layouts
+// are scanned (a bare opts.dir in /tmp has no meaningful siblings).
+function siblingScanRoot(dir) {
+  const parent = dirname(dir);
+  if (basename(parent) === "orchestrator") return parent;
+  if (process.env.ORCH_DIR && parent === resolve(process.env.ORCH_DIR)) return parent;
+  return null;
+}
+
+function siblingTaskEntries(dir, file) {
+  const parent = siblingScanRoot(dir);
+  if (!parent) return [];
+  let names;
+  try {
+    names = readdirSync(parent, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const entries = [];
+  for (const item of names) {
+    if (!item.isDirectory() || item.name === basename(dir)) continue;
+    const siblingFile = join(parent, item.name, basename(file));
+    if (!existsSync(siblingFile)) continue;
+    entries.push({ dir: join(parent, item.name), entry: readEntry(siblingFile) });
+  }
+  return entries;
+}
+
+function candidateProblem(candidate, binding) {
+  const fail = (reason) => `candidate ${candidate} is not an ancestor of the bound worktree (${binding.branch ?? binding.worktreePath ?? "unknown"}): ${reason}`;
+  if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/i.test(candidate)) return fail("not a full immutable commit id");
+  const worktreePath = binding.worktreePath;
+  if (worktreePath && !existsSync(worktreePath)) return fail("bound worktree path does not exist");
+  const cwd = worktreePath ?? process.cwd();
+  const resolved = spawnSync("git", ["rev-parse", "--verify", `${candidate}^{commit}`], { cwd, encoding: "utf8" });
+  if (resolved.status !== 0 || resolved.stdout.trim() !== candidate) return fail("not an immutable commit in the bound worktree repository");
+  let target = null;
+  if (worktreePath) {
+    // Exact checkout identity: the candidate must be the bound worktree HEAD,
+    // not merely an ancestor the worker chooses to present as current.
+    const head = spawnSync("git", ["rev-parse", "HEAD"], { cwd: worktreePath, encoding: "utf8" });
+    if (head.status === 0 && head.stdout.trim() !== candidate) return fail(`bound worktree HEAD is ${head.stdout.trim()}`);
+    if (head.status === 0) target = head.stdout.trim();
+    if (binding.branch) {
+      const current = spawnSync("git", ["branch", "--show-current"], { cwd: worktreePath, encoding: "utf8" });
+      const currentBranch = current.status === 0 ? current.stdout.trim() : "";
+      if (currentBranch && currentBranch !== binding.branch) return fail(`bound worktree current branch is ${currentBranch}, not ${binding.branch}`);
+      if (!currentBranch) return fail(`bound worktree is detached at HEAD, not on bound branch ${binding.branch}`);
+    }
+  }
+  if (!target && binding.branch) {
+    const tip = spawnSync("git", ["rev-parse", "--verify", `${binding.branch}^{commit}`], { cwd, encoding: "utf8" });
+    if (tip.status === 0) target = tip.stdout.trim();
+  }
+  if (!target) return fail("bound worktree HEAD cannot be resolved locally");
+  const ancestor = spawnSync("git", ["merge-base", "--is-ancestor", candidate, target], { cwd, encoding: "utf8" });
+  return ancestor.status === 0 ? null : fail(`bound worktree HEAD is ${target}`);
+}
+
+function claimedRunIdOf(opts) {
+  return opts.pew_run_id ?? opts.pewRunId ?? opts["pew-run-id"] ?? null;
+}
+
+// Invariant 4 cross-task worktree ownership, shared by bindTask and every
+// successor stamp: another task's binding owns its worktree/branch until
+// its bound PEW run is journal-terminal; the own task is excluded. bindTask
+// and successor stamps (report, interaction, sibling) must all pass here
+// before anything is persisted, with bindTask's exact semantics.
+function assertWorktreeFreeForTask(dir, task, binding, reader) {
+  const worktreePath = binding?.worktreePath ?? null;
+  const branch = binding?.branch ?? null;
+  if (!worktreePath && !branch) return;
+  const scanDirs = [dir];
+  const admissionRoot = siblingScanRoot(dir);
+  if (admissionRoot) {
+    try {
+      for (const item of readdirSync(admissionRoot, { withFileTypes: true })) {
+        if (item.isDirectory() && item.name !== basename(dir)) scanDirs.push(join(admissionRoot, item.name));
+      }
+    } catch { /* no sibling runs to scan */ }
+  }
+  for (const scanDir of scanDirs) {
+    for (const other of readReports(scanDir)) {
+      if (other.task === task) continue;
+      const otherBound = other.pew_binding;
+      if (!otherBound) continue;
+      // Any record (CLOSED, FAILED, BLOCKED, ...) releases its worktree
+      // only once its bound PEW run is journal-terminal (ownership
+      // reclaim, invariant 4); an active or unverifiable run still owns it.
+      if (boundRunIsTerminal(reader, otherBound)) continue;
+      // Compare against the journal-refreshed binding: a task bound while
+      // pathless owns the worktree its run later records, even though its
+      // cached mailbox binding still lacks the path.
+      let otherRecord = null;
+      try { otherRecord = pewRecordFor(reader, otherBound.runId); } catch { otherRecord = null; }
+      const refreshedOther = otherRecord && otherRecord.id === otherBound.runId ? refreshBinding(otherBound, otherRecord) : otherBound;
+      const sameWorktree = worktreePath && refreshedOther.worktreePath && sameWorktreePath(refreshedOther.worktreePath, worktreePath);
+      const sameBranch = branch && refreshedOther.branch === branch;
+      if (sameWorktree || sameBranch) {
+        throw new Error(`second task ${other.task} already bound to PEW run ${otherBound.runId} on the same worktree (${worktreePath ?? branch}); task ${task} refused`);
+      }
+    }
+  }
+}
+
+// Sibling scan shared by report, ask/reply and bindTask: a task bound active
+// in another mailbox run refuses a second active record there, whether the
+// claim is missing, mismatched (without supersede lineage), or correct (a
+// correct claim in another run is a shadow record, not the holder: the
+// binding pins the mailbox run where it was stamped). A legitimate successor
+// (bound run journal-terminal AND lineage, canSupersede) returns the binding
+// to stamp on the new holder record. When this run's record already carries
+// the same binding (a pre-existing duplicate), reporting here is allowed so
+// the holder is not stranded by a shadow created before this gate.
+function scanSiblings({ task, dir, file, reader, effectiveClaimed, claimedRecord, localBound, suppliedSession }) {
+  let siblingStamp = null;
+  for (const sibling of siblingTaskEntries(dir, file)) {
+    const sib = sibling.entry;
+    if (sib.task !== task) continue;
+    if (sib.state === "CLOSED") {
+      throw new Error(`task ${task} is CLOSED in another mailbox run; CLOSED is irreversible and cannot be bound or reported again`);
+    }
+    const sibBound = sib.pew_binding && typeof sib.pew_binding === "object" ? sib.pew_binding : null;
+    // A bound sibling record gates until CLOSED (skipped above) or a
+    // legitimate supersede, even when its mailbox state is not active
+    // (e.g. BLOCKED) and its bound run is journal-terminal: without this, an
+    // unrelated run could bind the task with no lineage (invariant 2).
+    const sibActive = ACTIVE_STATES.has(sib.state) || Boolean(sibBound);
+    if (!sibActive) continue;
+    if (sibBound) {
+      if (!effectiveClaimed) {
+        throw new Error(`second active execution for task ${task}: bound in another mailbox run to PEW run ${sibBound.runId}; this run must claim pew_run_id`);
+      }
+      if (sibBound.runId !== effectiveClaimed) {
+        if (!canSupersede(reader, sibBound, claimedRecord)) {
+          throw new Error(`second active execution for task ${task}: bound in another mailbox run to PEW run ${sibBound.runId}, claimed ${effectiveClaimed}`);
+        }
+        const candidateStamp = successorBinding(claimedRecord, sibBound);
+        assertWorktreeFreeForTask(dir, task, candidateStamp, reader);
+        siblingStamp ??= candidateStamp;
+        continue;
+      }
+      if (!localBound || localBound.runId !== effectiveClaimed) {
+        throw new Error(`second active execution for task ${task}: bound in another mailbox run to PEW run ${sibBound.runId}; a second active record in another mailbox run is refused even when the claim matches`);
+      }
+      continue;
+    }
+    // Unbound active sibling: fail closed unless both sessions are present
+    // and equal (same execution, legacy). Missing on either side refuses.
+    // Two narrow non-reporter exceptions mirror the bound-sibling holder
+    // rule above: bindTask passes undefined (supervisor pre-launch pinning
+    // has no reporter session; the binding it stamps then gates this
+    // sibling as a bound sibling), and a bound holder reporting in its own
+    // run (localBound matches the effective claim) is not stranded by an
+    // unbound shadow. Reporter paths pass null when the session is omitted.
+    const siblingSession = normalizeIdentity(sib.identity)?.session ?? null;
+    const boundHolderHere = Boolean(localBound && effectiveClaimed && localBound.runId === effectiveClaimed);
+    if (suppliedSession !== undefined && !boundHolderHere
+      && !(suppliedSession && siblingSession && suppliedSession === siblingSession)) {
+      throw new Error(`second active execution for task ${task}: session ${suppliedSession ?? "missing"} conflicts with the execution in another mailbox run (session ${siblingSession ?? "missing"})`);
+    }
+  }
+  return siblingStamp;
+}
+
+// Admission gate for ask/reply (interactions on an existing or new record):
+// a supplied claim must match the local binding (or supersede it), and the
+// sibling scan refuses creating/advancing a second active record in another
+// mailbox run. With no supplied claim the local binding, when present, is
+// the effective claim (the interaction happens in the bound mailbox run);
+// with no local binding and no claim, a bound sibling refuses (case 1).
+function enforceInteractionAdmission({ prev, opts, reader, dir, file }) {
+  const bound = prev.pew_binding && typeof prev.pew_binding === "object" ? prev.pew_binding : null;
+  const claimed = claimedRunIdOf(opts);
+  let claimedRecord = null;
+  if (claimed) {
+    if (typeof claimed !== "string" || !RUN_ID.test(claimed)) {
+      throw new Error(`invalid PEW run identifier: ${claimed}`);
+    }
+    claimedRecord = pewRecordFor(reader, claimed);
+    if (!claimedRecord || claimedRecord.id !== claimed) {
+      throw new Error(`PEW run ${claimed} is not found in the local journal`);
+    }
+  }
+  let stamp = null;
+  if (bound && claimed) {
+    if (claimed === bound.runId) {
+      stamp = refreshBinding(bound, claimedRecord);
+      if (stamp.worktreePath !== bound.worktreePath || stamp.branch !== bound.branch) {
+        assertWorktreeFreeForTask(dir, opts.task, stamp, reader);
+      }
+    }
+    else if (canSupersede(reader, bound, claimedRecord)) {
+      stamp = successorBinding(claimedRecord, bound);
+      assertWorktreeFreeForTask(dir, opts.task, stamp, reader);
+    }
+    else throw new Error(`second active execution for task ${opts.task}: bound to PEW run ${bound.runId}, claimed ${claimed}`);
+  }
+  const effectiveClaimed = claimed ?? stamp?.runId ?? bound?.runId ?? null;
+  if (!claimedRecord && effectiveClaimed) {
+    const inherited = pewRecordFor(reader, effectiveClaimed);
+    claimedRecord = inherited && inherited.id === effectiveClaimed ? inherited : null;
+  }
+  // Inherited bound run with no journal record fails closed: proceeding
+  // would let an ask/reply advance a bound task (reply -> WORKING) the
+  // journal cannot verify. The explicit-claim path already throws above;
+  // the successor-stamp path has claimedRecord set and is unaffected.
+  if (bound && !claimed && !claimedRecord) {
+    throw new Error(`PEW run ${bound.runId} is not found in the local journal; an ask/reply on task ${opts.task} is refused fail-closed`);
+  }
+  // Terminal-run admission, as in report: an ask/reply claiming (or, with no
+  // claim, inheriting from the local binding) a journal-terminal run is a
+  // zombie interaction and is refused before any return or persist.
+  if (claimedRecord && isPewTerminal(claimedRecord.state)) {
+    throw new Error(`PEW run ${effectiveClaimed} is terminal (${claimedRecord.state}); an ask/reply cannot claim it`);
+  }
+  const siblingStamp = scanSiblings({
+    task: opts.task, dir, file, reader, effectiveClaimed, claimedRecord,
+    localBound: bound, suppliedSession: normalizeIdentity({ session: opts.session })?.session ?? null,
+  });
+  // First claim on an unbound task also stamps here (as in report): an
+  // ask/reply that only validates the run would persist WORKING/BLOCKED
+  // with no binding, leaving the worktree free for another task to claim.
+  if (!stamp && !siblingStamp && !bound && claimedRecord) {
+    if (opts.branch && !claimedRecord.worktrees?.some((item) => item.branch === opts.branch)) {
+      throw new Error(`branch ${opts.branch} does not match the PEW worktree reference for run ${claimedRecord.id}`);
+    }
+    stamp = bindingFromRecord(claimedRecord, { branch: opts.branch ?? null });
+    assertWorktreeFreeForTask(dir, opts.task, stamp, reader);
+  }
+  return stamp ?? siblingStamp;
+}
+
+// Runs inside the task lock before persist; throws (record untouched) on any
+// E1/E2/E4 violation. Returns the pew_binding to stamp, or the previous one.
+function enforceAdmission({ prev, opts, candidate, reader, dir, file, terminal }) {
+  const bound = prev.pew_binding && typeof prev.pew_binding === "object" ? prev.pew_binding : null;
+  const active = ACTIVE_STATES.has(prev.state);
+  const claimed = claimedRunIdOf(opts);
+  let claimedRecord = null;
+  if (claimed) {
+    if (typeof claimed !== "string" || !RUN_ID.test(claimed)) {
+      throw new Error(`invalid PEW run identifier: ${claimed}`);
+    }
+    claimedRecord = pewRecordFor(reader, claimed);
+    if (!claimedRecord || claimedRecord.id !== claimed) {
+      throw new Error(`PEW run ${claimed} is not found in the local journal`);
+    }
+    // Terminal-run claimability by report state: a failure-terminal run
+    // (failed/stopped/interrupted/cancelled) is recordable only as FAILED
+    // or BLOCKED -- it must never become WORKING/READY (invariant 13). A
+    // completed run is claimable only by terminal READY/CLOSED reports.
+    // Every other active claim on a terminal run is a zombie execution.
+    if (isPewTerminal(claimedRecord.state)) {
+      const failureTerminal = claimedRecord.state !== "completed";
+      const recordable = failureTerminal
+        ? (opts.state === "FAILED" || opts.state === "BLOCKED")
+        : terminal;
+      if (!recordable) {
+        throw new Error(`PEW run ${claimed} is terminal (${claimedRecord.state}); a ${opts.state} report cannot claim it`);
+      }
+    }
+  }
+  let stamp = null;
+  if (bound) {
+    if (!claimed) {
+      throw new Error(`task ${opts.task} is bound to PEW run ${bound.runId}; report must claim pew_run_id`);
+    }
+    if (claimed === bound.runId) {
+      stamp = refreshBinding(bound, claimedRecord);
+      if (stamp.worktreePath !== bound.worktreePath || stamp.branch !== bound.branch) {
+        assertWorktreeFreeForTask(dir, opts.task, stamp, reader);
+      }
+    } else if (canSupersede(reader, bound, claimedRecord)) {
+      stamp = successorBinding(claimedRecord, bound);
+      assertWorktreeFreeForTask(dir, opts.task, stamp, reader);
+    } else {
+      throw new Error(`second active execution for task ${opts.task}: bound to PEW run ${bound.runId}, claimed ${claimed}`);
+    }
+  }
+  // FAILED is terminal per attempt (invariant 2): only a legitimate
+  // successor (new runId with lineage, stamp above) may reopen it, or the
+  // same run resumed/retrying in place to WORKING while its journal is
+  // non-terminal (agent attempt retry stays in-run; workflow_resume from
+  // budget_exhausted keeps the runId and returns the journal to running).
+  // Any other transition out of FAILED (READY/CLOSED/BLOCKED/DEVELOPMENT,
+  // or WORKING over a terminal journal) requires the successor stamp.
+  const successorStamp = Boolean(stamp && bound && stamp.runId !== bound.runId);
+  const resumableInPlace = Boolean(stamp && opts.state === "WORKING" && claimedRecord && !isPewTerminal(claimedRecord.state));
+  if (prev.state === "FAILED" && opts.state !== "FAILED" && !successorStamp && !resumableInPlace) {
+    throw new Error(`task ${opts.task} is FAILED (terminal per attempt); a new attempt requires a bindTask-bound PEW successor run, or an in-place resume of a budget_exhausted run`);
+  }
+  const supplied = normalizeIdentity({ pane: opts.pane, session: opts.session });
+  const previousIdentity = normalizeIdentity(prev.identity);
+  if (!bound && active && supplied?.session && previousIdentity?.session && supplied.session !== previousIdentity.session) {
+    throw new Error(`second active execution for task ${opts.task}: session ${supplied.session} conflicts with bound identity session ${previousIdentity.session}`);
+  }
+  const effectiveClaimed = claimed ?? stamp?.runId ?? bound?.runId ?? null;
+  if (stamp) {
+    // A bound stamp short-circuits the sibling scan below; CLOSED in a
+    // sibling run is irreversible and must still refuse here.
+    for (const sibling of siblingTaskEntries(dir, file)) {
+      if (sibling.entry.task === opts.task && sibling.entry.state === "CLOSED") {
+        throw new Error(`task ${opts.task} is CLOSED in another mailbox run; CLOSED is irreversible and cannot be bound or reported again`);
+      }
+    }
+  } else {
+    stamp = scanSiblings({
+      task: opts.task, dir, file, reader, effectiveClaimed, claimedRecord,
+      localBound: bound, suppliedSession: supplied?.session ?? null,
+    });
+  }
+  // First claim on an unbound task stamps its journal-identified binding
+  // and passes the cross-task worktree check, instead of persisting an
+  // unowned claim another task (or another run for the same task) could
+  // also report against. A pathless claim stamps a run-only binding with
+  // no ownership to check, so it still pins the claiming run.
+  if (!stamp && !bound && claimedRecord) {
+    // Mirror bindTask: a supplied branch the journal does not identify
+    // (or no journal worktrees at all) is unverifiable ownership.
+    if (opts.branch && !claimedRecord.worktrees?.some((item) => item.branch === opts.branch)) {
+      throw new Error(`branch ${opts.branch} does not match the PEW worktree reference for run ${claimedRecord.id}`);
+    }
+    stamp = bindingFromRecord(claimedRecord, { branch: opts.branch ?? null });
+    assertWorktreeFreeForTask(dir, opts.task, stamp, reader);
+  }
+  const effective = stamp ?? bound;
+  if (opts.branch && effective?.branch && opts.branch !== effective.branch) {
+    throw new Error(`branch ${opts.branch} does not match the bound worktree branch ${effective.branch} for task ${opts.task}`);
+  }
+  if (isPresent(candidate) && effective) {
+    const problem = candidateProblem(candidate, effective);
+    if (problem) throw new Error(problem);
+  }
+  return stamp ?? bound;
+}
+
+function bindTaskWithSupervisor(opts, reader) {
+  if (!opts?.task) throw new Error("--task is required");
+  const runId = opts.pew_run_id ?? opts.pewRunId ?? opts["pew-run-id"] ?? opts.runId ?? null;
+  if (!runId) throw new Error("--pew-run-id is required to bind a task to a PEW run");
+  if (typeof runId !== "string" || !RUN_ID.test(runId)) throw new Error(`invalid PEW run identifier: ${runId}`);
+  const dir = runDir(opts);
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, fileFor(opts.task));
+  const nowMs = resolveNow(opts.now);
+  const now = new Date(nowMs).toISOString();
+  let entry = null;
+  let alreadyBound = false;
+  // Bindings in sibling mailbox runs share one admission lock: per-file locks
+  // alone let two concurrent binds in different run directories both pass
+  // the sibling scan. Lock order is admission -> file; report never takes
+  // the admission lock while holding the file lock, so there is no inversion.
+  const runLocked = () => withLock(file, () => {
+    const prev = readEntry(file);
+    assertTaskRecord(prev, opts.task);
+    if (prev.state === "CLOSED") throw new Error(`cannot bind CLOSED task ${opts.task}`);
+    const prevBound = prev.pew_binding && typeof prev.pew_binding === "object" ? prev.pew_binding : null;
+    if (prevBound?.runId === runId) {
+      // Idempotent rebind must not print BOUND on a stale cache: revalidate
+      // against the journal (missing or terminal run -> refuse, no persist).
+      const existing = pewRecordFor(reader, runId);
+      if (!existing || existing.id !== runId) {
+        throw new Error(`PEW run ${runId} is not found in the local journal`);
+      }
+      if (isPewTerminal(existing.state)) {
+        throw new Error(`PEW run ${runId} is terminal (${existing.state}); cannot bind a new execution`);
+      }
+      // Refresh a still-pathless binding from the journal (worktree
+      // recorded after the bind) and persist only that change; an
+      // unchanged rebind stays a no-persist idempotent return.
+      const refreshed = refreshBinding(prevBound, existing);
+      if (JSON.stringify(refreshed) === JSON.stringify(prevBound)) {
+        entry = prev;
+      } else {
+        assertWorktreeFreeForTask(dir, opts.task, refreshed, reader);
+        entry = { ...prev, seq: (prev.seq ?? 0) + 1, updated_at: now, pew_binding: refreshed };
+        persistEntry(dir, file, entry, { ...entry });
+      }
+      alreadyBound = true;
+      return;
+    }
+    const record = pewRecordFor(reader, runId);
+    if (!record || record.id !== runId) {
+      throw new Error(`PEW run ${runId} is not found in the local journal`);
+    }
+    if (isPewTerminal(record.state)) {
+      throw new Error(`PEW run ${runId} is terminal (${record.state}); cannot bind a new execution`);
+    }
+    //NOTE: a pathless bind (no journal worktrees and no supplied ownership)
+    // is intentional pre-launch pinning of the run only: there is no
+    // worktree ownership to verify or claim. Supplied-but-unverifiable
+    // ownership fails closed here, and a journal-identified worktree is
+    // ownership-checked by assertWorktreeFreeForTask below.
+    if (!record.worktrees?.length && (opts.worktreePath || opts.owner || opts.branch)) {
+      throw new Error(`PEW run ${runId} has no worktree references; supplied worktree ownership cannot be verified and fails closed`);
+    }
+    if (opts.branch && record.worktrees?.length && !record.worktrees.some((item) => item.branch === opts.branch)) {
+      throw new Error(`branch ${opts.branch} does not match the PEW worktree reference for run ${runId}`);
+    }
+    // No branch inheritance from a pre-bind mailbox report: a branch the
+    // journal does not identify cannot be bound to this run's worktree.
+    // Resolve the worktree first (supplied branch, then supplied path,
+    // then first branch-bearing entry): picking the first journal branch
+    // before matching a supplied path would reject a valid bind to a
+    // later worktree of a multi-worktree run as a branch/path mismatch.
+    let worktree = record.worktrees?.find((item) => opts.branch && item.branch === opts.branch)
+      ?? record.worktrees?.find((item) => opts.worktreePath && sameWorktreePath(item.path, opts.worktreePath))
+      ?? record.worktrees?.find((item) => item.branch)
+      ?? record.worktrees?.[0]
+      ?? null;
+    let branch = opts.branch ?? worktree?.branch ?? null;
+    if (opts.worktreePath && record.worktrees?.length
+      && !record.worktrees.some((item) => sameWorktreePath(item.path, opts.worktreePath))) {
+      throw new Error(`worktree ${opts.worktreePath} does not match the PEW worktree reference for run ${runId}`);
+    }
+    if (opts.owner && worktree?.owner !== opts.owner) {
+      throw new Error(`owner ${opts.owner} does not match the PEW worktree reference owner ${worktree?.owner ?? "none (unverifiable)"} for run ${runId}`);
+    }
+    let worktreePath = opts.worktreePath ?? worktree?.path ?? null;
+    if (branch) {
+      const listingRoot = worktreePath && existsSync(worktreePath) ? worktreePath : (record.cwd ?? process.cwd());
+      const listing = gitOutput(listingRoot, ["worktree", "list", "--porcelain"]);
+      if (listing !== null) {
+        const found = parseWorktreeEntries(listing).find((item) => item.branch === branch);
+        if (!found) throw new Error(`branch ${branch} is not checked out in a local worktree`);
+        if (worktreePath && !sameWorktreePath(found.path, worktreePath)) {
+          throw new Error(`branch ${branch} worktree path ${found.path} does not match the bound worktree ${worktreePath}`);
+        }
+        worktreePath ??= found.path;
+      } else {
+        throw new Error(`branch ${branch} cannot be verified against a local worktree`);
+      }
+    }
+    if (prevBound) {
+      if (!canSupersede(reader, prevBound, record)) {
+        throw new Error(`second active execution for task ${opts.task}: bound to PEW run ${prevBound.runId}, claimed ${runId}`);
+      }
+    }
+    scanSiblings({
+      task: opts.task, dir, file, reader, effectiveClaimed: runId, claimedRecord: record,
+      localBound: prevBound, suppliedSession: undefined,
+    });
+    // Invariant 4 at the supervisor gate: one task owner per PEW run +
+    // worktree. The same run on a different worktree (fanout) stays admitted.
+    assertWorktreeFreeForTask(dir, opts.task, { branch, worktreePath }, reader);
+    const binding = {
+      ...bindingFromRecord(record, { branch, worktreePath }),
+      owner: opts.owner ?? worktree?.owner ?? null,
+    };
+    // Bind creates the pre-launch ASSIGNED record for a fresh binding; it
+    // never creates a terminal-evidence state, which only the report path
+    // may reach with checks and verified evidence (E7). A new binding does
+    // not inherit the previous attempt's state, candidate, checks or
+    // evidence: a successor bind on a READY record starts a fresh attempt
+    // that must report WORKING and re-earn terminal evidence.
+    if (!prev.state && (opts.state === "READY" || opts.state === "CLOSED")) {
+      throw new Error(`cannot bind task ${opts.task} in terminal-evidence state ${opts.state}; bind stamps the pre-launch ASSIGNED record`);
+    }
+    const state = "ASSIGNED";
+    const messageId = requestId("bind", opts.id, { task: opts.task, runId });
+    entry = {
+      ...prev,
+      v: "repo-orchestrator/v1",
+      kind: "progress",
+      run: prev.run ?? opts.run ?? process.env.ORCH_RUN ?? null,
+      task: opts.task,
+      agent: prev.agent ?? null,
+      seq: (prev.seq ?? 0) + 1,
+      message_id: messageId,
+      message_ids: messageHistory(prev, messageId),
+      state,
+      lifecycle: deriveLifecycle(state),
+      phase: prev.phase ?? null,
+      branch: branch ?? (prevBound ? null : prev.branch ?? null),
+      summary: prev.summary ?? opts.summary ?? "",
+      checks: [],
+      required_checks: prev.required_checks ?? [],
+      evidence_ref: null,
+      evidence_binding: null,
+      pew_binding: binding,
+      pending_ask: prev.pending_ask ?? null,
+      usage: prev.usage ?? null,
+      run_budget: prev.run_budget ?? null,
+      budget_block: prev.budget_block ?? null,
+      risks: prev.risks ?? [],
+      next: prev.next ?? null,
+      created_at: prev.created_at ?? now,
+      updated_at: now,
+    };
+    delete entry.candidate;
+    persistEntry(dir, file, entry, { ...entry });
+  });
+  const admissionRoot = siblingScanRoot(dir);
+  if (admissionRoot) withLock(join(admissionRoot, ".admission.lock"), runLocked);
+  else runLocked();
+  if (!opts.silent) process.stdout.write(alreadyBound
+    ? `${entry.task} BOUND (already bound, journal revalidated) pew=${entry.pew_binding.runId} -> ${file}\n`
+    : `${entry.task} BOUND pew=${entry.pew_binding.runId} -> ${file}\n`);
+  return entry;
+}
+
 // Supervisor-only: the verifier argument must come from a mailbox supervisor
 // (createMailboxSupervisor), never from a report caller. With requireProvider
 // and no supervisor verifier the chain fails closed instead of reading env.
@@ -588,10 +1221,16 @@ function replayTerminalEvidence(dir, prev, expected, providerVerifier, requirePr
 // or a test harness acting as supervisor). Commands supplied here are still
 // normalized to pinned absolute paths; a custom verifier function is recorded
 // with null pinned commands so the persisted record stays honest.
-export function createMailboxSupervisor({ verifierCommands, providerVerifier } = {}) {
+export function createMailboxSupervisor({ verifierCommands, providerVerifier, pewRunReader, pewScanRoots } = {}) {
   if (providerVerifier !== undefined && typeof providerVerifier !== "function") {
     throw new Error("supervisor providerVerifier must be a function");
   }
+  if (pewRunReader !== undefined && typeof pewRunReader !== "function") {
+    throw new Error("supervisor pewRunReader must be a function");
+  }
+  // Pinned at construction (F6 seam): the default reader scans the local PEW
+  // journal roots captured here; per-report injection is refused below.
+  const pinnedPewReader = pewRunReader ?? createPewRunReader({ scanRoots: pewScanRoots });
   const pinned = Object.freeze(verifierCommands
     ? {
         gga: pinVerifierCommand(verifierCommands.gga, process.env),
@@ -605,7 +1244,11 @@ export function createMailboxSupervisor({ verifierCommands, providerVerifier } =
     ?? (({ binding }) => verifyExternalEvidence(binding, pinned));
   return Object.freeze({
     verifierCommands: pinned,
-    report: (opts) => reportWithSupervisor(opts, supervisorVerifier, pinned),
+    pewRunReader: pinnedPewReader,
+    report: (opts) => reportWithSupervisor(opts, supervisorVerifier, pinned, pinnedPewReader),
+    bindTask: (opts) => bindTaskWithSupervisor(opts, pinnedPewReader),
+    ask: (opts) => askWithSupervisor(opts, pinnedPewReader),
+    reply: (opts) => replyWithSupervisor(opts, pinnedPewReader),
     verifyBindingChain: (dir, binding, expected, options = {}) =>
       verifyBindingChain(dir, binding, expected, supervisorVerifier, options),
     replayTerminalEvidence: (dir, prev, expected, requireProvider = false) =>
@@ -802,7 +1445,8 @@ export function parse(argv) {
     else if (key === "required-check" || key === "required-checks") {
       opts.required_checks ??= [];
       opts.required_checks.push(value);
-    } else if (key === "evidence-binding") {
+    } else if (key === "pew-run-id") opts.pew_run_id = value;
+    else if (key === "evidence-binding") {
       opts.evidence_binding = JSON.parse(value);
     } else opts[key] = value;
   }
@@ -937,6 +1581,9 @@ export function latestReport(directory, task) {
     .at(-1) ?? null;
 }
 
+//NOTE: the herdr CLI below is this control plane's own runtime surface
+//(pane/agent prompts and liveness), not pi-herdsman delegation tools
+//(docs/pi-herdsman-boundary.md: sharing the Herdr runtime is allowed).
 export function notifyAgent(agent, message, { nonBlocking = true, sender = currentAgentName() } = {}) {
   const recipient = String(agent ?? "").trim();
   const current = String(sender ?? "").trim();
@@ -965,7 +1612,10 @@ export function notifyAgent(agent, message, { nonBlocking = true, sender = curre
   }
 }
 
-function reportWithSupervisor(opts, supervisorVerifier, providerVerification) {
+function reportWithSupervisor(opts, supervisorVerifier, providerVerification, pewReader = createPewRunReader()) {
+  if (opts && typeof opts === "object" && (opts.pewRunReader !== undefined || opts.pewScanRoots !== undefined)) {
+    throw new Error("pewRunReader is supervisor-only: construct a mailbox supervisor (createMailboxSupervisor) instead of injecting a PEW reader per report (ORCH-05 E2, invariant 12)");
+  }
   if (opts && typeof opts === "object"
     && (opts.providerVerifier !== undefined || opts["provider-verifier"] !== undefined || opts.verifierCommands !== undefined)) {
     throw new Error("providerVerifier is supervisor-only: construct a mailbox supervisor (createMailboxSupervisor) instead of injecting a verifier per report (F6, invariant 12)");
@@ -1001,7 +1651,9 @@ function reportWithSupervisor(opts, supervisorVerifier, providerVerification) {
   const suppliedBinding = opts.evidence_binding ?? opts.evidenceBinding;
   let entry = null;
 
-  withLock(file, () => {
+  // Same admission lock order as bindTask (admission -> file) so concurrent
+  // reports/binds in sibling mailbox runs serialize their sibling scans.
+  const runLocked = () => withLock(file, () => {
     const prev = readEntry(file);
     assertTaskRecord(prev, opts.task);
     if (prev.state === "CLOSED" && opts.state !== "CLOSED") {
@@ -1034,6 +1686,9 @@ function reportWithSupervisor(opts, supervisorVerifier, providerVerification) {
       evidence_binding: opts.evidence_binding ?? opts.evidenceBinding,
       pane: opts.pane,
       session: opts.session,
+      // The claimed PEW run is part of report identity: a heartbeat-shaped
+      // replay under a different run id must reach admission, not replay.
+      pew_run_id: claimedRunIdOf(opts),
       branch: opts.branch ?? prev.branch ?? null
     };
     let messageId = requestId("report", opts.id, reportIdPayload);
@@ -1051,6 +1706,18 @@ function reportWithSupervisor(opts, supervisorVerifier, providerVerification) {
     }
     const retryUnverifiedTerminal = prev.state === "BLOCKED" && terminalState && prev.evidence_binding?.status === "unverified";
     if (messageWasSeen(prev, messageId) && !retryUnverifiedTerminal) {
+      // Replay must not bypass admission: a report first written before the
+      // task was bound can heartbeat under an omitted or foreign claim, in
+      // this run or a sibling one. The replay passes the same admission and
+      // sibling scan as a fresh report before any return or persist; a
+      // replay that is no longer the active binding is refused. Terminal
+      // (READY/CLOSED) replays also re-verify candidate freshness against
+      // the bound worktree; WORKING heartbeat replays keep the accepted
+      // residual of a stale candidate (candidate: null for active states).
+      if (prev.pew_binding?.runId && claimedRunIdOf(opts) !== prev.pew_binding.runId) {
+        throw new Error(`task ${opts.task} is bound to PEW run ${prev.pew_binding.runId}; report must claim pew_run_id`);
+      }
+      enforceAdmission({ prev, opts, candidate: terminalState ? candidate : null, reader: pewReader, dir, file, terminal: terminalState });
       if (prev.state === "CLOSED") {
         const replayResult = requiresTerminalEvidence
           ? replayTerminalEvidence(dir, prev, { task: opts.task, run: prev.run ?? run, candidate: prev.candidate ?? candidate }, supervisorVerifier, true)
@@ -1071,16 +1738,27 @@ function reportWithSupervisor(opts, supervisorVerifier, providerVerification) {
             run,
             state: opts.state,
             summary: opts.summary,
+            pew_run_id: claimedRunIdOf(opts),
             branch: opts.branch ?? prev.branch ?? null,
             after: prev.message_id,
             heartbeat: true
           });
+          // A heartbeat accumulates usage like a fresh report: recompute
+          // the budget block (effective budget: supplied/env, else the
+          // recorded run_budget) so replayed heartbeats cannot keep a
+          // task WORKING past its ceiling.
+          const heartbeatUsage = accumulateUsage(prev, opts, nowMs);
+          const heartbeatBudget = resolveRunBudget(opts) ?? prev.run_budget ?? null;
+          const heartbeatBlock = budgetExceeded(heartbeatUsage, heartbeatBudget);
           entry = {
             ...prev,
             seq: (prev.seq ?? 0) + 1,
             message_id: heartbeatMessageId,
             message_ids: messageHistory(prev, heartbeatMessageId),
-            usage: accumulateUsage(prev, opts, nowMs),
+            usage: heartbeatUsage,
+            run_budget: heartbeatBudget,
+            budget_block: heartbeatBlock,
+            ...(heartbeatBlock ? { state: "BLOCKED", lifecycle: deriveLifecycle("BLOCKED") } : {}),
             updated_at: now
           };
           persistEntry(dir, file, entry, { ...entry, heartbeat: true });
@@ -1102,6 +1780,14 @@ function reportWithSupervisor(opts, supervisorVerifier, providerVerification) {
       persistEntry(dir, file, replayed, { ...replayed, checks: replayed.checks?.length ?? 0, replay: true });
       return;
     }
+    // E1/E2/E4 admission (after idempotent replay, before persist): a bound
+    // task only advances under its bound PEW run (or a legitimate successor),
+    // and a claimed candidate must recompute against the bound worktree.
+    // Only an explicitly supplied candidate (or any terminal candidate) is
+    // admission-checked: an active progress report that omits candidate
+    // inherits the previous one for the record, and a stale inherited
+    // candidate must not block progress after the worktree advances.
+    const admissionBinding = enforceAdmission({ prev, opts, candidate: terminalState || isPresent(opts.candidate) ? candidate : null, reader: pewReader, dir, file, terminal: terminalState });
     const evidenceRequired = requiresTerminalEvidence || isPresent(candidate) || Boolean(requestedBinding);
     const evidenceBinding = requestedBinding ?? (evidenceRequired ? { task: opts.task, run, candidate } : null);
     const terminalEvidenceMissing = requiresTerminalEvidence && (!isPresent(candidate) || !suppliedBinding);
@@ -1162,11 +1848,15 @@ function reportWithSupervisor(opts, supervisorVerifier, providerVerification) {
       throw new Error("terminal evidence provider verification must complete before persistence");
     }
     if (isPresent(candidate)) entry.candidate = candidate;
+    if (admissionBinding) entry.pew_binding = admissionBinding;
     const supplied = normalizeIdentity({ pane: opts.pane, session: opts.session });
     const identity = supplied ? { ...normalizeIdentity(prev.identity), ...supplied } : normalizeIdentity(prev.identity);
     if (identity) entry.identity = identity;
     persistEntry(dir, file, entry, { ...entry });
   });
+  const admissionRoot = siblingScanRoot(dir);
+  if (admissionRoot) withLock(join(admissionRoot, ".admission.lock"), runLocked);
+  else runLocked();
 
   const persisted = readEntry(file);
   if (persisted.message_id !== entry.message_id) entry = persisted;
@@ -1177,7 +1867,10 @@ function reportWithSupervisor(opts, supervisorVerifier, providerVerification) {
   return entry;
 }
 
-export function ask(opts) {
+function askWithSupervisor(opts, pewReader) {
+  if (opts && typeof opts === "object" && (opts.pewRunReader !== undefined || opts.pewScanRoots !== undefined)) {
+    throw new Error("pewRunReader is supervisor-only: construct a mailbox supervisor (createMailboxSupervisor) instead of injecting a PEW reader per ask (ORCH-05 E2, invariant 12)");
+  }
   const dir = runDir(opts);
   if (!opts.task) throw new Error("--task is required");
   if (!opts.question) throw new Error("--question is required");
@@ -1186,10 +1879,17 @@ export function ask(opts) {
   const now = new Date().toISOString();
   let entry = null;
 
-  withLock(file, () => {
+  const runLocked = () => withLock(file, () => {
     const prev = readEntry(file);
     assertTaskRecord(prev, opts.task);
     if (prev.state === "CLOSED") throw new Error(`cannot ask on CLOSED task ${opts.task}`);
+    // FAILED is terminal per attempt (invariant 2): ask/reply must not reopen
+    // it into WORKING around the report-path successor binding.
+    if (prev.state === "FAILED") throw new Error(`cannot ask on FAILED task ${opts.task}; a new attempt requires a bindTask-bound PEW successor run`);
+    // Same admission gate as report before persist (or idempotent return):
+    // an ask in a sibling mailbox run must not create a second active record
+    // for a task bound active in another run.
+    const admissionBinding = enforceInteractionAdmission({ prev, opts, reader: pewReader, dir, file });
     const run = opts.run ?? process.env.ORCH_RUN ?? prev.run;
     const askPayload = { task: opts.task, run, question: opts.question };
     if (!opts.id && prev.pending_ask?.question === opts.question) {
@@ -1223,8 +1923,12 @@ export function ask(opts) {
       created_at: prev.created_at ?? now,
       updated_at: now,
     };
+    if (admissionBinding) entry.pew_binding = admissionBinding;
     persistEntry(dir, file, entry, { event: "ask", task: opts.task, question: opts.question, timestamp: now });
   });
+  const admissionRoot = siblingScanRoot(dir);
+  if (admissionRoot) withLock(join(admissionRoot, ".admission.lock"), runLocked);
+  else runLocked();
 
   notifyMaster(opts, `[ASK ${opts.task}] ${opts.question.slice(0, 160)} (question ${entry.pending_ask.message_id}; run ${entry.run ?? opts.run}: mailbox.mjs reply --task ${opts.task} --question-id ${entry.pending_ask.message_id} --answer <msg>)`);
   if (!opts.silent) {
@@ -1233,7 +1937,10 @@ export function ask(opts) {
   return entry;
 }
 
-export function reply(opts) {
+function replyWithSupervisor(opts, pewReader) {
+  if (opts && typeof opts === "object" && (opts.pewRunReader !== undefined || opts.pewScanRoots !== undefined)) {
+    throw new Error("pewRunReader is supervisor-only: construct a mailbox supervisor (createMailboxSupervisor) instead of injecting a PEW reader per reply (ORCH-05 E2, invariant 12)");
+  }
   const dir = runDir(opts);
   if (!opts.task) throw new Error("--task is required");
   if (!opts.answer) throw new Error("--answer is required");
@@ -1244,9 +1951,13 @@ export function reply(opts) {
   let workerAgent = null;
   let entry = null;
 
-  withLock(file, () => {
+  const runLocked = () => withLock(file, () => {
     const prev = readEntry(file);
     assertTaskRecord(prev, opts.task);
+    if (prev.state === "FAILED") throw new Error(`cannot reply on FAILED task ${opts.task}; a new attempt requires a bindTask-bound PEW successor run`);
+    // Analogous to ask: a reply advances the record to WORKING, so it passes
+    // the same admission/sibling gate before any return or persist.
+    const admissionBinding = enforceInteractionAdmission({ prev, opts, reader: pewReader, dir, file });
     const messageId = requestId("reply", opts.id, {
       task: opts.task,
       run: opts.run ?? process.env.ORCH_RUN ?? prev.run,
@@ -1284,8 +1995,12 @@ export function reply(opts) {
       summary: `[ANSWERED] ${opts.answer}`,
       updated_at: now,
     };
+    if (admissionBinding) entry.pew_binding = admissionBinding;
     persistEntry(dir, file, entry, { event: "reply", task: opts.task, answer: opts.answer, timestamp: now });
   });
+  const admissionRoot = siblingScanRoot(dir);
+  if (admissionRoot) withLock(join(admissionRoot, ".admission.lock"), runLocked);
+  else runLocked();
 
   if (workerAgent) {
     const msg = `[ANSWER from Master] ${opts.answer}`;
@@ -1297,6 +2012,17 @@ export function reply(opts) {
   return entry;
 }
 
+export function ask(opts) {
+  defaultSupervisor ??= createMailboxSupervisor();
+  return defaultSupervisor.ask(opts);
+}
+
+export function reply(opts) {
+  defaultSupervisor ??= createMailboxSupervisor();
+  return defaultSupervisor.reply(opts);
+}
+
+//NOTE: herdr agent list is control-plane liveness only (see notifyAgent).
 export function liveAgents() {
   try {
     const list = spawnSync("herdr", ["agent", "list"], { encoding: "utf8" });
@@ -1502,12 +2228,16 @@ export function historyRow(entry) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const [cmd, ...rest] = process.argv.slice(2);
   // Supervisor pinned once at CLI startup from this process env; per-report
-  // argv cannot inject a verifier (F6). A self-launched CLI is still
-  // reporter-launched: the pinned paths are recorded in the evidence binding
-  // so a master supervisor can re-verify on replay (deferred hardening).
+  // argv cannot inject a verifier (F6). Residual accepted in the slice-1
+  // commit (df17334): a self-launched CLI is still reporter-launched, so a
+  // forged ORCH_*_VERIFY_COMMAND at process start pins a forged verifier
+  // path; the pinned paths are recorded in the evidence binding so a master
+  // supervisor can re-verify on replay. Removing reporter-launched terminal
+  // CLI reports is deferred hardening, not this slice.
   const supervisor = createMailboxSupervisor({ verifierCommands: resolvePinnedVerifierCommands(process.env) });
   try {
     if (cmd === "report") supervisor.report(parse(rest));
+    else if (cmd === "bind") supervisor.bindTask(parse(rest));
     else if (cmd === "status") status(parse(rest));
     else if (cmd === "history") {
       const opts = parse(rest);
@@ -1524,7 +2254,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       else if (opts.content) process.stdout.write(`${storeEvidence(dir, opts.content)}\n`);
       else throw new Error("--ref or --content required for evidence command");
     }
-    else throw new Error("usage: mailbox.mjs report|status|history|ask|reply|evidence --run R [...]");
+    else throw new Error("usage: mailbox.mjs report|bind|status|history|ask|reply|evidence --run R [...]");
   } catch (err) {
     console.error(err.message);
     process.exit(2);
