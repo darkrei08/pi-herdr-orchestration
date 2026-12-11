@@ -1,0 +1,68 @@
+{
+  "run": "run-unknown-1",
+  "now": "2026-12-11T10:04:31Z",
+  "staleMs": 600000,
+  "records": [
+    {
+      "task": "#290",
+      "agent": "lonely-1",
+      "state": "ASSIGNED",
+      "lifecycle": "ASSIGNED",
+      "phase": null,
+      "branch": "ticket/290-unknown",
+      "summary": "unknown-summary-planted-do-not-render",
+      "next": "unknown-next-planted-do-not-render",
+      "checks": [],
+      "usage": { "wall_ms": "unknown", "tokens": "unknown", "cost_usd": "unknown" },
+      "updated_at": "2026-12-11T10:04:31Z",
+      "identity": { "session": null },
+      "pending_ask": null,
+      "evidence_binding": null,
+      "pew_binding": {
+        "runId": "pew-missing-1",
+        "parentRunId": null,
+        "sourceRunId": null,
+        "lineageRootRunId": null,
+        "branch": "ticket/290-unknown",
+        "worktreePath": null,
+        "state": null,
+        "expectedRole": "expected-ghost-role"
+      }
+    }
+  ],
+  "journal": {
+    "id": "pew-missing-1",
+    "workflowName": "restored-workflow",
+    "phase": "recovered",
+    "state": "running",
+    "usage": { "durationMs": 60000, "tokens": 10, "costUsd": 0.01 },
+    "retry": { "sourceRunId": null, "lineageRootRunId": null },
+    "worktrees": [],
+    "checkpointPrompt": "unknown-checkpoint-planted-do-not-render",
+    "agents": [
+      {
+        "id": "agent-9",
+        "name": "lonely-1",
+        "label": "lonely",
+        "parentId": null,
+        "state": "running",
+        "model": { "provider": "anthropic", "model": "claude-x", "thinking": "high" },
+        "attempts": 1,
+        "sessionId": "abc12345def67890",
+        "prompt": "unknown-prompt-planted-do-not-render",
+        "accounting": { "input": 10, "output": 0, "cacheRead": 0, "cacheWrite": 0, "cost": 0.01 }
+      }
+    ]
+  },
+  "snapshot": {
+    "agentConfigurations": [
+      {
+        "agentId": "agent-9",
+        "settingsRole": "developer",
+        "model": { "provider": "anthropic", "model": "claude-x", "thinking": "high" }
+      }
+    ],
+    "modelAliases": {}
+  },
+  "journalError": "absent"
+}
