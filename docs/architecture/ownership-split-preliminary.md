@@ -96,7 +96,7 @@ is complete and a future reader does not re-propose them.
 | 14 | Ticket/GitHub binding (`task`, `task.ref`, local-task `null` case) | local-this-repo | GitHub/mailbox semantics are ours (section 8); PEW must not know tickets. E1. |
 | 15 | Mailbox admission: one active execution per task, bind before launch | local-this-repo | Invariant 1 locus is mailbox admission (section 5; section 9 E1). Local gate consuming PEW ids (rows 2, 13) plus local task record. |
 | 16 | Admission binding join (task <-> runId/parent/sourceRunId/state; invariant 2's three levels) | local-this-repo | The *join* is the contract (section 9 E2); PEW already persists every field joined (section 6). No upstream field needed; local ORCH-05 gate. |
-| 17 | Agent/session/parent join and depth recomputation at verification (E3) | local-this-repo | Gate is local (section 9 E3); it verifies PEW-stamped records (rows 2, 5, 6, 11, 13) and stamps agent->session so E8 can work. Depends on U1/U2/U3/U4/U6 only for readability/trust of those records, not for the gate's existence. |
+| 17 | Agent/session/parent join and depth recomputation at verification (E3) | local-this-repo | Gate is local (section 9 E3); it verifies PEW-stamped records (rows 2, 5, 6, 11, 13) and stamps agent->session so E8 can work. Local recomputation is authoritative (depth from the parentId chain, ADR invariant 6); U2 is optional defence-in-depth only, and U1/U3/U4 affect only readability/trust of those records, not the gate's existence. |
 | 18 | Worktree governance policy (branch from `origin/dev`, one writer, factory creation) | local-this-repo | Repo branch model is local policy over generic `withWorktree` (section 8). |
 | 19 | Worktree/candidate join, ownership reclaim when bound run is journal-terminal, immutable-commit recompute (E4) | local-this-repo | Join + reclaim decision are local (section 9 E4; invariant 4); PEW `ownership.json` and Git objects are the verified sources. |
 | 20 | Model/thinking join (alias -> `ModelSpec` + `thinking` vs launch snapshot) (E5) | local-this-repo | Verification join is local (section 9 E5); resolution mechanics stay PEW/host (section 2 model row). Trajectory keys (U4) make the join auditable. |
@@ -115,7 +115,7 @@ is complete and a future reader does not re-propose them.
 | 33 | Herdr supervision as transport (tabs, liveness, pane existence) | local-this-repo | Herdr is our transport surface, not PEW core (section 8). Consumed locally; pane identity is a label and never authority (section 2 explicit non-owners). |
 | 34 | Gentle admission gates + settled semantics (`agent_settled` terminal) as *patterns* | reuse-installed | ADR-001 section 3 adopts the studied mechanisms, not the package as delegator; `gentle-ai` delegation is outside the supported path. Pattern reuse only, no code transplant (see also section 5 license discipline). |
 | 35 | Engram as terminal verifier (persistence receipt only) | reuse-installed | Required verifier on the terminal critical path, owns no state row (section 2 F1). ORCH-05 may propose decoupling `memory` from `verified`; until then an outage blocks READY/CLOSED (invariant 12). |
-| 36 | Herdsman fleet (Chief/Manager/Lead, `delegate_*`, `integrate_branch`, `remove_worktree` actors, peer federation) as co-scheduler/integration actor | external-home-tab-changes-forbidden | Reject as dependency/co-scheduler (ORCH-07 section 4; #192 boundary). Allowed only as outer interactive layer or separate-repo benchmark; never master/worker/mailbox writer inside a run. |
+| 36 | Herdsman fleet (Chief/Manager/Lead, `delegate_*`, `integrate_branch`, `remove_worktree` actors, peer federation) as co-scheduler/integration actor | external-home-tab-changes-forbidden | Reject as dependency/co-scheduler (ORCH-07 section 4; #192 boundary). Allowed only as outer interactive layer or separate-repo benchmark; participation of a Herdsman-managed Lead in a run is governed by `docs/pi-herdsman-boundary.md` (outer-conversation/no-run-role conditions, no control calls against run-owned resources while active), not by an unconditional exclusion here. |
 | 37 | tintinweb / subagentura engines, cron scheduling, and their UIs beside PEW+Herdr | external-home-tab-changes-forbidden | Reject as co-scheduler/co-install (ORCH-07 section 4: exact `workflow` tool-name collision; tintinweb itself stands down beside PEW). Cron has no adoption decision and no PEW equivalent; not imported here. |
 | 38 | Taskbus as scheduler/source of truth; Taskbus in-process attribution transplant | external-home-tab-changes-forbidden | ORCH-06 verdict path: adapter only if justified, never a competing scheduler; in-process attribution does not transfer to separate Pi sessions/panes (ORCH-07 section 4). |
 | 39 | Taskbus-revisit hook (future read-only projection of run/task records, if ORCH-06 is ever revisited) | local-this-repo | Dormant by design: **no hook is built now**. The only admissible future shape is a local, read-only adapter owned here, triggered by a new ticket with its own dedup/recovery evidence; nothing in PEW is needed or proposed for it. |
@@ -142,7 +142,7 @@ model this) and must not be filed without that check recorded.
 | U3 | `feat(core): stamp event identity and producer on emitted workflow events` | event types, emission sites, tests | 100-180 | — | E3/E5/E8 joins (trajectory join family): a join can cite producer + event id instead of free text (section 6 envelope). Also prerequisite for U8. |
 | U4 | `feat(core): index trajectory records by run, agent and session` | trajectory module, store/types, tests | 120-220 | U3 not required technically; filed after U3 so the index can key on stamped identity | E3/E5/E8 trajectory join: local gates can resolve task -> run -> agent -> session -> trajectory without scanning or trusting worker claims. No new store, no new retention policy. |
 | U5 | **DELETED per oracle audit** — `fix(core): surface budget authority and version on the run snapshot` does not exist as a gap: `RunRecord` already persists `budget`, `budgetVersion`, `usage`, `budgetEvents` and `formatBudgetStatus` formats them (PEW 6.4.0). E6 work is local reading + demotion (row 22); at most an upstream test fixture. | — | — | — | E6 readability for #288 is satisfied locally; filing U5 as originally drafted would ask upstream to surface what upstream already surfaces. |
-| U6 | `fix(core): stop trusting declared source for preparation-hook ownership` (consume `provenSource`; remove the remaining declared-source check on the host path) | agent-execution/host path, registry tests | 60-120 | U0 (#409) | E3 stamp trust (admission-binding family): the role stamp and hook ownership must not be trusted via the #282 pattern (ADR-001 sections 2, 9). If #409's `source = provenSource` already covers a given call site, that site is excluded from the diff and disclosed, not rewritten. |
+| U6 | **DEMOTED to audit, not a slice** (per oracle audit): #409's `source = provenSource` already covers preparation-hook ownership. Remaining work is a `provenSource`-consumer audit of the #409 patch; a residual trust consumer, if any, becomes an audit-driven follow-up. Originally drafted as `fix(core): stop trusting declared source for preparation-hook ownership`. | audit only | — | U0 (#409) | E3 stamp trust (ADR-001 sections 2, 9): no slice is proposed until the audit names a concrete uncovered call site. |
 | U7 | `feat(core): add a turn-budget dimension with steer-then-abort` | budget types, agent execution, tests | 150-250 | — | **Standalone** (ORCH-07 section 3.5 candidate). Does not unblock #288 remaining work; filed only if ORCH-04 later wants a turn dimension beside tokens/cost/duration. |
 | U8 | `feat(core): expose a generic agent/run read model for native views` (**conditional**: only for itemised ORCH-08 field gaps a field-gap audit actually finds; PEW 6.4.0 already ships generic run/agent views — host-view formatter/dashboard and trajectory UI) | read-model/types, view/query surface, tests | 150-300 | — (not U3; the U3->U8 dependency is a false chain per oracle audit) | **Standalone** for ORCH-08 (row 31). Generic part only; ticket/Herdr panels stay local (row 32). |
 | U9 | `docs: ship the LICENSE file declared in package.json` (**ask, not a unilateral PR**: maintainer confirms the license text first) | `LICENSE` only (+ package metadata check) | ~20 | Maintainer confirmation | Standalone; unblocks nothing technical. Tracked as a sub-item in section 5. If the maintainer prefers to choose the license themselves, this becomes an upstream issue, not our PR. |
@@ -150,7 +150,7 @@ model this) and must not be filed without that check recorded.
 Filing order rationale: U0 exists; U1 is probe-gated and must not be written
 before the probe; U2-U4 are the E3/E5/E8 join substrate and are independent
 enough to review in any order after U0; U5 is deleted (budget state already persisted and formatted upstream; E6 reads it locally); U8 is conditional on itemised ORCH-08 field gaps only;
-U6 shrinks or vanishes depending on what #409 lands; U7/U8 are standalone and
+U6 is demoted to an audit (not a slice) because #409 already covers preparation-hook ownership; U7/U8 are standalone and
 must not be bundled into the #288-critical chain to make a PR look bigger.
 
 ## 4. #282 disposition recommendation
@@ -235,7 +235,7 @@ stated so the ratification is informed.
 > keep only the joins and policy local — or accept a thicker local supervisor
 > that treats more upstream records as advisory claims?
 
-- **Recommendation:** push primitives upstream (slices U0-U6 as conditioned
+- **Recommendation:** push primitives upstream (slices U0-U4 as conditioned, U6 as audit only,
   above), keep every *join* and every *policy value* local. This is ADR-001's
   own split (sections 8-9) and keeps a future PEW release from silently
   changing what our gates mean.
@@ -581,3 +581,25 @@ comments, 0 reviews, both open over `main`).
 - Deleted: U5 (already persisted/formatted). Demoted: U6 (audit, not slice).
   Parallel track, not a slice position: license ask for `packages/core/`
   with pack verification.
+
+## Ratification (2026-12-11)
+
+Operator instruction: complete the map ticket by ticket; the three
+recommendations below are adopted as defaults (operator may override any
+of them at any time; #298 revisits all of this after enforcement findings).
+
+1. **Fork trigger:** no fork now. Review date 2027-01-10: if upstream #409
+   is still unmerged then, or a named #288 gate is demonstrably not
+   coverable by the local supervisor boundary, the fork question reopens
+   with that evidence.
+2. **License ask:** parallel, non-blocking. Maintainer supplies holder +
+   MIT text for the published packages (`packages/core/LICENSE` first,
+   `@piewf/cli` decided by maintainer), verified by `npm pack` listing.
+   The no-copy/no-vendor rule stands as operator policy meanwhile.
+3. **#409 scope:** audit `provenSource` consumers of the #409 patch first;
+   any residual trust consumer becomes a separate follow-up slice, not an
+   amendment bundled into #409. Filing decision on audit evidence.
+
+Local audits feeding #298 (not operator decisions): F17 settings-stamp
+probe, field-gap audit vs installed PersistedRun/budget/host-view, depth
+semantics (parentId chain vs structuralPath) before any U2 slice.
