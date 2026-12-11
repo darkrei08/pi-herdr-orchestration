@@ -5,6 +5,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync, statfsSync } from 
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { inspectManagedPiRuntime, resolveManagedPiRuntime } from "./capability-preflight.mjs";
 import { resolveCompactionOwner } from "./compaction-owner.mjs";
 
 const skillRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -163,6 +164,20 @@ export function heelerHostHelper(root, exists = existsSync, read = readJson) {
   const version = typeof metadata?.version === "string" ? metadata.version : null;
   if (!version) return record("heeler-host-helper", "blocked", { path, root, error: "unreadable version metadata" });
   return record("heeler-host-helper", "installed", { path, root, version });
+}
+
+export function managedPiRuntimeCheck(input = resolveManagedPiRuntime()) {
+  const report = inspectManagedPiRuntime(input);
+  return record("pi-managed-runtime", report.status === "missing" ? "blocked" : report.status === "available" ? "installed" : "not_applicable", {
+    install_root: report.installRoot,
+    current_version: report.currentVersion,
+    entrypoint: report.entrypoint,
+    checked_paths: report.checked,
+    missing_path: report.missingPath,
+    missing_release: report.missingRelease,
+    remedy: report.problems[0]?.message ?? null,
+    required_for: ["Pi Workflow pane launches from a managed Pi install"],
+  });
 }
 
 export function codegraphCheck(root = process.cwd(), version = commandVersion("codegraph"), exists = existsSync) {
@@ -364,6 +379,7 @@ checks.push(record("llmlingua", wizardImports.llmlingua ? "installed" : "missing
   venv: wizardImports.llmlingua ? wizardPython : null,
   required_for: ["Wizard-AI context reduction"],
 }));
+checks.push(managedPiRuntimeCheck());
 checks.push(codegraphCheck());
 
 const codexContext = findPackage("pi-codex-context");

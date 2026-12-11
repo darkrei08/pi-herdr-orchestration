@@ -69,11 +69,12 @@ function preparationContext(overrides = {}) {
   };
 }
 
-async function registeredPrepare() {
+async function registeredPrepare(overrides = {}) {
   const state = fakeRegistry();
   await registerCapabilityPreflight({
     resolveModule: () => "file:///installed/pi-extensible-workflows/dist/src/index.js",
     importModule: async () => state.registry,
+    ...overrides,
   });
   return state.entry.agentPreparationHooks.capabilityPreflight.prepare;
 }
@@ -92,6 +93,34 @@ test("rejects a worktree agent option in the real preparation hook before any la
 test("accepts an agent inside a real withWorktree scope, where cwd differs from the project root", async () => {
   const prepare = await registeredPrepare();
   assert.doesNotThrow(() => prepare({ skills: ["!*"], extensions: ["!*"] }, preparationContext({ cwd: "/repo/.worktrees/issue-42", projectCwd: "/repo" })));
+});
+
+test("rejects a stale managed Pi runtime in the real preparation hook before any launch", async () => {
+  const missing = "/root/.pi/agent/install/releases/1.6.0/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js";
+  const prepare = await registeredPrepare({
+    managedPiRuntime: { currentVersion: "1.8.0", entrypoint: missing, installRoot: "/root/.pi/agent/install", exists: () => false },
+  });
+  let launches = 0;
+  const dispatch = () => {
+    prepare({ skills: ["!*"], extensions: ["!*"] }, preparationContext());
+    launches += 1;
+  };
+  assert.throws(dispatch, (error) => {
+    assert.match(error.message, /Stale Pi runtime before launch/);
+    assert.match(error.message, /releases\/1\.6\.0/);
+    assert.match(error.message, /Current Pi version \(install\/current-version\): 1\.8\.0/);
+    assert.match(error.message, /Remedy: restart the parent Pi pane\/session/);
+    return true;
+  });
+  assert.equal(launches, 0);
+});
+
+test("accepts a retained previous managed Pi release in the real preparation hook", async () => {
+  const retained = "/root/.pi/agent/install/releases/1.7.0/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js";
+  const prepare = await registeredPrepare({
+    managedPiRuntime: { currentVersion: "1.8.0", entrypoint: retained, exists: () => true },
+  });
+  assert.doesNotThrow(() => prepare({ skills: ["!*"], extensions: ["!*"] }, preparationContext()));
 });
 
 test("registers the capability hook when the registry is available", async () => {
