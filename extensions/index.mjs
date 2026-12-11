@@ -188,7 +188,7 @@ export default function (pi, deps = {}) {
         },
         budget: {
           type: "object",
-          description: "Per-run ceiling for this report; defaults to ORCH_RUN_BUDGET as JSON. Any dimension over its limit blocks the transition",
+          description: "Per-run advisory budget echo for this report; defaults to ORCH_RUN_BUDGET as JSON. PEW WorkflowBudget is the sole budget authority: a dimension over its limit is recorded as budget_block (advisory) and never blocks the transition or vetoes a PEW-raised budget",
           properties: {
             agent_launches: { type: "number", minimum: 0 },
             wall_ms: { type: "number", minimum: 0 },

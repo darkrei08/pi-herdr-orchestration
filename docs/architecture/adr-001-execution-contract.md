@@ -404,6 +404,39 @@ worktree HEAD/branch. Residuals, explicitly not closed by this slice: unbound le
 checks; `pr-follow` still passes the PEW runId as the mailbox `run` namespace (F4); a pane-only
 identity change on an unbound active task is still admitted.
 
+ORCH-05 slice 3 (#288) implements E3/E5-lite/E6-demotion/E8-guard: the journal reader
+(`pew-run-reader.mjs`) exposes state-agent `parentId`/`structuralPath`/`label`/`model`/
+`requestedModel`/attempt `sessionId`s plus run `budget`/`budgetVersion` and snapshot
+`modelAliases`/`agentConfigurations{label,model,settingsRole}` (role extracted only, per the
+no-payload rule; malformed/absent snapshot reads empty, never a pass). Admission (report,
+ask/reply, bind) recomputes the agent graph from records when a binding exists or on terminal
+reports — every `parentId` must exist in-run, acyclic, depth edges <= 1 (root depth 1, child
+depth 2; `structuralPath` is script nesting, never depth) — a supplied reporter session must
+match an AgentRecord attempt session in the claimed run, and `expectedRole`/`expectedAgentId`
+pinned by the supervisor at `bindTask` are enforced against that matched record. The mailbox
+budget ceiling is demoted to an advisory recorded echo (`run_budget`/`budget_block`): it no
+longer drives any state transition, so a PEW-raised budget (`workflow_resume`/
+`budget_exhausted`, same runId) can never be vetoed by a stale mailbox ceiling. E5 is
+contradiction-only (requested alias target vs record model, matched configuration model vs
+record model); strict alias equality is deferred (`requestedModel` is usually absent and
+config-to-agent exact join is impossible from state+snapshot alone). E8 is a guard: reviewer
+identity asserted as free fields in the developer's evidence binding is BLOCKED instead of
+silently dropped; full distinct-reviewer enforcement is deferred because no reviewer-report
+link field exists yet (provider-only PASS still stands on the supervisor rerun). Hard
+typed-budget-at-bind is deferred: only a minority of current runs carry a typed PEW budget,
+so requiring one would refuse nearly every current launch until ORCH-04 templates always
+pass one; the reader exposes `record.budget`/`budgetVersion` for that future gate. F17:
+the one-run probe DISPROVED any role stamp in existing runs (no role key in 300 recent
+snapshots) while PROVING the persistence channel (preparation-hook settings round-trip
+through `snapshot.json` verbatim); slice 3 therefore adds a local post-roles preparation
+hook (`extensions/role-stamp.mjs`, priority 20, stamps `settings["pi-herdr-orchestrator"] =
+{role}` only when the roles hook resolved the role first, never trusting declared `source`).
+Residual UNVERIFIED: role equality for runs launched before this hook (and any run without
+the stamp) remains a claim — with `expectedRole` pinned, admission fails closed on the
+absent stamp rather than trusting the brief; the upstream PEW `AgentRecord.role` fallback
+is still unbuilt. Unbound legacy progress reports keep pre-slice behaviour except the
+existing session-conflict/FAILED checks (pr-follow preservation).
+
 Each invariant -> the concrete negative test that proves it (mutation-style: tamper exactly one
 join, expect BLOCKED/FAILED/refusal, never READY):
 
