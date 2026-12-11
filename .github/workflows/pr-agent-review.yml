@@ -60,6 +60,9 @@ jobs:
             printf 'OPENAI__KEY=%s\n' "$OPENAI_KEY"
             printf 'OPENAI.KEY=%s\n' "$OPENAI_KEY"
           } > "$env_file"
+          # Bridge-reachability evidence for IMP-02 D03: expected HTTP 401/200, never a connection error.
+          ss -ltn | grep ':8317' || true
+          docker run --rm --cap-drop=ALL --add-host=host.docker.internal:host-gateway alpine:3.20 wget -S -O /dev/null --timeout=5 http://host.docker.internal:8317/v1/models 2>&1 | grep -E 'HTTP/|Connecting' || true
           docker run --rm --cap-drop=ALL --security-opt=no-new-privileges:true \
             --add-host=host.docker.internal:host-gateway --env-file "$env_file" \
             -e OPENAI__API_BASE=http://host.docker.internal:8317/v1 \
