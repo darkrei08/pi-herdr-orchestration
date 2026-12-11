@@ -5,10 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.11.1] - 2026-12-11
 
 ### Documentation
 
+- **EAHG governance evidence (`docs/agent-harness-governance/`)**: sanitized Evidence-Driven Agent Harness Governance research promoted (IMP-01, #327): ownership matrix, Repository Engineering Contract, live-host inventory (sanitized derivative), dependency/event-cascade graph, skill matrix, campaign register, benchmark protocol, relay ADR, lifecycle architecture, decision table, and the seeded machine-readable registry (28 components, 61 edges). Refs #300.
 - **Archify architecture diagram (`docs/archify/pi-herdr-orchestration.svg`)**: the README intro now shows an [Archify](https://github.com/tt-a1i/archify)-generated architecture diagram (Master control plane, Department Chiefs, PiWorkflow scheduler, Workers in isolated worktrees, mailbox evidence, integration gate) exported as a static SVG for the README.
 
 ## [1.11.0] - 2026-12-10
