@@ -78,7 +78,7 @@ If a future proposal wants a database/graph service, it must show a case above f
 | JSON syntax (components) | `python3 -m json.tool docs/agent-harness-governance/installed-components.json > /dev/null` | 0 | valid |
 | JSON syntax (dependencies) | `python3 -m json.tool docs/agent-harness-governance/extension-dependencies.json > /dev/null` | 0 | valid; counts 28 / 61 (claimed 63, R2) |
 | Generator rerun (idempotent parse) | `node docs/agent-harness-governance/research/build-registry.mjs --worktrees-root $WT/pi-herdr-orchestration --force` | 0 | `components=28 edges=61 claimed=63 discrepancy=true` |
-| Broken-reference scan | `node docs/agent-harness-governance/research/check-references.mjs --worktrees-root $WT/pi-herdr-orchestration` | 0 | 11 AVAILABLE rows resolve (file + `git cat-file -e <sha>:<path>` + HEAD/branch match); 1 PENDING row (EAHG-12) absent as recorded (R5) |
+| Broken-reference scan | `node docs/agent-harness-governance/research/check-references.mjs --worktrees-root $WT/pi-herdr-orchestration` | 0 | 12 AVAILABLE rows resolve at promotion re-check (file + `git cat-file -e <sha>:<path>` + HEAD/branch match), EAHG-12 included after IMP-01 row update; census text above retains the original 11+1 snapshot as recorded (R5) |
 | Whitespace | `git diff --cached --check` (staged tree at commit time) | 0 | clean |
 | Repo lint | `node scripts/lint.mjs` | 0 | `lint: 84 files clean` |
 
@@ -102,3 +102,14 @@ pre-commit hook (never bypassed with `--no-verify`).
 - Downstream: operator review of the registry shape; #312 fills `architecture.md`;
   EAHG-08 child reports populate `repositories/`; any source-report change requires a
   `build-registry.mjs` re-run plus a fresh s5 validation row.
+
+## Post-census additions promoted by IMP-01 (2026-12-11)
+
+Not part of the EAHG-13 census table above; promoted alongside it:
+`research/eahg-14-handoff.md`, `research/eahg-14-preservation-manifest.md`,
+`research/eahg-14-decision-table.md`, `research/eahg-14-imp-matrix.md`, and
+`research/evaluations/` (benjitaylor-skills, anthropics-skills,
+anthropics-claude-cookbooks, qwinkletee-fastsh, storybookjs-storybook,
+seandavi-pi-freehand). EAHG-05 census path `eahg-05-inventory.md` maps to the
+promoted `eahg-05-inventory.SANITIZED.md` (see `../PROMOTION.md`); the census
+row is retained verbatim as provenance for `check-references.mjs`.

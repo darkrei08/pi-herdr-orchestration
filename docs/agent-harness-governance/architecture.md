@@ -1,10 +1,9 @@
-# Architecture (pointer stub - PENDING #312)
+# Architecture (pointer stub)
 
-Status: **BLOCKED_UNVERIFIED / PENDING**. This file is intentionally a stub.
-
-The canonical architecture text is to be filled by **#312 (EAHG-12: Decide the unified
-lifecycle and integration architecture)**. Until that ticket's report exists and is cited
-here by branch + commit, no architecture claim in this registry should be treated as decided.
+Status: canonical text promoted by IMP-01. The decided architecture lives in
+`research/eahg-12-lifecycle.md` (EAHG-12 #312, branch `research/eahg-12-lifecycle`
+@cddda013aa40f6ef522b348d81fa28b6c11f5835, ratified 2026-12-11 on #312).
+This file remains a one-line pointer by registry design.
 
 | Item | Value at EAHG-13 census |
 | --- | --- |

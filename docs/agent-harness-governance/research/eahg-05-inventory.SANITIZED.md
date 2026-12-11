@@ -178,7 +178,7 @@ Total registered MCP tools: 108. Two of eight servers reach external network ser
 | `beacon` | `/usr/bin/beacon` | not probed | trace collector | LOADED |
 | `sqz` | `/usr/local/bin/sqz` | not probed | output compressor | INSTALLED, doc-level only |
 
-Service on a port: PiWorkflow trajectory publisher on `127.0.0.1:8190` (`ss -ltnp`, `node` pid 4060021), from `pi-extensible-workflows/settings.json` → `extensionSettings.trajectory.port = 8190`.
+Service on a port: PiWorkflow trajectory publisher on `127.0.0.1:8190` (`ss -ltnp`, `node` pid <redacted>), from `pi-extensible-workflows/settings.json` → `extensionSettings.trajectory.port = 8190`.
 
 ### 1.7 PiWorkflow surface
 
