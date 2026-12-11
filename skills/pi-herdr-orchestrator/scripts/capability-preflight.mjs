@@ -1,3 +1,8 @@
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
 const MAGIC_SELECTOR = /[*?[\]]/;
 
 function modelCapability(model) {
@@ -101,6 +106,107 @@ export function assertWorktreeCapability(input) {
     throw new Error(`Worktree dispatch unsupported before launch: ${report.problems.map((problem) => problem.message).join(" ")}`);
   }
   return report;
+}
+
+const PI_PACKAGE_NAME = "@earendil-works/pi-coding-agent";
+const RELEASE_SEGMENT = /(?:^|[/\\])releases[/\\]([^/\\]+)[/\\]/;
+
+export function managedReleaseVersionFromPath(pathname) {
+  if (typeof pathname !== "string") return null;
+  const match = RELEASE_SEGMENT.exec(pathname);
+  return match ? match[1] : null;
+}
+
+export function managedInstallRoot({ env = process.env, homeDir = homedir() } = {}) {
+  if (env.PI_MANAGED_INSTALL_ROOT) return env.PI_MANAGED_INSTALL_ROOT;
+  if (env.PI_CODING_AGENT_DIR) return join(env.PI_CODING_AGENT_DIR, "install");
+  return join(homeDir, ".pi", "agent", "install");
+}
+
+export function readManagedCurrentVersion(installRoot, readFile = readFileSync) {
+  if (!installRoot) return null;
+  try {
+    const version = String(readFile(join(installRoot, "current-version"), "utf8")).trim();
+    return version && !version.includes("/") && !version.includes("\\") && version !== "." && version !== ".." ? version : null;
+  } catch {
+    return null;
+  }
+}
+
+export function piEntrypointFromResolvedUrl(resolvedUrl, { exists = existsSync, readFile = readFileSync } = {}) {
+  if (typeof resolvedUrl !== "string" || resolvedUrl.length === 0) return null;
+  let current;
+  try {
+    current = fileURLToPath(resolvedUrl);
+  } catch {
+    return null;
+  }
+  while (true) {
+    const manifestPath = join(current, "package.json");
+    if (exists(manifestPath)) {
+      try {
+        const manifest = JSON.parse(String(readFile(manifestPath, "utf8")));
+        if (manifest.name === PI_PACKAGE_NAME) {
+          const bin = typeof manifest.bin === "string" ? manifest.bin : manifest.bin?.pi;
+          return typeof bin === "string" && bin ? join(current, bin) : current;
+        }
+      } catch {
+        return null;
+      }
+    }
+    const parent = dirname(current);
+    if (parent === current) return null;
+    current = parent;
+  }
+}
+
+function missingReleaseMessage(path, release, currentVersion) {
+  return `Pi release path is missing: ${path} (release ${release ?? "unknown"}). Current Pi version (install/current-version): ${currentVersion ?? "unknown"}. Remedy: restart the parent Pi pane/session so it relaunches via the managed \`pi\` launcher (bare \`pi\` resolves current-version dynamically); do not dispatch children from this stale parent.`;
+}
+
+export function inspectManagedPiRuntime({ currentVersion = null, entrypoint = null, installRoot = null, exists = existsSync } = {}) {
+  const candidates = [];
+  if (entrypoint) candidates.push({ kind: "entrypoint", path: entrypoint });
+  if (installRoot && currentVersion) candidates.push({ kind: "current-release", path: join(installRoot, "releases", currentVersion) });
+  const problems = [];
+  for (const candidate of candidates) {
+    if (exists(candidate.path)) continue;
+    const release = managedReleaseVersionFromPath(candidate.path) ?? (candidate.kind === "current-release" ? currentVersion : null);
+    problems.push({ kind: candidate.kind, path: candidate.path, release, message: missingReleaseMessage(candidate.path, release, currentVersion) });
+  }
+  return {
+    status: problems.length > 0 ? "missing" : candidates.length > 0 ? "available" : "not-applicable",
+    currentVersion: currentVersion ?? null,
+    entrypoint: entrypoint ?? null,
+    installRoot: installRoot ?? null,
+    checked: candidates.map((candidate) => candidate.path),
+    problems,
+    missingPath: problems[0]?.path ?? null,
+    missingRelease: problems[0]?.release ?? null,
+  };
+}
+
+export function assertManagedPiRuntime(input) {
+  const report = inspectManagedPiRuntime(input);
+  if (report.problems.length > 0) {
+    throw new Error(`Stale Pi runtime before launch: ${report.problems.map((problem) => problem.message).join(" ")}`);
+  }
+  return report;
+}
+
+export function resolveManagedPiRuntime({ env = process.env, homeDir = homedir(), argv = process.argv, resolveModule = (specifier) => import.meta.resolve(specifier), exists = existsSync, readFile = readFileSync } = {}) {
+  const installRoot = managedInstallRoot({ env, homeDir });
+  const currentVersion = readManagedCurrentVersion(installRoot, readFile);
+  const argvEntrypoint = typeof argv[1] === "string" && managedReleaseVersionFromPath(argv[1]) ? argv[1] : null;
+  let resolvedEntrypoint = null;
+  if (!argvEntrypoint) {
+    try {
+      resolvedEntrypoint = piEntrypointFromResolvedUrl(resolveModule(PI_PACKAGE_NAME), { exists, readFile });
+    } catch {
+      resolvedEntrypoint = null;
+    }
+  }
+  return { installRoot, currentVersion, entrypoint: argvEntrypoint ?? resolvedEntrypoint, exists };
 }
 
 export function assertLiveAgentCapabilities(input) {
