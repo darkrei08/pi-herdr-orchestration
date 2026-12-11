@@ -683,7 +683,7 @@ export function sameWorktreePath(left, right) {
   return normalizeWorktreePath(left) === normalizeWorktreePath(right);
 }
 
-function bindingFromRecord(record, { branch = null, worktreePath = null, expectedRole = null, expectedAgentId = null } = {}) {
+function bindingFromRecord(record, { branch = null, worktreePath = null, expectedRole = null, expectedAgentId = null, rolePinPending = false } = {}) {
   const worktree = record.worktrees?.find((item) => branch && item.branch === branch)
     ?? record.worktrees?.find((item) => worktreePath && sameWorktreePath(item.path, worktreePath))
     ?? record.worktrees?.[0]
@@ -698,6 +698,7 @@ function bindingFromRecord(record, { branch = null, worktreePath = null, expecte
     owner: worktree?.owner ?? null,
     ...(expectedRole ? { expectedRole } : {}),
     ...(expectedAgentId ? { expectedAgentId } : {}),
+    ...(rolePinPending ? { rolePinPending: true } : {}),
   };
 }
 
@@ -731,7 +732,11 @@ function successorBinding(record, bound) {
   const owned = record.worktrees?.find((item) => bound?.branch && item.branch === bound.branch)
     ?? record.worktrees?.find((item) => bound?.worktreePath && sameWorktreePath(item.path, bound.worktreePath))
     ?? null;
-  const expected = { expectedRole: bound?.expectedRole ?? null, expectedAgentId: bound?.expectedAgentId ?? null };
+  const expected = {
+    expectedRole: bound?.expectedRole ?? null,
+    expectedAgentId: bound?.expectedAgentId ?? null,
+    rolePinPending: Boolean(bound?.rolePinPending && !bound?.expectedRole),
+  };
   if (owned) return bindingFromRecord(record, { branch: owned.branch ?? bound.branch, worktreePath: owned.path ?? bound.worktreePath, ...expected });
   return bindingFromRecord(record, { ...expected });
 }
@@ -991,38 +996,80 @@ function assertTypedPewBudget(record) {
     && (limits.hard === undefined || Number.isFinite(limits.hard))
   ));
   const version = record?.budgetVersion;
-  const hasVersion = (typeof version === "number" && Number.isFinite(version))
-    || (typeof version === "string" && version !== "");
+  const hasVersion = typeof version === "number" && Number.isFinite(version) && version >= 1;
   if (!typed || !hasVersion) {
     throw new Error(`PEW run ${record?.id} has no typed budget in its journal record (budget/budgetVersion missing or untyped); bind refused fail-closed, launch the run with a typed PEW budget first`);
   }
 }
 
-// B4 (invariant 3, partial): when the bound agent's journal
-// configuration carries the supervisor stamp, pin expectedRole from
-// that stamp at bind so later reports are checked against the
-// bind-time journal, never a caller claim made at report time. Agent
-// selection reuses the existing join inputs: expectedAgentId first,
-// then the supplied session, then a sole agent record. No identifiable
-// agent or no stamp -> null (recorded residual: no role check).
-function journalStampedRole(record, { expectedAgentId = null, session = null } = {}) {
+// B4 (invariant 3): when the bound agent's journal configuration
+// carries the supervisor stamp, pin expectedRole from that stamp at
+// bind so later reports are checked against the bind-time journal,
+// never a caller claim made at report time. Agent selection reuses
+// the existing join inputs: expectedAgentId first, then the supplied
+// session, then a sole agent record. When no agent can be selected at
+// bind (no session/agentId over zero or multiple agent records, or
+// the claimed id/session matches none), the binding records
+// rolePinPending and the pin is deferred to the first report or
+// interaction carrying a claimed session (resolveDeferredRolePin).
+function selectStampAgent(record, { expectedAgentId = null, session = null } = {}) {
   const agents = recordAgents(record);
-  let agent = null;
   if (expectedAgentId) {
-    agent = agents.find((item) => item?.id === expectedAgentId) ?? null;
-  } else if (session) {
-    const supplied = normalizeIdentity({ session })?.session ?? null;
-    agent = supplied ? agents.find((item) => agentSessionIdsOf(item).includes(supplied)) ?? null : null;
-  } else if (agents.length === 1) {
-    agent = agents[0];
+    return agents.find((item) => item?.id === expectedAgentId) ?? null;
   }
+  if (session) {
+    const supplied = normalizeIdentity({ session })?.session ?? null;
+    return supplied ? agents.find((item) => agentSessionIdsOf(item).includes(supplied)) ?? null : null;
+  }
+  return agents.length === 1 ? agents[0] : null;
+}
+
+// Distinct settings stamps for one agent, read by the agent's label;
+// only the pi-herdr-orchestrator namespace reaches this field (the
+// reader extracts settingsRole solely from that namespace). Duplicate
+// same-label configurations with different stamps disambiguate through
+// the session-selected agent: when the label yields multiple roles,
+// the configurations whose model agrees with the selected agent's
+// record model narrow the set, and only a single agreeing role counts.
+function stampedRolesForAgent(record, agent) {
+  const label = agent?.label ?? agent?.name;
+  if (!label) return [];
+  const configurations = (Array.isArray(record.agentConfigurations) ? record.agentConfigurations : [])
+    .filter((config) => config.label === label);
+  const roles = [...new Set(configurations.map((config) => config.settingsRole ?? null))];
+  if (roles.length > 1 && agent.model) {
+    const agreeing = configurations.filter((config) => config.model && modelAgrees(config.model, agent.model));
+    const narrowed = [...new Set(agreeing.map((config) => config.settingsRole ?? null))];
+    if (narrowed.length === 1) return narrowed;
+  }
+  return roles;
+}
+
+function journalStampedRole(record, { expectedAgentId = null, session = null } = {}) {
+  const agent = selectStampAgent(record, { expectedAgentId, session });
   if (!agent) return null;
-  const label = agent.label ?? agent.name;
-  if (!label) return null;
-  const roles = [...new Set((Array.isArray(record.agentConfigurations) ? record.agentConfigurations : [])
-    .filter((config) => config.label === label && config.settingsRole)
-    .map((config) => config.settingsRole))];
+  const roles = stampedRolesForAgent(record, agent).filter(Boolean);
   return roles.length === 1 ? roles[0] : null;
+}
+
+// Deferred pin (B4): at the first report/interaction carrying a claimed
+// session, select the agent through the existing E3 session join and
+// pin expectedRole from THAT agent's stamp. A caller-pinned
+// expectedRole is kept and still checked fail-closed by assertE3Join
+// (mismatch or absent stamp refuses). No unique stamp on the selected
+// agent and no caller pin clears rolePinPending with no role check:
+// the declared pre-stamp residual, reached via the binding state.
+// No matching agent returns the binding unchanged so assertE3Join
+// refuses on the session join; nothing here persists on refusal.
+function resolveDeferredRolePin(binding, record, session) {
+  if (!binding?.rolePinPending || !session) return binding;
+  const agent = recordAgents(record).find((item) => agentSessionIdsOf(item).includes(session)) ?? null;
+  if (!agent) return binding;
+  const resolved = { ...binding };
+  delete resolved.rolePinPending;
+  if (binding.expectedRole) return resolved;
+  const roles = stampedRolesForAgent(record, agent).filter(Boolean);
+  return roles.length === 1 ? { ...resolved, expectedRole: roles[0] } : resolved;
 }
 
 function normalizeModelSpec(value) {
@@ -1086,7 +1133,7 @@ function assertE3Join({ record, binding, session, task }) {
     const label = matched.label ?? matched.name;
     const configurations = (Array.isArray(record.agentConfigurations) ? record.agentConfigurations : [])
       .filter((config) => label && config.label === label);
-    const roles = [...new Set(configurations.map((config) => config.settingsRole ?? null))];
+    const roles = stampedRolesForAgent(record, matched);
     if (configurations.length === 0 || roles.length !== 1 || roles[0] !== binding.expectedRole) {
       throw new Error(`role stamp mismatch for task ${task} in PEW run ${record.id}: expected role ${binding.expectedRole}, journal settings stamp ${roles.map((role) => role ?? "absent").join(",") || "absent"}; refused fail-closed`);
     }
@@ -1178,10 +1225,14 @@ function enforceInteractionAdmission({ prev, opts, reader, dir, file }) {
     assertWorktreeFreeForTask(dir, opts.task, stamp, reader);
   }
   const effectiveBinding = stamp ?? siblingStamp ?? bound;
-  if (claimedRecord && effectiveBinding) {
-    assertE3Join({ record: claimedRecord, binding: effectiveBinding, session: opts.session ?? null, task: opts.task });
+  const interactionSession = normalizeIdentity({ session: opts.session })?.session ?? null;
+  const resolvedBinding = claimedRecord && effectiveBinding
+    ? resolveDeferredRolePin(effectiveBinding, claimedRecord, interactionSession)
+    : effectiveBinding;
+  if (claimedRecord && resolvedBinding) {
+    assertE3Join({ record: claimedRecord, binding: resolvedBinding, session: opts.session ?? null, task: opts.task });
   }
-  return stamp ?? siblingStamp;
+  return resolvedBinding !== effectiveBinding ? resolvedBinding : stamp ?? siblingStamp;
 }
 
 // Runs inside the task lock before persist; throws (record untouched) on any
@@ -1285,11 +1336,21 @@ function enforceAdmission({ prev, opts, candidate, reader, dir, file, terminal }
     const problem = candidateProblem(candidate, effective);
     if (problem) throw new Error(problem);
   }
+  // Deferred role pin (B4): a bind that could not select an agent left
+  // rolePinPending on the binding; this first report carrying a claimed
+  // session selects the agent and pins its stamp into the returned
+  // binding, which the report persists. assertE3Join below then checks
+  // the pinned role (and any caller pin) against the journal stamp.
+  let resolvedEffective = effective;
+  if (claimedRecord && effective?.rolePinPending && supplied?.session) {
+    resolvedEffective = resolveDeferredRolePin(effective, claimedRecord, supplied.session);
+    if (resolvedEffective !== effective) stamp = resolvedEffective;
+  }
   // E3 join: enforced when a binding exists (prior or stamped here) or on
   // terminal reports. Unbound legacy progress reports keep pre-slice
   // behaviour (the session-conflict check above), preserving pr-follow.
-  if (claimedRecord && (effective || terminal)) {
-    assertE3Join({ record: claimedRecord, binding: effective, session: supplied?.session ?? null, task: opts.task });
+  if (claimedRecord && (resolvedEffective || terminal)) {
+    assertE3Join({ record: claimedRecord, binding: resolvedEffective, session: supplied?.session ?? null, task: opts.task });
   }
   return stamp ?? bound;
 }
@@ -1303,9 +1364,12 @@ function bindTaskWithSupervisor(opts, reader) {
   // enforced at report time against journal records, never trusted from
   // the reporter. A supervisor caller pin wins; otherwise expectedRole
   // is journal-derived at bind from the bound agent's settings stamp
-  // (B4), never caller-supplied at report time. Absent stamp and no
-  // caller pin = recorded residual, no role check. expectedAgentId has
-  // no journal-derived fallback.
+  // (B4), never caller-supplied at report time. When bind cannot select
+  // an agent, the binding records rolePinPending and the first report
+  // or interaction carrying a claimed session pins the stamp of the
+  // session-selected agent. Absent stamp and no caller pin = recorded
+  // residual, no role check. expectedAgentId has no journal-derived
+  // fallback.
   const callerExpectedRole = opts.expectedRole ?? opts.expected_role ?? opts["expected-role"] ?? opts.role ?? null;
   let expectedRole = callerExpectedRole;
   const expectedAgentId = opts.expectedAgentId ?? opts.expected_agent_id ?? opts["expected-agent-id"] ?? null;
@@ -1342,11 +1406,25 @@ function bindTaskWithSupervisor(opts, reader) {
       // unchanged rebind stays a no-persist idempotent return.
       let refreshed = refreshBinding(prevBound, existing);
       if (!refreshed.expectedRole) {
-        const stampedRole = journalStampedRole(existing, {
+        const agent = selectStampAgent(existing, {
           expectedAgentId: refreshed.expectedAgentId ?? expectedAgentId,
           session: opts.session ?? null,
         });
-        if (stampedRole) refreshed = { ...refreshed, expectedRole: stampedRole };
+        if (!agent) {
+          if (!refreshed.rolePinPending) refreshed = { ...refreshed, rolePinPending: true };
+        } else {
+          const stampedRole = journalStampedRole(existing, {
+            expectedAgentId: refreshed.expectedAgentId ?? expectedAgentId,
+            session: opts.session ?? null,
+          });
+          if (stampedRole) {
+            refreshed = { ...refreshed, expectedRole: stampedRole };
+            delete refreshed.rolePinPending;
+          }
+        }
+      } else if (refreshed.rolePinPending) {
+        refreshed = { ...refreshed };
+        delete refreshed.rolePinPending;
       }
       if (JSON.stringify(refreshed) === JSON.stringify(prevBound)) {
         entry = prev;
@@ -1373,8 +1451,14 @@ function bindTaskWithSupervisor(opts, reader) {
     // session, which supervisor pre-launch pinning usually does not
     // supply; when supplied it is enforced here too, otherwise at report.
     assertAgentGraph(record);
+    let rolePinPending = false;
     if (!expectedRole) {
-      expectedRole = journalStampedRole(record, { expectedAgentId, session: opts.session ?? null });
+      const agent = selectStampAgent(record, { expectedAgentId, session: opts.session ?? null });
+      if (!agent) {
+        rolePinPending = true;
+      } else {
+        expectedRole = journalStampedRole(record, { expectedAgentId, session: opts.session ?? null });
+      }
     }
     if (opts.session) {
       assertE3Join({ record, binding: { expectedRole, expectedAgentId }, session: opts.session, task: opts.task });
@@ -1437,7 +1521,7 @@ function bindTaskWithSupervisor(opts, reader) {
     // worktree. The same run on a different worktree (fanout) stays admitted.
     assertWorktreeFreeForTask(dir, opts.task, { branch, worktreePath }, reader);
     const binding = {
-      ...bindingFromRecord(record, { branch, worktreePath, expectedRole, expectedAgentId }),
+      ...bindingFromRecord(record, { branch, worktreePath, expectedRole, expectedAgentId, rolePinPending }),
       owner: opts.owner ?? worktree?.owner ?? null,
     };
     // Bind creates the pre-launch ASSIGNED record for a fresh binding; it

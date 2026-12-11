@@ -1709,6 +1709,13 @@ test("E6 inv7 B3: bind refuses a run with no typed PEW budget or no budgetVersio
     ["budget untyped scalar", { budget: { tokens: 1000 } }],
     ["budget unknown dimension", { budget: { widgets: { hard: 1 } } }],
     ["budget dimension without soft/hard", { budget: { tokens: {} } }],
+    ["budgetVersion string '1'", { budgetVersion: "1" }],
+    ["budgetVersion string 'v9-x'", { budgetVersion: "v9-x" }],
+    ["budgetVersion string whitespace", { budgetVersion: " 1 " }],
+    ["budgetVersion zero", { budgetVersion: 0 }],
+    ["budgetVersion negative", { budgetVersion: -1 }],
+    ["budgetVersion NaN", { budgetVersion: Number.NaN }],
+    ["budgetVersion Infinity", { budgetVersion: Number.POSITIVE_INFINITY }],
   ];
   for (const [label, overrides] of cases) {
     const dir = mkdtempSync(join(tmpdir(), "orch-e3-budget-bind-"));
@@ -1772,10 +1779,137 @@ test("E3 inv3 B4: the journal-stamp pin uses the claimed agentId at bind; absent
     const sup = supervisorWith(new Map([[RUN_A, pewRun({ agentConfigurations: [] })]]));
     const bound = sup.bindTask({ dir: dir2, run: "r1", task: "I#288", pew_run_id: RUN_A });
     assert.equal(bound.pew_binding.expectedRole, undefined);
+    assert.equal(bound.pew_binding.rolePinPending, undefined);
     const ok = sup.report({ dir: dir2, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A, session: SESSION_A, summary: "pre-stamp run: recorded residual, no role check", silent: true, nonBlocking: true });
     assert.equal(ok.state, "WORKING");
   } finally {
     rmSync(dir2, { recursive: true, force: true });
+  }
+});
+
+test("E3 inv3 B4 deferred: bind without session/agentId over two stamped agents records rolePinPending; first session report pins that agent's stamp and later tamper is refused", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e3-deferred-pin-"));
+  try {
+    const devAgent = pewRun().agents[0];
+    const revAgent = { id: `${RUN_A}:2`, name: "rev", label: "rev", state: "running", parentId: null, structuralPath: [], model: null, requestedModel: null, sessionId: SESSION_B, sessionIds: [SESSION_B] };
+    const agents = [devAgent, revAgent];
+    const configs = (revRole) => [
+      { label: "dev", model: null, settingsRole: "developer" },
+      { label: "rev", model: null, settingsRole: revRole },
+    ];
+    const runs = new Map([[RUN_A, pewRun({ agents, agentConfigurations: configs("reviewer") })]]);
+    const sup = supervisorWith(runs);
+    const bound = sup.bindTask({ dir, run: "r1", task: "I#288", pew_run_id: RUN_A });
+    assert.equal(bound.pew_binding.expectedRole, undefined);
+    assert.equal(bound.pew_binding.rolePinPending, true);
+    // A report without a claimed session cannot select the agent: the
+    // pin stays pending and no role check runs yet.
+    const anonymous = sup.report({ dir, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A, summary: "no session yet", silent: true, nonBlocking: true });
+    assert.equal(anonymous.state, "WORKING");
+    assert.equal(anonymous.pew_binding.rolePinPending, true);
+    assert.equal(anonymous.pew_binding.expectedRole, undefined);
+    // The first report carrying the reviewer session pins reviewer.
+    const pinned = sup.report({ dir, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A, session: SESSION_B, summary: "reviewer session", silent: true, nonBlocking: true });
+    assert.equal(pinned.state, "WORKING");
+    assert.equal(pinned.pew_binding.expectedRole, "reviewer");
+    assert.equal(pinned.pew_binding.rolePinPending, undefined);
+    assert.equal(readRecord(dir, "I#288").pew_binding.expectedRole, "reviewer");
+    // Tampering the journal stamp after the pin mismatches -> refused,
+    // and the persisted seq does not move.
+    runs.set(RUN_A, pewRun({ agents, agentConfigurations: configs("developer") }));
+    assert.throws(
+      () => sup.report({ dir, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A, session: SESSION_B, summary: "stamp tampered after pin", silent: true, nonBlocking: true }),
+      /role stamp mismatch/,
+    );
+    assert.equal(readRecord(dir, "I#288").seq, pinned.seq);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("E3 inv3 B4 deferred: duplicate same-label agents with different stamps are disambiguated by the session-selected agent", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e3-deferred-duplicate-"));
+  try {
+    const model = (m) => ({ provider: "p", model: m, thinking: "high" });
+    const agentA = { id: `${RUN_A}:1`, name: "dev", label: "dev", state: "running", parentId: null, structuralPath: [], model: model("m1"), requestedModel: null, sessionId: SESSION_A, sessionIds: [SESSION_A] };
+    const agentB = { ...agentA, id: `${RUN_A}:2`, sessionId: SESSION_B, sessionIds: [SESSION_B], model: model("m2") };
+    const run = pewRun({
+      agents: [agentA, agentB],
+      agentConfigurations: [
+        { label: "dev", model: model("m1"), settingsRole: "developer" },
+        { label: "dev", model: model("m2"), settingsRole: "reviewer" },
+      ],
+    });
+    const sup = supervisorWith(new Map([[RUN_A, run]]));
+    const bound = sup.bindTask({ dir, run: "r1", task: "I#288", pew_run_id: RUN_A });
+    assert.equal(bound.pew_binding.rolePinPending, true);
+    assert.equal(bound.pew_binding.expectedRole, undefined);
+    // Session B selects agentB, whose same-label stamp is reviewer.
+    const pinned = sup.report({ dir, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A, session: SESSION_B, summary: "second same-label agent", silent: true, nonBlocking: true });
+    assert.equal(pinned.state, "WORKING");
+    assert.equal(pinned.pew_binding.expectedRole, "reviewer");
+    assert.equal(pinned.pew_binding.rolePinPending, undefined);
+    // Session A selects the developer-stamped agent: mismatch, refused.
+    assert.throws(
+      () => sup.report({ dir, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A, session: SESSION_A, summary: "wrong same-label agent", silent: true, nonBlocking: true }),
+      /role stamp mismatch/,
+    );
+    assert.equal(readRecord(dir, "I#288").seq, pinned.seq);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("E3 inv3 B4 deferred: selected agent unstamped with no caller pin is admitted and clears rolePinPending (pre-stamp residual)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e3-deferred-unstamped-"));
+  try {
+    const devAgent = pewRun().agents[0];
+    const revAgent = { id: `${RUN_A}:2`, name: "rev", label: "rev", state: "running", parentId: null, structuralPath: [], model: null, requestedModel: null, sessionId: SESSION_B, sessionIds: [SESSION_B] };
+    const run = pewRun({
+      agents: [devAgent, revAgent],
+      agentConfigurations: [{ label: "dev", model: null, settingsRole: "developer" }],
+    });
+    const sup = supervisorWith(new Map([[RUN_A, run]]));
+    const bound = sup.bindTask({ dir, run: "r1", task: "I#288", pew_run_id: RUN_A });
+    assert.equal(bound.pew_binding.rolePinPending, true);
+    const admitted = sup.report({ dir, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A, session: SESSION_B, summary: "selected agent has no stamp", silent: true, nonBlocking: true });
+    assert.equal(admitted.state, "WORKING");
+    assert.equal(admitted.pew_binding.expectedRole, undefined);
+    assert.equal(admitted.pew_binding.rolePinPending, undefined);
+    const saved = readRecord(dir, "I#288");
+    assert.equal(saved.pew_binding.rolePinPending, undefined);
+    assert.equal(saved.pew_binding.expectedRole, undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("E3 inv3 B4 deferred: an ask carrying the session pins the selected agent's stamp; a tampered reply is refused", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e3-deferred-ask-"));
+  try {
+    const devAgent = pewRun().agents[0];
+    const revAgent = { id: `${RUN_A}:2`, name: "rev", label: "rev", state: "running", parentId: null, structuralPath: [], model: null, requestedModel: null, sessionId: SESSION_B, sessionIds: [SESSION_B] };
+    const agents = [devAgent, revAgent];
+    const configs = (revRole) => [
+      { label: "dev", model: null, settingsRole: "developer" },
+      { label: "rev", model: null, settingsRole: revRole },
+    ];
+    const runs = new Map([[RUN_A, pewRun({ agents, agentConfigurations: configs("reviewer") })]]);
+    const sup = supervisorWith(runs);
+    const bound = sup.bindTask({ dir, run: "r1", task: "I#288", pew_run_id: RUN_A });
+    assert.equal(bound.pew_binding.rolePinPending, true);
+    const asked = sup.ask({ dir, run: "r1", task: "I#288", question: "which stamp?", pew_run_id: RUN_A, session: SESSION_B, silent: true, nonBlocking: true });
+    assert.equal(asked.pew_binding.expectedRole, "reviewer");
+    assert.equal(asked.pew_binding.rolePinPending, undefined);
+    assert.equal(readRecord(dir, "I#288").pew_binding.expectedRole, "reviewer");
+    runs.set(RUN_A, pewRun({ agents, agentConfigurations: configs("developer") }));
+    assert.throws(
+      () => sup.reply({ dir, run: "r1", task: "I#288", question_id: asked.pending_ask.message_id, answer: "tampered", pew_run_id: RUN_A, session: SESSION_B, silent: true, nonBlocking: true }),
+      /role stamp mismatch/,
+    );
+    assert.equal(readRecord(dir, "I#288").seq, asked.seq);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
