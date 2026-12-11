@@ -31,6 +31,14 @@ function makeCandidateRepo() {
   return { root, candidate: git(root, ["rev-parse", "HEAD"]).stdout.trim() };
 }
 
+
+// E8 fixture: store a reviewer-report artifact bound to this review.
+const reviewerReportLink = (dir, review) => {
+  const report = { task: review.task, run: review.run, candidate: review.candidate, provider: review.provider, status: review.status, output_digest: review.output_digest, scope_digest: review.scope_digest };
+  const content = JSON.stringify(report);
+  return { ...review, report_ref: storeEvidence(dir, content), report_digest: createHash("sha256").update(content).digest("hex") };
+};
+
 function makeReview(root, task, candidate, includeProfile) {
   const paths = ["AGENTS.md", PROFILE_PATH, "code.mjs"];
   const file_hashes = {};
@@ -70,7 +78,7 @@ test("config digest binds the repository-tracked reviewer profile", () => {
     const reviewRef = storeEvidence(dir, JSON.stringify(review));
     const memory = { task, run: "run-test", candidate, provider: "engram", status: "PERSISTED", ref: "engram:obs-profile-digest" };
     memory.receipt = storeEvidence(dir, JSON.stringify(memory));
-    const binding = { task, run: "run-test", candidate, review: { ...review, ref: reviewRef }, memory };
+    const binding = { task, run: "run-test", candidate, review: reviewerReportLink(dir, { ...review, ref: reviewRef }), memory };
     const options = {
       dir,
       run: "run-test",
@@ -90,6 +98,7 @@ test("config digest binds the repository-tracked reviewer profile", () => {
 
     const agentsOnly = makeReview(root, task, candidate, false);
     agentsOnly.ref = storeEvidence(dir, JSON.stringify(agentsOnly));
+    Object.assign(agentsOnly, reviewerReportLink(dir, agentsOnly));
     assert.equal(supervisorReport({ ...options, evidence_binding: { ...binding, review: agentsOnly } }).state, "BLOCKED");
   } finally {
     cleanupScratch(previousCwd, root, dir);
@@ -112,7 +121,7 @@ test("binding chain compares the real digest at call sites", () => {
     review.ref = storeEvidence(dir, JSON.stringify(review));
     const memory = { task, run: "run-test", candidate, provider: "engram", status: "PERSISTED", ref: "engram:obs-binding-chain" };
     memory.receipt = storeEvidence(dir, JSON.stringify(memory));
-    const binding = { task, run: "run-test", candidate, review, memory };
+    const binding = { task, run: "run-test", candidate, review: reviewerReportLink(dir, review), memory };
     process.chdir(root);
 
     assert.equal(verifyBindingChain(dir, binding, expected).status, "verified");
@@ -138,7 +147,7 @@ test("a passing review without a scope digest is blocked", () => {
     review.ref = storeEvidence(dir, JSON.stringify(review));
     const memory = { task, run: "run-test", candidate, provider: "engram", status: "PERSISTED", ref: "engram:obs-no-scope" };
     memory.receipt = storeEvidence(dir, JSON.stringify(memory));
-    const binding = { task, run: "run-test", candidate, review, memory };
+    const binding = { task, run: "run-test", candidate, review: reviewerReportLink(dir, review), memory };
     process.chdir(root);
     assert.equal(validateEvidenceBinding(binding, { task, run: "run-test", candidate }).status, "blocked");
   } finally {
@@ -158,7 +167,7 @@ test("a review with a forged scope digest is blocked by the candidate tree", () 
     review.ref = storeEvidence(dir, JSON.stringify(review));
     const memory = { task, run: "run-test", candidate, provider: "engram", status: "PERSISTED", ref: "engram:obs-forged-scope" };
     memory.receipt = storeEvidence(dir, JSON.stringify(memory));
-    const binding = { task, run: "run-test", candidate, review, memory };
+    const binding = { task, run: "run-test", candidate, review: reviewerReportLink(dir, review), memory };
     process.chdir(root);
     assert.equal(validateEvidenceBinding(binding, expected).status, "verified");
     assert.equal(verifyBindingChain(dir, binding, expected).status, "blocked");
@@ -179,7 +188,7 @@ test("review findings are position-verified against the candidate tree", () => {
     review.ref = storeEvidence(dir, JSON.stringify(review));
     const memory = { task, run: "run-test", candidate, provider: "engram", status: "PERSISTED", ref: "engram:obs-findings" };
     memory.receipt = storeEvidence(dir, JSON.stringify(memory));
-    return { task, run: "run-test", candidate, review, memory };
+    return { task, run: "run-test", candidate, review: reviewerReportLink(dir, review), memory };
   };
   try {
     process.chdir(root);
@@ -201,7 +210,7 @@ test("the mailbox records the supplied scope digest in the persisted evidence bi
     review.ref = storeEvidence(dir, JSON.stringify(review));
     const memory = { task, run: "run-test", candidate, provider: "engram", status: "PERSISTED", ref: "engram:obs-scope-record" };
     memory.receipt = storeEvidence(dir, JSON.stringify(memory));
-    const binding = { task, run: "run-test", candidate, review, memory };
+    const binding = { task, run: "run-test", candidate, review: reviewerReportLink(dir, review), memory };
     process.chdir(root);
     const supervisorReport = createMailboxSupervisor({ providerVerifier: () => ({ status: "verified" }) }).report;
     const entry = supervisorReport({
