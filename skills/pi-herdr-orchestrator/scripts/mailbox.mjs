@@ -109,10 +109,15 @@ const REVIEW_REF = /^ref:sha256:[0-9a-f]{64}$/;
 // evidence binding may carry ONLY the fields evidencePart emits (the
 // allowlist below). Any other key at any nesting level — reviewer
 // identity in any spelling, a nested reviewer object, a free session
-// field — is unverifiable (no reviewer-report link exists yet) and
-// BLOCKS instead of being silently dropped by evidencePart.
+// field — is unverifiable and BLOCKS instead of being silently dropped
+// by evidencePart. The only reviewer link allowed is report_ref/
+// report_digest, validated against the stored report artifact in
+// validateStoredReviewEvidence (stored layer, never shape-only).
+//NOTE: that check proves a separate report artifact exists bound to the
+// candidate; reviewer/developer distinctness needs an E3-joined reviewer
+// identity and stays a recorded residual.
 // Provider-only evidence carrying only allowlisted fields is unaffected.
-const EVIDENCE_PART_FIELDS = ["task", "run", "candidate", "provider", "status", "ref", "receipt", "reason", "version", "config_digest", "output_digest", "file_hashes", "deleted_files", "scope_digest", "findings"];
+const EVIDENCE_PART_FIELDS = ["task", "run", "candidate", "provider", "status", "ref", "receipt", "reason", "version", "config_digest", "output_digest", "file_hashes", "deleted_files", "scope_digest", "findings", "report_ref", "report_digest"];
 const DELETED_FILE_FIELDS = new Set(["path", "diff_hash"]);
 const FINDING_FIELDS = new Set(["path", "start_line", "end_line", "snippet"]);
 const ENGRAM_REF = /^engram:[A-Za-z0-9._:-]+$/;
@@ -225,6 +230,58 @@ function evidenceBindingRecord(binding, result, providerVerification) {
     provider_verification: providerVerification ?? binding?.provider_verification ?? null,
     status: result.status,
     reason: result.reason,
+  };
+}
+
+// E9 bounded override scopes. The only waivable failure is a
+// provider-layer "unverified" result (verifyProviderEvidence) after the
+// stored attestation already verified. Identity mismatch, allowlist
+// violations, blocked shape/stored results, failing checks and admission
+// throws are NEVER waivable. Malformed/absent/expired overrides fail
+// closed = current behaviour. A consumed override is persisted on the
+// mailbox record (auditable) and its overrideId can never be reused.
+// Authorization model (operator decision, ORCH-05 residuals slice):
+// supplying a well-formed override IS the explicit act. Any reporter
+// able to submit a terminal report can supply one; the boundedness is
+// the scope restriction (provider_unverified only), the real-clock
+// expiry, the one-shot persisted consumption, and the audit record
+// (overrideId, reason, consumedAt) on the mailbox entry. There is no
+// second authorization channel by design: acceptance #288 requires
+// "an explicit, bounded, auditable" override path with default-deny
+// otherwise, which this satisfies structurally.
+const OVERRIDE_WAIVABLE_SCOPES = new Set(["provider_unverified"]);
+
+function normalizeOverride(raw, expected) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const reason = typeof raw.reason === "string" ? raw.reason.trim() : "";
+  const scope = raw.scope ?? raw.invariant;
+  if (!reason || !OVERRIDE_WAIVABLE_SCOPES.has(scope)) return null;
+  const expiresAt = raw.expires_at ?? raw.expiresAt;
+  const expiresMs = typeof expiresAt === "string" ? Date.parse(expiresAt) : NaN;
+  if (!Number.isFinite(expiresMs)) return null;
+  if (isPresent(raw.task) && raw.task !== expected.task) return null;
+  if (isPresent(raw.run) && raw.run !== expected.run) return null;
+  if (!isPresent(raw.overrideId)) return null;
+  return {
+    overrideId: String(raw.overrideId),
+    reason,
+    scope,
+    expires_at: expiresAt,
+    expiresMs,
+    task: expected.task,
+    run: expected.run ?? null,
+  };
+}
+
+function overrideRecord(normalized, nowIso) {
+  return {
+    overrideId: normalized.overrideId,
+    reason: normalized.reason,
+    scope: normalized.scope,
+    task: normalized.task,
+    run: normalized.run,
+    expires_at: normalized.expires_at,
+    consumedAt: nowIso,
   };
 }
 
@@ -611,6 +668,37 @@ function validateStoredReviewEvidence(dir, binding, result) {
       || attestation.scope_digest !== review.scope_digest
       || !sameFindings(attestation.findings, review.findings)) {
       return { status: "blocked", reason: "review evidence attestation does not match its candidate metadata" };
+    }
+    // E8: a PASS binding must link to a distinct reviewer-report artifact
+    // in the evidence store. The report must carry the same identity,
+    // provider, provider output digest and review scope as the binding,
+    // and its content hash must equal report_digest. A self-authored
+    // attestation alone (valid review.ref, no/forged report link) BLOCKS.
+    if (!REVIEW_REF.test(review.report_ref ?? "") || !/^[0-9a-f]{64}$/.test(review.report_digest ?? "")) {
+      return { status: "blocked", reason: "review evidence must link to a reviewer report artifact via report_ref/report_digest" };
+    }
+    if (review.report_ref === review.ref) {
+      return { status: "blocked", reason: "reviewer report artifact must be distinct from the review attestation artifact" };
+    }
+    const reportContent = readEvidence(dir, review.report_ref);
+    if (createHash("sha256").update(reportContent).digest("hex") !== review.report_digest) {
+      return { status: "blocked", reason: "reviewer report digest does not match the stored reviewer report artifact" };
+    }
+    let reviewerReport;
+    try {
+      reviewerReport = JSON.parse(reportContent);
+    } catch {
+      return { status: "blocked", reason: "reviewer report artifact is malformed" };
+    }
+    if (!reviewerReport || typeof reviewerReport !== "object"
+      || reviewerReport.task !== review.task
+      || reviewerReport.run !== review.run
+      || reviewerReport.candidate !== review.candidate
+      || reviewerReport.provider !== review.provider
+      || reviewerReport.status !== review.status
+      || reviewerReport.output_digest !== review.output_digest
+      || reviewerReport.scope_digest !== review.scope_digest) {
+      return { status: "blocked", reason: "reviewer report does not match the candidate-bound review identity" };
     }
     const candidateReview = gitCandidateReview(review.candidate, review.file_hashes, review.deleted_files);
     if (!candidateReview) return { status: "blocked", reason: "review candidate is not an immutable Git commit" };
@@ -1218,6 +1306,10 @@ function enforceInteractionAdmission({ prev, opts, reader, dir, file }) {
   // ask/reply that only validates the run would persist WORKING/BLOCKED
   // with no binding, leaving the worktree free for another task to claim.
   if (!stamp && !siblingStamp && !bound && claimedRecord) {
+    // Invariant 7 at first claim too: a report/interaction must not bind
+    // a run bindTask would refuse (no typed journal budget). Same gate,
+    // same fail-closed throw before anything is stamped.
+    assertTypedPewBudget(claimedRecord);
     if (opts.branch && !claimedRecord.worktrees?.some((item) => item.branch === opts.branch)) {
       throw new Error(`branch ${opts.branch} does not match the PEW worktree reference for run ${claimedRecord.id}`);
     }
@@ -1320,6 +1412,7 @@ function enforceAdmission({ prev, opts, candidate, reader, dir, file, terminal }
   // also report against. A pathless claim stamps a run-only binding with
   // no ownership to check, so it still pins the claiming run.
   if (!stamp && !bound && claimedRecord) {
+    assertTypedPewBudget(claimedRecord);
     // Mirror bindTask: a supplied branch the journal does not identify
     // (or no journal worktrees at all) is unverifiable ownership.
     if (opts.branch && !claimedRecord.worktrees?.some((item) => item.branch === opts.branch)) {
@@ -1585,13 +1678,26 @@ export function verifyBindingChain(dir, binding, expected, providerVerifier, { r
   if (shape.status !== "verified") return shape;
   const stored = validateStoredReviewEvidence(dir, binding, shape);
   if (stored.status !== "verified" || !requireProvider) return stored;
-  return verifyProviderEvidence(binding, providerVerifier);
+  const provider = verifyProviderEvidence(binding, providerVerifier);
+  // `source` marks the layer that produced the result so the E9 override
+  // in reportWithSupervisor can waive only a provider-layer unverified.
+  return { ...provider, source: "provider" };
 }
 
 function replayTerminalEvidence(dir, prev, expected, providerVerifier, requireProvider = false) {
   if (!["READY", "CLOSED"].includes(prev.state)) return null;
   if (!prev.evidence_binding) return { status: "blocked", reason: "terminal reports must retain a candidate-bound evidence binding" };
-  return verifyBindingChain(dir, prev.evidence_binding, expected, providerVerifier, { requireProvider });
+  const result = verifyBindingChain(dir, prev.evidence_binding, expected, providerVerifier, { requireProvider });
+  // Replay-safe delivery (E9): a terminal state accepted under a consumed
+  // override replays as verified when the only failure left is the same
+  // provider-layer unverified the override waived. The consumed override
+  // is on the persisted record; nothing new is waived here.
+  if (result?.status === "unverified" && result.source === "provider") {
+    const consumed = Array.isArray(prev.overrides) ? prev.overrides : [];
+    const waived = consumed.find((item) => item?.scope === "provider_unverified" && item?.overrideId);
+    if (waived) return { status: "verified", reason: `provider verification waived by consumed bounded override ${waived.overrideId} (replay)` };
+  }
+  return result;
 }
 
 // The ONLY place a provider verifier or verifier commands may be injected:
@@ -1829,7 +1935,9 @@ export function parse(argv) {
       opts.required_checks ??= [];
       opts.required_checks.push(value);
     } else if (key === "pew-run-id") opts.pew_run_id = value;
-    else if (key === "evidence-binding") {
+    else if (key === "override") {
+      opts.override = JSON.parse(value);
+    } else if (key === "evidence-binding") {
       opts.evidence_binding = JSON.parse(value);
     } else opts[key] = value;
   }
@@ -2067,6 +2175,9 @@ function reportWithSupervisor(opts, supervisorVerifier, providerVerification, pe
       required_checks: effectiveRequiredChecks,
       evidence: evidenceRef,
       evidence_binding: opts.evidence_binding ?? opts.evidenceBinding,
+      // E9: the override is part of report identity, so a replayed terminal
+      // report cannot smuggle a consumed override past the one-shot check.
+      override: opts.override ?? null,
       pane: opts.pane,
       session: opts.session,
       // The claimed PEW run is part of report identity: a heartbeat-shaped
@@ -2173,9 +2284,44 @@ function reportWithSupervisor(opts, supervisorVerifier, providerVerification, pe
     const evidenceRequired = requiresTerminalEvidence || isPresent(candidate) || Boolean(requestedBinding);
     const evidenceBinding = requestedBinding ?? (evidenceRequired ? { task: opts.task, run, candidate } : null);
     const terminalEvidenceMissing = requiresTerminalEvidence && (!isPresent(candidate) || !suppliedBinding);
-    const bindingResult = terminalEvidenceMissing
+    let bindingResult = terminalEvidenceMissing
       ? { status: "blocked", reason: "terminal reports must supply a candidate and fresh evidence binding" }
       : verifyBindingChain(dir, evidenceBinding, { task: opts.task, run, candidate }, supervisorVerifier, { requireProvider: terminalState });
+    // E9 bounded override (see OVERRIDE_WAIVABLE_SCOPES): waives ONLY a
+    // provider-layer unverified result. Blocked results (identity,
+    // allowlist, stored-layer) are never waivable; failing checks still
+    // gate below via checksPass. Consumption is persisted only when the
+    // terminal state actually lands, so a downgraded attempt does not burn
+    // the one-shot override.
+    let consumedOverride = null;
+    if (terminalState && bindingResult?.status === "unverified" && bindingResult.source === "provider") {
+      const normalized = normalizeOverride(opts.override ?? null, { task: opts.task, run });
+      // One-shot is global per overrideId within this mailbox run dir:
+      // the same ID consumed by any task entry in dir (or a sibling run
+      // dir) cannot waive again. Fresh/successor attempts re-scan disk.
+      const overrideIdConsumedElsewhere = (candidateOverrideId) => {
+        const own = Array.isArray(prev.overrides) && prev.overrides.some((item) => item?.overrideId === candidateOverrideId);
+        if (own) return true;
+        let names = [];
+        try { names = readdirSync(dir, { withFileTypes: true }); } catch { names = []; }
+        for (const item of names) {
+          if (!item.isFile() || !item.name.endsWith(".json")) continue;
+          const other = readEntry(join(dir, item.name));
+          if (other && other !== prev && Array.isArray(other.overrides)
+            && other.overrides.some((entry) => entry?.overrideId === candidateOverrideId)) return true;
+        }
+        return siblingTaskEntries(dir, file).some(({ entry }) => Array.isArray(entry?.overrides)
+          && entry.overrides.some((entryOverride) => entryOverride?.overrideId === candidateOverrideId));
+      };
+      const alreadyConsumed = Boolean(normalized && overrideIdConsumedElsewhere(normalized.overrideId));
+      // Expiry is checked against the real clock only: opts.now is
+      // caller-suppliable (tests, replay determinism) and must not be
+      // able to resurrect an expired override by backdating.
+      if (normalized && normalized.expiresMs > Date.now() && !alreadyConsumed) {
+        consumedOverride = overrideRecord(normalized, now);
+        bindingResult = { status: "verified", reason: `provider verification waived by bounded override ${normalized.overrideId}: ${normalized.reason}` };
+      }
+    }
     const providerResult = terminalState && bindingResult?.status === "verified" ? bindingResult : null;
     const checkResults = new Map(currentChecks.map(({ name, status }) => [name, status]));
     const checksPass = !terminalState || (
@@ -2219,6 +2365,7 @@ function reportWithSupervisor(opts, supervisorVerifier, providerVerification, pe
       evidence_binding: evidenceBinding
         ? evidenceBindingRecord(evidenceBinding, bindingResult, providerVerification)
         : prev.evidence_binding ?? null,
+      overrides: [...(Array.isArray(prev.overrides) ? prev.overrides : []), ...(consumedOverride && terminalState && state === opts.state ? [consumedOverride] : [])],
       pending_ask: prev.pending_ask ?? null,
       usage,
       run_budget: runBudget,

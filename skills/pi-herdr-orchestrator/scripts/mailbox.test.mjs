@@ -92,6 +92,13 @@ const memoryEvidence = (dir, task, candidate, observation = "obs-test") => {
 // F6 supervisor seam: terminal tests verify through a supervisor-constructed
 // mailbox, never through a per-report callback on the production report().
 const verifiedReport = () => createMailboxSupervisor({ providerVerifier: () => ({ status: "verified" }) }).report;
+// E8 fixture: store a reviewer-report artifact bound to this review and
+// return the review carrying report_ref/report_digest.
+const reviewerReportLink = (dir, review) => {
+  const report = { task: review.task, run: review.run, candidate: review.candidate, provider: review.provider, status: review.status, output_digest: review.output_digest, scope_digest: review.scope_digest };
+  const content = JSON.stringify(report);
+  return { ...review, report_ref: storeEvidence(dir, content), report_digest: createHash("sha256").update(content).digest("hex") };
+};
 
 test("identity correlation decides on a reused pane or session", () => {
   const trace = entry("WORKING", 0, { identity: recorded });
@@ -404,7 +411,7 @@ test("report persists a verified evidence binding with the candidate", () => {
       task: "I#108",
       run: "run-test",
       candidate,
-      review: { ...review, ref: reviewRef },
+      review: reviewerReportLink(dir, { ...review, ref: reviewRef }),
       memory: memoryEvidence(dir, "I#108", candidate, "obs-108")
     };
     const result = verifiedReport()({
@@ -483,7 +490,7 @@ test("F6 invariant 12: reporter callback and post-pin env cannot manufacture a t
       task: "I#288",
       run: "run-test",
       candidate,
-      review: { ...review, ref: storeEvidence(dir, JSON.stringify(review)) },
+      review: reviewerReportLink(dir, { ...review, ref: storeEvidence(dir, JSON.stringify(review)) }),
       memory: memoryEvidence(dir, "I#288", candidate, "obs-288")
     };
     const terminalOpts = {
@@ -535,7 +542,7 @@ test("F6 invariant 12: supervisor-configured verification passes and records the
       task: "I#289",
       run: "run-test",
       candidate,
-      review: { ...review, ref: storeEvidence(dir, JSON.stringify(review)) },
+      review: reviewerReportLink(dir, { ...review, ref: storeEvidence(dir, JSON.stringify(review)) }),
       memory: memoryEvidence(dir, "I#289", candidate, "obs-289")
     };
     const supervisor = createMailboxSupervisor({
@@ -575,7 +582,7 @@ test("report retries the same blocked terminal message when provider verificatio
       task: "I#109",
       run: "run-test",
       candidate,
-      review: { ...review, ref: reviewRef },
+      review: reviewerReportLink(dir, { ...review, ref: reviewRef }),
       memory: memoryEvidence(dir, "I#109", candidate, "obs-109")
     };
     const supervisorReport = createMailboxSupervisor({
@@ -665,7 +672,7 @@ test("report verifies merge candidates with complete changed-file coverage", () 
         task: "I#merge",
         run: "run-test",
         candidate,
-        review: { ...review, ref: reviewRef },
+        review: reviewerReportLink(evidenceDir, { ...review, ref: reviewRef }),
         memory: memoryEvidence(evidenceDir, "I#merge", candidate, "obs-merge")
       },
       silent: true,
@@ -698,7 +705,7 @@ test("report blocks review hashes that do not match the immutable candidate", ()
         task: "I#110",
         run: "run-test",
         candidate,
-        review: { ...review, ref: reviewRef },
+        review: reviewerReportLink(dir, { ...review, ref: reviewRef }),
         memory: memoryEvidence(dir, "I#110", candidate, "obs-110")
       },
       silent: true,
@@ -906,7 +913,7 @@ test("report preserves uppercase state, adds derived lifecycle, and persists ato
         task: "I#101",
         run: "run-test",
         candidate,
-        review: { ...review, ref: reviewRef },
+        review: reviewerReportLink(dir, { ...review, ref: reviewRef }),
         memory: memoryEvidence(dir, "I#101", candidate, "obs-101")
       },
       silent: true,
@@ -945,7 +952,7 @@ test("CLOSED inherits a prior candidate when the master supplies fresh proof", (
         task: "I#118",
         run: "run-test",
         candidate,
-        review: { ...firstReview, ref: firstReviewRef },
+        review: reviewerReportLink(dir, { ...firstReview, ref: firstReviewRef }),
         memory: memoryEvidence(dir, "I#118", candidate, "obs-118-ready")
       },
       silent: true,
@@ -967,7 +974,7 @@ test("CLOSED inherits a prior candidate when the master supplies fresh proof", (
         task: "I#118",
         run: "run-test",
         candidate,
-        review: { ...closeReview, ref: closeReviewRef },
+        review: reviewerReportLink(dir, { ...closeReview, ref: closeReviewRef }),
         memory: memoryEvidence(dir, "I#118", candidate, "obs-118-closed")
       },
       silent: true,
@@ -1093,7 +1100,7 @@ test("CLOSED rejects review evidence bound to another candidate", () => {
         task: "I#123",
         run: "run-test",
         candidate,
-        review: { ...review, ref: storeEvidence(dir, JSON.stringify(review)) },
+        review: reviewerReportLink(dir, { ...review, ref: storeEvidence(dir, JSON.stringify(review)) }),
         memory: memoryEvidence(dir, "I#123", candidate, "obs-123")
       },
       silent: true,
@@ -1123,7 +1130,7 @@ test("verified READY and CLOSED never authorize or perform push or merge", () =>
         task: "I#124",
         run: "run-test",
         candidate,
-        review: { ...review, ref: storeEvidence(dir, JSON.stringify(review)) },
+        review: reviewerReportLink(dir, { ...review, ref: storeEvidence(dir, JSON.stringify(review)) }),
         memory: memoryEvidence(dir, "I#124", candidate, observation)
       };
     };
@@ -2048,4 +2055,126 @@ test("history renders a removed worktree instead of failing", () => {
   } finally {
     rmSync(fixture.root, { recursive: true, force: true });
   }
+});
+
+// --- ORCH-05 residuals (#288) E8/E9/E5 ---
+function e8Binding(dir, task) {
+  const candidate = candidateAtHead();
+  const review = candidateReview(task, candidate, "4.6.0");
+  const linked = reviewerReportLink(dir, { ...review, ref: storeEvidence(dir, JSON.stringify(review)) });
+  return { candidate, binding: { task, run: "run-test", candidate, review: linked, memory: memoryEvidence(dir, task, candidate, `obs-${task.replace(/[^A-Za-z0-9-]/g, "")}`) } };
+}
+const terminalOpts = (dir, task, candidate, binding, extra = {}) => ({ dir, run: "run-test", task, candidate, state: "READY", summary: "residuals test", checks: ["unit=PASS"], required_checks: ["unit"], evidence_binding: binding, silent: true, nonBlocking: true, now, ...extra });
+// Expiry is checked against the real clock (see mailbox.mjs E9 gate), so
+// fixtures must be relative to Date.now(), not the injected report clock.
+const futureExpiry = new Date(Date.now() + 60 * min).toISOString();
+const pastExpiry = new Date(Date.now() - min).toISOString();
+
+test("E8: a PASS attestation without a reviewer-report link is BLOCKED, never READY (mutation: removing the E8 check flips it to READY)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e8-forge-"));
+  try {
+    const { candidate, binding } = e8Binding(dir, "I#e8-forge");
+    const unlinked = { ...binding.review };
+    delete unlinked.report_ref; delete unlinked.report_digest;
+    const result = verifiedReport()(terminalOpts(dir, "I#e8-forge", candidate, { ...binding, review: unlinked }));
+    assert.equal(result.state, "BLOCKED");
+    assert.equal(result.evidence_binding.status, "blocked");
+    assert.match(result.evidence_binding.reason, /reporter report|reviewer report/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("E8: a forged reviewer-report digest or mismatched report identity is BLOCKED; a real linked report is READY and persisted", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e8-link-"));
+  try {
+    const { candidate, binding } = e8Binding(dir, "I#e8-link");
+    const forgedDigest = { ...binding.review, report_digest: "0".repeat(64) };
+    assert.equal(verifiedReport()(terminalOpts(dir, "I#e8-link", candidate, { ...binding, review: forgedDigest })).state, "BLOCKED");
+    const wrongReport = { task: "I#e8-link", run: "run-test", candidate: "f".repeat(40), provider: binding.review.provider, status: "PASS", output_digest: binding.review.output_digest, scope_digest: binding.review.scope_digest };
+    const wrongContent = JSON.stringify(wrongReport);
+    const mismatched = { ...binding.review, report_ref: storeEvidence(dir, wrongContent), report_digest: createHash("sha256").update(wrongContent).digest("hex") };
+    assert.equal(verifiedReport()(terminalOpts(dir, "I#e8-link", candidate, { ...binding, review: mismatched })).state, "BLOCKED");
+    const good = verifiedReport()(terminalOpts(dir, "I#e8-link", candidate, binding));
+    assert.equal(good.state, "READY");
+    assert.equal(good.evidence_binding.review.report_ref, binding.review.report_ref);
+    assert.equal(good.evidence_binding.review.report_digest, binding.review.report_digest);
+    const replay = verifiedReport()(terminalOpts(dir, "I#e8-link", candidate, binding));
+    assert.equal(replay.state, "READY");
+    assert.equal(replay.seq, good.seq);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("E9: a bounded override waives only provider-unverified, persists consumption, and cannot be reused (mutation: removing it makes the first assertion BLOCKED)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e9-waive-"));
+  try {
+    const { candidate, binding } = e8Binding(dir, "I#e9-waive");
+    const unverifiedReport = createMailboxSupervisor({ providerVerifier: () => ({ status: "unverified", reason: "provider unavailable" }) }).report;
+    const override = { overrideId: "ov-1", reason: "provider outage accepted by master", scope: "provider_unverified", expires_at: futureExpiry, task: "I#e9-waive", run: "run-test" };
+    assert.equal(unverifiedReport(terminalOpts(dir, "I#e9-waive", candidate, binding)).state, "BLOCKED");
+    const waived = unverifiedReport(terminalOpts(dir, "I#e9-waive", candidate, binding, { override, summary: "waived terminal" }));
+    assert.equal(waived.state, "READY");
+    assert.equal(waived.overrides.length, 1);
+    assert.equal(waived.overrides[0].overrideId, "ov-1");
+    assert.ok(waived.overrides[0].consumedAt);
+    assert.match(waived.evidence_binding.reason, /waived/);
+    // Same overrideId on a fresh terminal attempt: one-shot spent, BLOCKED.
+    const reuse = unverifiedReport(terminalOpts(dir, "I#e9-waive", candidate, binding, { override, summary: "reuse attempt" }));
+    assert.equal(reuse.state, "BLOCKED");
+    assert.equal(reuse.overrides.length, 1);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("E9: malformed, expired, wrong-scope and identity-mismatch overrides never waive (default-deny)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e9-deny-"));
+  try {
+    const { candidate, binding } = e8Binding(dir, "I#e9-deny");
+    const unverifiedReport = createMailboxSupervisor({ providerVerifier: () => ({ status: "unverified", reason: "provider unavailable" }) }).report;
+    const base = { overrideId: "ov-x", reason: "r", scope: "provider_unverified", expires_at: futureExpiry };
+    for (const override of [
+      { ...base, reason: "" },
+      { ...base, expires_at: pastExpiry },
+      { ...base, scope: "identity" },
+      { ...base, task: "I#other" },
+      { reason: "r", scope: "provider_unverified", expires_at: futureExpiry },
+      "not-an-object",
+    ]) {
+      assert.equal(unverifiedReport(terminalOpts(dir, "I#e9-deny", candidate, binding, { override, summary: `deny ${JSON.stringify(override).slice(0, 30)}` })).state, "BLOCKED");
+    }
+    // Identity mismatch is blocked at the shape layer: override must not rescue it.
+    const wrongCandidate = { ...binding, review: { ...binding.review, candidate: "f".repeat(40) } };
+    const rescued = unverifiedReport(terminalOpts(dir, "I#e9-deny", candidate, wrongCandidate, { override: { ...base, overrideId: "ov-id" }, summary: "identity rescue attempt" }));
+    assert.equal(rescued.state, "BLOCKED");
+    assert.equal(rescued.evidence_binding.status, "blocked");
+    // Failing checks still gate even with a valid override.
+    const failing = unverifiedReport(terminalOpts(dir, "I#e9-deny", candidate, binding, { override: { ...base, overrideId: "ov-checks" }, checks: ["unit=FAIL"], summary: "override with failing checks" }));
+    assert.equal(failing.state, "BLOCKED");
+    assert.equal(failing.overrides.length, 0);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("E5: a FAILED unbound task cannot reach READY inline even with fresh valid evidence", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e5-unbound-"));
+  try {
+    const { candidate, binding } = e8Binding(dir, "I#e5-unbound");
+    verifiedReport()({ dir, run: "run-test", task: "I#e5-unbound", state: "FAILED", summary: "attempt failed", silent: true, nonBlocking: true, now });
+    assert.throws(() => verifiedReport()(terminalOpts(dir, "I#e5-unbound", candidate, binding)), /FAILED \(terminal per attempt\)/);
+    const saved = JSON.parse(readFileSync(join(dir, fileFor("I#e5-unbound")), "utf8"));
+    assert.equal(saved.state, "FAILED");
+    assert.throws(() => verifiedReport()({ dir, run: "run-test", task: "I#e5-unbound", state: "WORKING", summary: "inline resume", silent: true, nonBlocking: true, now }), /FAILED \(terminal per attempt\)/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("E5: BLOCKED without fresh proof stays BLOCKED; the legal provider-recovery retry still reaches READY", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e5-blocked-"));
+  try {
+    const { candidate, binding } = e8Binding(dir, "I#e5-blocked");
+    let available = false;
+    const reportFn = createMailboxSupervisor({ providerVerifier: () => available ? ({ status: "verified" }) : ({ status: "unverified", reason: "provider unavailable" }) }).report;
+    const blocked = reportFn(terminalOpts(dir, "I#e5-blocked", candidate, binding));
+    assert.equal(blocked.state, "BLOCKED");
+    const stillBlocked = reportFn(terminalOpts(dir, "I#e5-blocked", candidate, binding, { summary: "retry without proof" }));
+    assert.equal(stillBlocked.state, "BLOCKED");
+    available = true;
+    const recovered = reportFn(terminalOpts(dir, "I#e5-blocked", candidate, binding, { summary: "retry after recovery" }));
+    assert.equal(recovered.state, "READY");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

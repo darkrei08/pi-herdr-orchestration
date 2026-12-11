@@ -156,6 +156,8 @@ export default function (pi, deps = {}) {
                 output_digest: { type: "string" },
                 file_hashes: { type: "object", additionalProperties: { type: "string" } },
                 deleted_files: { type: "array", items: { type: "object" } },
+                report_ref: { type: "string", description: "Stored reviewer-report artifact ref (E8); must link to a report bound to task/run/candidate" },
+                report_digest: { type: "string", description: "sha256 of the stored reviewer-report artifact content (E8)" },
                 reason: { type: "string" }
               }
             },
@@ -175,6 +177,19 @@ export default function (pi, deps = {}) {
           }
         },
         run: { type: "string", description: "Run identifier (defaults to ORCH_RUN env)" },
+        override: {
+          type: "object",
+          description: "E9 bounded override: waives only a provider-layer unverified result for a terminal report; never waives identity mismatch, allowlist violations, blocked evidence, failing checks or admission failures. Single use per overrideId, persisted with consumedAt.",
+          properties: {
+            overrideId: { type: "string" },
+            reason: { type: "string" },
+            scope: { type: "string", enum: ["provider_unverified"] },
+            expires_at: { type: "string" },
+            task: { type: "string" },
+            run: { type: "string" }
+          },
+          required: ["overrideId", "reason", "scope", "expires_at"]
+        },
         pew_run_id: { type: "string", description: "Claimed PEW workflow run id; validated against the supervisor-pinned local journal reader and against the task PEW binding when one is stamped (ORCH-05 E1/E2)" },
         agent: { type: "string", description: "Herdr agent name" },
         usage: {
