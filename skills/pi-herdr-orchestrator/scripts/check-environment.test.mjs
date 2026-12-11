@@ -10,12 +10,30 @@ import {
   heelerHostHelper,
   herdrAppPath,
   herdrPluginStatus,
+  managedPiRuntimeCheck,
   packageLocalGentleAiBinary,
   parsePluginList,
   projectSkillCollisionCheck,
   schemaProtocol,
   tempHeadroomCheck,
 } from "./check-environment.mjs";
+
+test("managed Pi runtime check blocks a pruned current release and names the remedy", () => {
+  const check = managedPiRuntimeCheck({ currentVersion: "1.6.0", installRoot: "/tmp/pi-install", exists: () => false });
+  assert.equal(check.id, "pi-managed-runtime");
+  assert.equal(check.status, "blocked");
+  assert.equal(check.missing_path, join("/tmp", "pi-install", "releases", "1.6.0"));
+  assert.equal(check.missing_release, "1.6.0");
+  assert.equal(check.current_version, "1.6.0");
+  assert.match(check.remedy, /restart the parent Pi pane\/session/);
+});
+
+test("managed Pi runtime check passes an existing release and is not-applicable without managed inputs", () => {
+  const present = managedPiRuntimeCheck({ currentVersion: "1.8.0", installRoot: "/tmp/pi-install", exists: () => true });
+  assert.equal(present.status, "installed");
+  assert.equal(present.missing_path, null);
+  assert.equal(managedPiRuntimeCheck({}).status, "not_applicable");
+});
 
 test("project skill collision check rejects a physical project copy that shadows a universal skill", () => {
   const root = mkdtempSync(join(tmpdir(), "orch-skill-collision-"));

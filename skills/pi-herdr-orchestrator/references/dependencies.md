@@ -10,7 +10,7 @@ detect → classify → propose install → explicit approval → install → ve
 
 | Capability | Detect | Installation/source | Used for |
 | --- | --- | --- | --- |
-| Pi coding agent | `command -v pi`, `pi --version` | `npm install --global @mariozechner/pi-coding-agent` or the package manager documented by the installed Pi release | sessions, tools and native compaction |
+| Pi coding agent | `command -v pi`, `pi --version` | the managed Pi launcher (`pi` on PATH, resolving `install/current-version` dynamically) or the package manager documented by the installed Pi release | sessions, tools and native compaction |
 | PiWorkflow | Pi extension/package inventory and `pi-extensible-workflows` files | Existing package/config is manager-owned; otherwise `pi install npm:pi-extensible-workflows` | `parallel`, `pipeline`, checkpoints, agents and worktrees |
 | Pi compaction | Active Pi settings plus `~/.pi/agent/packages/pi-codex-context` and configured extension hooks | `pi-codex-context` is the Vekexasia dotenv owner; never install `@sting8k/pi-vcc` | one selected context-compaction owner and recall |
 | Skills CLI | `command -v skills` or `npx skills --version` | `npm install --global skills@latest` or the documented `npx skills` invocation | cross-agent skill distribution |
@@ -27,6 +27,8 @@ detect → classify → propose install → explicit approval → install → ve
 | Herdr desktop app | documented install paths per platform | Upstream `herdrdev/herdr-app`; presence is detected, version and window state are not | optional desktop window over a core |
 | Heeler Herdr plugin | `herdr plugin list --json` entry `heeler` | Upstream `ZingerLittleBee/Heeler`; pairing, enable/disable and updates stay with the operator | Heeler pairing, notifications and usage read-outs |
 | Heeler host helper | `~/.local/share/heeler/host-helper/app/version.json` | Upstream installer and user service | host side of the Heeler transport |
+
+Supported Pi: tested on host Pi 1.8.0; audited against upstream latest Pi 1.9.1 on 2026-12-11 by tarball/diff inspection only (1.9.1 was not installed or run on this host). See `docs/pi-compatibility-audit-338.md`.
 
 The user-facing command matrix is in the repository README; keep this registry and the README synchronized. `skills add` installs skill files only and has no third-party postinstall hook; run `node scripts/bootstrap-dependencies.mjs` for a dry run and add `--apply` for mutations. The bootstrap never runs GGA `init` or `install`, which mutate repository hooks/config. The same rule covers the Herdr stack: this repository detects the core, desktop client, Heeler plugin and host helper, and never installs, updates, enables, pairs or reconfigures them. See [clients.md](clients.md) for the ownership boundary. Wizard-AI is the manager for TOON/LEA and its graphifyy/LLMLingua context stack. Do not independently install a second copy of a tool already managed by Wizard-AI; record the source and version instead. TOON and LEA are adapters at a context boundary, not replacements for the canonical JSON state.
 

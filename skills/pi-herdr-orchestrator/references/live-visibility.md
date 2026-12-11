@@ -4,8 +4,8 @@ Operator procedure for watching a long local or SSH command and for driving a co
 
 ## When to use a Herdr pane instead of Pi bash
 
-- Pi `bash` streams to the UI at a 100 ms throttle and keeps only the last 2000 lines or 50 KB in model context; the full output goes to a `0600` temp log, and the result reports `full_output_path`, `exit_code` and `wall_time_seconds`. Source: `OutputAccumulator` (defaults `maxLines: 2e3`, `maxBytes: 51200`), `BASH_UPDATE_THROTTLE_MS = 100`, and `bashOutputSchema` in `node_modules/@earendil-works/pi-coding-agent/dist/bundle/chunks/chunk-F5RK6SS3.js`.
-- Pi `bash` ignores stdin (`stdio: ["ignore", "pipe", "pipe"]` for the default argv transport), so it cannot answer an SSH installer or any interactive prompt. Source: `createLocalShellOperations` in `chunk-F5RK6SS3.js`.
+- Pi `bash` streams to the UI at a 100 ms throttle and keeps only the last 2000 lines or 50 KB in model context; the full output goes to a `0600` temp log, and the result reports `full_output_path`, `exit_code` and `wall_time_seconds`. Source: `OutputAccumulator` (defaults `maxLines: 2e3`, `maxBytes: 51200`), `BASH_UPDATE_THROTTLE_MS = 100`, and `bashOutputSchema` in the installed Pi bundle under `dist/bundle/chunks/` (locate by symbol: `grep -rl OutputAccumulator dist/bundle/chunks`; chunk hashes are build artifacts renamed every release, constants verified unchanged against upstream 1.9.1 on 2026-12-11 in `docs/pi-compatibility-audit-338.md`).
+- Pi `bash` ignores stdin (`stdio: ["ignore", "pipe", "pipe"]` for the default argv transport), so it cannot answer an SSH installer or any interactive prompt. Source: `createLocalShellOperations` in the same bundle chunk found by the symbol search above.
 
 Use a Herdr pane when the command is long, produces more than 50 KB, or prompts for input.
 
@@ -46,9 +46,9 @@ Success evidence: the keys are written to the pane. `pane run`/`send-text` ackno
 
 ## Truncation and the full-output log
 
-The 50 KB notice is display truncation, not data loss. When `bash` output is truncated, the complete output is written to a temp file and its path is reported in the result field `full_output_path` (shown in the TUI as the "Full output:" footer). Source: `bashOutputSchema` in `chunk-F5RK6SS3.js`.
+The 50 KB notice is display truncation, not data loss. When `bash` output is truncated, the complete output is written to a temp file and its path is reported in the result field `full_output_path` (shown in the TUI as the "Full output:" footer). Source: `bashOutputSchema` in the bundle chunk found by the `OutputAccumulator` symbol search above.
 
-The file is `join(os.tmpdir(), "pi-bash-<16 hex>.log")` (prefix `pi-bash`), created with `mode: 384` (octal 0600) and `flags: "wx"` (fails instead of overwriting). `os.tmpdir()` honours `TMPDIR`. Source: `createOutputFileStream` and `createOutputFilePath` in `node_modules/@earendil-works/pi-coding-agent/dist/bundle/chunks/chunk-WWC2H74G.js`.
+The file is `join(os.tmpdir(), "pi-bash-<16 hex>.log")` (prefix `pi-bash`), created with `mode: 384` (octal 0600) and `flags: "wx"` (fails instead of overwriting). `os.tmpdir()` honours `TMPDIR`. Source: `createOutputFileStream` and `createOutputFilePath` in the installed Pi bundle under `dist/bundle/chunks/` (locate by symbol: `grep -rl createOutputFileStream dist/bundle/chunks`).
 
 ## Reconnection and multi-session identification
 
@@ -63,6 +63,6 @@ The file is `join(os.tmpdir(), "pi-bash-<16 hex>.log")` (prefix `pi-bash`), crea
 
 ## Sources
 
-- Pi bash behaviour: `node_modules/@earendil-works/pi-coding-agent/dist/bundle/chunks/chunk-F5RK6SS3.js` (`OutputAccumulator`, `BASH_UPDATE_THROTTLE_MS`, `createLocalShellOperations`, `bashOutputSchema`) and `chunk-WWC2H74G.js` (`createOutputFileStream`, `createOutputFilePath`, `OUTPUT_FILE_MODE`), Pi 1.8.0.
+- Pi bash behaviour: `OutputAccumulator`, `BASH_UPDATE_THROTTLE_MS`, `createLocalShellOperations`, `bashOutputSchema`, `createOutputFileStream`, `createOutputFilePath`, `OUTPUT_FILE_MODE` in the installed bundle under `dist/bundle/chunks/`; find the current chunk by symbol search (`grep -rl <symbol> dist/bundle/chunks`) because chunk hashes change every release (observed in the 1.9.1 tarball audit of 2026-12-11, constants unchanged: `chunk-6RC3ZVZ7.js`, `chunk-Y4XVD64J.js` in that build only). Behaviour verified on host Pi 1.8.0.
 - Herdr pane and session commands: `herdr pane --help`, `herdr pane read|wait-output|process-info|send-keys|send-text|run --help`, `herdr session --help`, `herdr --default-config`, and `herdr --skill`, Herdr 0.9.5.
 - Copy-mode search keys come from the upstream Herdr keyboard docs and were not exercised (no attached TUI).
