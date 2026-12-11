@@ -60,10 +60,11 @@ jobs:
             printf 'OPENAI__KEY=%s\n' "$OPENAI_KEY"
             printf 'OPENAI.KEY=%s\n' "$OPENAI_KEY"
           } > "$env_file"
-          docker run --rm --network host --env-file "$env_file" \
-            -e OPENAI__API_BASE=http://127.0.0.1:8317/v1 \
-            -e OPENAI_API_BASE=http://127.0.0.1:8317/v1 \
-            -e OPENAI.API_BASE=http://127.0.0.1:8317/v1 \
+          docker run --rm --cap-drop=ALL --security-opt=no-new-privileges:true \
+            --add-host=host.docker.internal:host-gateway --env-file "$env_file" \
+            -e OPENAI__API_BASE=http://host.docker.internal:8317/v1 \
+            -e OPENAI_API_BASE=http://host.docker.internal:8317/v1 \
+            -e OPENAI.API_BASE=http://host.docker.internal:8317/v1 \
             -e CONFIG__MODEL=openai/codex-auto-review \
             -e CONFIG__MODEL_WEAK=openai/codex-auto-review \
             -e CONFIG__FALLBACK_MODELS='[]' \
