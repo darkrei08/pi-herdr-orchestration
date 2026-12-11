@@ -3,11 +3,11 @@
 // reporter. Each forge path gets one failing-first test here.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { ask, createMailboxSupervisor, fileFor } from "./mailbox.mjs";
+import { ask, createMailboxSupervisor, fileFor, sameWorktreePath } from "./mailbox.mjs";
 import { readPewRun } from "./pew-run-reader.mjs";
 
 const RUN_A = "11111111-1111-4111-8111-111111111111";
@@ -1017,5 +1017,481 @@ test("pew reader: reads state/summary/worktrees, rejects id mismatch, missing an
     assert.throws(() => readPewRun({ runId: RUN_A, scanRoots: [root] }), /ambiguous/);
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("E4: worktree path equality resolves symlinks and lexical spellings without weakening identity", () => {
+  // Windows CI: git reports the long resolved path while a PEW record may
+  // store the 8.3 short spelling (RUNNER~1); native realpath expands both
+  // to the same directory. Symlink vs realpath exercises the same
+  // resolution on every platform.
+  const root = mkdtempSync(join(tmpdir(), "orch-e4-samepath-"));
+  try {
+    const repo = join(root, "repo");
+    mkdirSync(repo);
+    const link = join(root, "repo-link");
+    symlinkSync(repo, link, "junction");
+    assert.equal(sameWorktreePath(link, repo), true);
+    assert.equal(sameWorktreePath(join(repo, "sub", ".."), repo), true);
+    assert.equal(sameWorktreePath(join(root, "missing", "..", "wt"), join(root, "wt")), true);
+    assert.equal(sameWorktreePath(repo, join(root, "other")), false);
+    assert.equal(sameWorktreePath(repo, null), false);
+    assert.equal(sameWorktreePath(null, repo), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("E1 sibling unbound: an active unbound sibling refuses a reporter that omits the session; nothing persisted, holder unchanged", () => {
+  const root = mkdtempSync(join(tmpdir(), "orch-e1-sib-unbound-noreporter-"));
+  try {
+    const r1 = join(root, "orchestrator", "r1");
+    const r2 = join(root, "orchestrator", "r2");
+    const sup = supervisorWith(new Map());
+    const holder = sup.report({ dir: r1, run: "r1", task: "I#288", state: "WORKING", pane: "w1:p1", session: SESSION_A, summary: "holder", silent: true, nonBlocking: true });
+    assert.throws(
+      () => sup.report({ dir: r2, run: "r2", task: "I#288", state: "WORKING", pane: "w1:p2", summary: "second execution", silent: true, nonBlocking: true }),
+      /second active execution.*another mailbox run/,
+    );
+    assert.throws(() => readRecord(r2, "I#288"), /ENOENT/);
+    assert.equal(readRecord(r1, "I#288").seq, holder.seq);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("E1 sibling unbound: an active unbound sibling without a session refuses a reporter that supplies one; nothing persisted, holder unchanged", () => {
+  const root = mkdtempSync(join(tmpdir(), "orch-e1-sib-unbound-nosibling-"));
+  try {
+    const r1 = join(root, "orchestrator", "r1");
+    const r2 = join(root, "orchestrator", "r2");
+    const sup = supervisorWith(new Map());
+    const holder = sup.report({ dir: r1, run: "r1", task: "I#288", state: "WORKING", pane: "w1:p1", summary: "holder", silent: true, nonBlocking: true });
+    assert.throws(
+      () => sup.report({ dir: r2, run: "r2", task: "I#288", state: "WORKING", pane: "w1:p2", session: SESSION_B, summary: "second execution", silent: true, nonBlocking: true }),
+      /second active execution.*another mailbox run/,
+    );
+    assert.throws(() => readRecord(r2, "I#288"), /ENOENT/);
+    assert.equal(readRecord(r1, "I#288").seq, holder.seq);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("E1 sibling unbound: equal sessions stay admitted (same execution, legacy regression guard)", () => {
+  const root = mkdtempSync(join(tmpdir(), "orch-e1-sib-unbound-equal-"));
+  try {
+    const r1 = join(root, "orchestrator", "r1");
+    const r2 = join(root, "orchestrator", "r2");
+    const sup = supervisorWith(new Map());
+    const holder = sup.report({ dir: r1, run: "r1", task: "I#288", state: "WORKING", pane: "w1:p1", session: SESSION_A, summary: "holder", silent: true, nonBlocking: true });
+    const admitted = sup.report({ dir: r2, run: "r2", task: "I#288", state: "WORKING", pane: "w1:p2", session: SESSION_A, summary: "same execution", silent: true, nonBlocking: true });
+    assert.equal(admitted.state, "WORKING");
+    assert.equal(admitted.identity.session, SESSION_A);
+    assert.equal(readRecord(r1, "I#288").seq, holder.seq);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("E2 interaction: a bound task reply without a claim fails closed when the inherited journal record is missing; record unchanged", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e2-interaction-nojournal-"));
+  try {
+    const runs = new Map([[RUN_A, pewRun()]]);
+    const sup = supervisorWith(runs);
+    sup.bindTask({ dir, run: "r1", task: "I#288", pew_run_id: RUN_A });
+    sup.report({ dir, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A, summary: "holder", silent: true, nonBlocking: true });
+    const asked = sup.ask({ dir, run: "r1", task: "I#288", question: "which branch?", silent: true, nonBlocking: true });
+    runs.delete(RUN_A);
+    assert.throws(
+      () => sup.reply({ dir, run: "r1", task: "I#288", question_id: asked.pending_ask.message_id, answer: "the bound one", silent: true, nonBlocking: true }),
+      /PEW run .* is not found in the local journal/,
+    );
+    const saved = readRecord(dir, "I#288");
+    assert.equal(saved.seq, asked.seq);
+    assert.equal(saved.state, "BLOCKED");
+    assert.equal(saved.pending_ask.question, "which branch?");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("E4 successor report: a successor stamp resolving to another active task's worktree is refused; both records unchanged", () => {
+  const RUN_OLD = "33333333-3333-4333-8333-333333333333";
+  const dir = mkdtempSync(join(tmpdir(), "orch-e4-succ-report-wt-"));
+  try {
+    const wtShared = join(dir, "wt-shared");
+    const wtOld = join(dir, "wt-old");
+    const runs = new Map([
+      [RUN_A, pewRun({ worktrees: [{ owner: "oA", path: wtShared, branch: null }] })],
+      [RUN_OLD, pewRun({ id: RUN_OLD, worktrees: [{ owner: "oOld", path: wtOld, branch: null }] })],
+      [RUN_B, pewRun({ id: RUN_B, retry: { sourceRunId: RUN_OLD }, worktrees: [{ owner: "oB", path: wtShared, branch: null }] })],
+    ]);
+    const sup = supervisorWith(runs);
+    const holderA = sup.bindTask({ dir, run: "r1", task: "I#288-A", pew_run_id: RUN_A });
+    const boundB = sup.bindTask({ dir, run: "r1", task: "I#288-B", pew_run_id: RUN_OLD });
+    runs.set(RUN_OLD, pewRun({ id: RUN_OLD, state: "failed", worktrees: [{ owner: "oOld", path: wtOld, branch: null }] }));
+    assert.throws(
+      () => sup.report({ dir, run: "r1", task: "I#288-B", state: "WORKING", pew_run_id: RUN_B, summary: "successor onto taken worktree", silent: true, nonBlocking: true }),
+      /already bound to PEW run .*same worktree/,
+    );
+    const savedB = readRecord(dir, "I#288-B");
+    assert.equal(savedB.seq, boundB.seq);
+    assert.equal(savedB.pew_binding.runId, RUN_OLD);
+    const savedA = readRecord(dir, "I#288-A");
+    assert.equal(savedA.seq, holderA.seq);
+    assert.equal(savedA.pew_binding.runId, RUN_A);
+    assert.equal(savedA.pew_binding.worktreePath, wtShared);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("E4 successor interaction: a successor ask resolving to another active task's worktree is refused; both records unchanged", () => {
+  const RUN_OLD = "33333333-3333-4333-8333-333333333333";
+  const dir = mkdtempSync(join(tmpdir(), "orch-e4-succ-ask-wt-"));
+  try {
+    const wtShared = join(dir, "wt-shared");
+    const wtOld = join(dir, "wt-old");
+    const runs = new Map([
+      [RUN_A, pewRun({ worktrees: [{ owner: "oA", path: wtShared, branch: null }] })],
+      [RUN_OLD, pewRun({ id: RUN_OLD, worktrees: [{ owner: "oOld", path: wtOld, branch: null }] })],
+      [RUN_B, pewRun({ id: RUN_B, retry: { sourceRunId: RUN_OLD }, worktrees: [{ owner: "oB", path: wtShared, branch: null }] })],
+    ]);
+    const sup = supervisorWith(runs);
+    const holderA = sup.bindTask({ dir, run: "r1", task: "I#288-A", pew_run_id: RUN_A });
+    const boundB = sup.bindTask({ dir, run: "r1", task: "I#288-B", pew_run_id: RUN_OLD });
+    const workingB = sup.report({ dir, run: "r1", task: "I#288-B", state: "WORKING", pew_run_id: RUN_OLD, summary: "attempt 1", silent: true, nonBlocking: true });
+    runs.set(RUN_OLD, pewRun({ id: RUN_OLD, state: "failed", worktrees: [{ owner: "oOld", path: wtOld, branch: null }] }));
+    assert.throws(
+      () => sup.ask({ dir, run: "r1", task: "I#288-B", question: "successor question?", pew_run_id: RUN_B, silent: true, nonBlocking: true }),
+      /already bound to PEW run .*same worktree/,
+    );
+    const savedB = readRecord(dir, "I#288-B");
+    assert.equal(savedB.seq, workingB.seq);
+    assert.equal(savedB.pew_binding.runId, RUN_OLD);
+    assert.notEqual(savedB.seq, boundB.seq);
+    const savedA = readRecord(dir, "I#288-A");
+    assert.equal(savedA.seq, holderA.seq);
+    assert.equal(savedA.pew_binding.runId, RUN_A);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("E4 sibling successor: a successor stamp from a sibling run resolving to another active task's worktree is refused; nothing persisted", () => {
+  const RUN_OLD = "33333333-3333-4333-8333-333333333333";
+  const root = mkdtempSync(join(tmpdir(), "orch-e4-succ-sibling-wt-"));
+  try {
+    const r1 = join(root, "orchestrator", "r1");
+    const r2 = join(root, "orchestrator", "r2");
+    const wtShared = join(root, "wt-shared");
+    const wtOld = join(root, "wt-old");
+    const runs = new Map([
+      [RUN_A, pewRun({ worktrees: [{ owner: "oA", path: wtShared, branch: null }] })],
+      [RUN_OLD, pewRun({ id: RUN_OLD, worktrees: [{ owner: "oOld", path: wtOld, branch: null }] })],
+      [RUN_B, pewRun({ id: RUN_B, retry: { sourceRunId: RUN_OLD }, worktrees: [{ owner: "oB", path: wtShared, branch: null }] })],
+    ]);
+    const sup = supervisorWith(runs);
+    const holderA = sup.bindTask({ dir: r1, run: "r1", task: "I#288-A", pew_run_id: RUN_A });
+    const boundB = sup.bindTask({ dir: r1, run: "r1", task: "I#288-B", pew_run_id: RUN_OLD });
+    runs.set(RUN_OLD, pewRun({ id: RUN_OLD, state: "failed", worktrees: [{ owner: "oOld", path: wtOld, branch: null }] }));
+    assert.throws(
+      () => sup.report({ dir: r2, run: "r2", task: "I#288-B", state: "WORKING", pew_run_id: RUN_B, summary: "sibling successor onto taken worktree", silent: true, nonBlocking: true }),
+      /already bound to PEW run .*same worktree/,
+    );
+    assert.throws(() => readRecord(r2, "I#288-B"), /ENOENT/);
+    assert.equal(readRecord(r1, "I#288-B").seq, boundB.seq);
+    assert.equal(readRecord(r1, "I#288-B").pew_binding.runId, RUN_OLD);
+    assert.equal(readRecord(r1, "I#288-A").seq, holderA.seq);
+    assert.equal(readRecord(r1, "I#288-A").pew_binding.runId, RUN_A);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("E4 first claim: an unbound report claiming a journal worktree stamps its binding; a second task on the same worktree is refused", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e4-firstclaim-"));
+  try {
+    const wtShared = join(dir, "wt-shared");
+    const sup = supervisorWith(new Map([
+      [RUN_A, pewRun({ worktrees: [{ owner: "oA", path: wtShared, branch: null }] })],
+      [RUN_B, pewRun({ id: RUN_B, worktrees: [{ owner: "oB", path: wtShared, branch: null }] })],
+    ]));
+    const first = sup.report({ dir, run: "r1", task: "I#288-A", state: "WORKING", pew_run_id: RUN_A, summary: "first claim", silent: true, nonBlocking: true });
+    assert.equal(first.pew_binding.runId, RUN_A);
+    assert.equal(first.pew_binding.worktreePath, wtShared);
+    assert.throws(
+      () => sup.report({ dir, run: "r1", task: "I#288-B", state: "WORKING", pew_run_id: RUN_B, summary: "second claim same worktree", silent: true, nonBlocking: true }),
+      /already bound to PEW run .*same worktree/,
+    );
+    assert.throws(() => readRecord(dir, "I#288-B"), /ENOENT/);
+    assert.equal(readRecord(dir, "I#288-A").seq, first.seq);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("E4 refresh: a pathless binding gains the journal worktree on rebind/report refresh once the journal records it", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e4-refresh-pathless-"));
+  try {
+    const wt = join(dir, "wt-later");
+    const runs = new Map([[RUN_A, pewRun()]]);
+    const sup = supervisorWith(runs);
+    const bound = sup.bindTask({ dir, run: "r1", task: "I#288", pew_run_id: RUN_A });
+    assert.equal(bound.pew_binding.worktreePath, null);
+    runs.set(RUN_A, pewRun({ worktrees: [{ owner: "oA", path: wt, branch: "branch-a" }] }));
+    const rebound = sup.bindTask({ dir, run: "r1", task: "I#288", pew_run_id: RUN_A });
+    assert.equal(rebound.pew_binding.worktreePath, wt);
+    assert.equal(readRecord(dir, "I#288").pew_binding.worktreePath, wt);
+    const reported = sup.report({ dir, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A, summary: "holder", silent: true, nonBlocking: true });
+    assert.equal(reported.pew_binding.worktreePath, wt);
+    assert.equal(reported.pew_binding.branch, "branch-a");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("E1 first claim pathless: a first claim on a journal run without worktrees pins the run; a different run cannot then report the task", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e1-firstclaim-pathless-"));
+  try {
+    const sup = supervisorWith(new Map([[RUN_A, pewRun()], [RUN_B, pewRun({ id: RUN_B })]]));
+    const first = sup.report({ dir, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A, summary: "first claim", silent: true, nonBlocking: true });
+    assert.equal(first.pew_binding.runId, RUN_A);
+    assert.equal(first.pew_binding.worktreePath, null);
+    assert.throws(
+      () => sup.report({ dir, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_B, summary: "second run same task", silent: true, nonBlocking: true }),
+      /second active execution|bound to PEW run/,
+    );
+    assert.equal(readRecord(dir, "I#288").seq, first.seq);
+    assert.equal(readRecord(dir, "I#288").pew_binding.runId, RUN_A);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("E4 first claim: a branch the journal does not identify is refused and persists nothing", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e4-firstclaim-branch-"));
+  try {
+    const wt = join(dir, "wt");
+    const sup = supervisorWith(new Map([[RUN_A, pewRun({ worktrees: [{ owner: "oA", path: wt, branch: "journal-branch" }] })]]));
+    assert.throws(
+      () => sup.report({ dir, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A, branch: "forged-branch", summary: "unverified branch", silent: true, nonBlocking: true }),
+      /branch forged-branch does not match the PEW worktree reference/,
+    );
+    assert.throws(() => readRecord(dir, "I#288"), /ENOENT/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("E4 refresh: an idempotent rebind that would claim another task's worktree is refused and persists nothing", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e4-refresh-taken-"));
+  try {
+    const wt = join(dir, "wt-shared");
+    const runs = new Map([
+      [RUN_A, pewRun()],
+      [RUN_B, pewRun({ id: RUN_B, worktrees: [{ owner: "oB", path: wt, branch: null }] })],
+    ]);
+    const sup = supervisorWith(runs);
+    const boundA = sup.bindTask({ dir, run: "r1", task: "I#288-A", pew_run_id: RUN_A });
+    const boundB = sup.bindTask({ dir, run: "r1", task: "I#288-B", pew_run_id: RUN_B });
+    runs.set(RUN_A, pewRun({ worktrees: [{ owner: "oA", path: wt, branch: null }] }));
+    assert.throws(
+      () => sup.bindTask({ dir, run: "r1", task: "I#288-A", pew_run_id: RUN_A }),
+      /already bound to PEW run .*same worktree/,
+    );
+    const savedA = readRecord(dir, "I#288-A");
+    assert.equal(savedA.seq, boundA.seq);
+    assert.equal(savedA.pew_binding.worktreePath, null);
+    assert.equal(readRecord(dir, "I#288-B").seq, boundB.seq);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("E4 ownership: a cached pathless binding refreshed from the journal still owns its later-recorded worktree", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e4-other-refresh-"));
+  try {
+    const wt = join(dir, "wt-shared");
+    const runs = new Map([
+      [RUN_A, pewRun()],
+      [RUN_B, pewRun({ id: RUN_B, worktrees: [{ owner: "oB", path: wt, branch: null }] })],
+    ]);
+    const sup = supervisorWith(runs);
+    const boundA = sup.bindTask({ dir, run: "r1", task: "I#288-A", pew_run_id: RUN_A });
+    runs.set(RUN_A, pewRun({ worktrees: [{ owner: "oA", path: wt, branch: null }] }));
+    assert.throws(
+      () => sup.bindTask({ dir, run: "r1", task: "I#288-B", pew_run_id: RUN_B }),
+      /already bound to PEW run .*same worktree/,
+    );
+    assert.throws(() => readRecord(dir, "I#288-B"), /ENOENT/);
+    const savedA = readRecord(dir, "I#288-A");
+    assert.equal(savedA.seq, boundA.seq);
+    assert.equal(savedA.pew_binding.worktreePath, null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("E4 refresh: a same-run report refresh that would acquire another task's worktree is refused; record unchanged", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e4-report-refresh-taken-"));
+  try {
+    const wt = join(dir, "wt-shared");
+    const runs = new Map([
+      [RUN_A, pewRun({ worktrees: [{ owner: "oA", path: wt, branch: null }] })],
+      [RUN_B, pewRun({ id: RUN_B })],
+    ]);
+    const sup = supervisorWith(runs);
+    sup.bindTask({ dir, run: "r1", task: "I#288-A", pew_run_id: RUN_A });
+    sup.bindTask({ dir, run: "r1", task: "I#288-B", pew_run_id: RUN_B });
+    const first = sup.report({ dir, run: "r1", task: "I#288-B", state: "WORKING", pew_run_id: RUN_B, summary: "pathless holder", silent: true, nonBlocking: true });
+    runs.set(RUN_B, pewRun({ id: RUN_B, worktrees: [{ owner: "oB", path: wt, branch: null }] }));
+    assert.throws(
+      () => sup.report({ dir, run: "r1", task: "I#288-B", state: "WORKING", pew_run_id: RUN_B, summary: "refresh onto taken worktree", silent: true, nonBlocking: true }),
+      /already bound to PEW run .*same worktree/,
+    );
+    const savedB = readRecord(dir, "I#288-B");
+    assert.equal(savedB.seq, first.seq);
+    assert.equal(savedB.pew_binding.worktreePath, null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("E4 bind: a pathless run does not inherit the branch of a pre-bind report", () => {
+  const repo = gitRepo();
+  try {
+    const sup = supervisorWith(new Map([[RUN_A, pewRun()]]));
+    sup.report({ dir: repo.dir, run: "r1", task: "I#288", state: "WORKING", branch: "ticket/288-bound", summary: "pre-bind work", silent: true, nonBlocking: true });
+    const bound = sup.bindTask({ dir: repo.dir, run: "r1", task: "I#288", pew_run_id: RUN_A });
+    assert.equal(bound.pew_binding.branch, null);
+    assert.equal(bound.pew_binding.worktreePath, null);
+  } finally {
+    rmSync(repo.dir, { recursive: true, force: true });
+  }
+});
+
+test("E1 sibling scan: a custom ORCH_DIR root not named orchestrator still scans sibling runs", () => {
+  const root = mkdtempSync(join(tmpdir(), "orch-custom-root-"));
+  const prevEnv = process.env.ORCH_DIR;
+  try {
+    const custom = join(root, "customroot");
+    const r1 = join(custom, "r1");
+    const r2 = join(custom, "r2");
+    process.env.ORCH_DIR = custom;
+    const sup = supervisorWith(new Map([[RUN_A, pewRun()], [RUN_B, pewRun({ id: RUN_B })]]));
+    sup.bindTask({ dir: r1, run: "r1", task: "I#288", pew_run_id: RUN_A });
+    const holder = sup.report({ dir: r1, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A, summary: "holder", silent: true, nonBlocking: true });
+    assert.throws(
+      () => sup.report({ dir: r2, run: "r2", task: "I#288", state: "WORKING", pew_run_id: RUN_B, summary: "custom-root forge", silent: true, nonBlocking: true }),
+      /second active execution|another mailbox run/,
+    );
+    assert.throws(() => readRecord(r2, "I#288"), /ENOENT/);
+    assert.equal(readRecord(r1, "I#288").seq, holder.seq);
+  } finally {
+    if (prevEnv === undefined) delete process.env.ORCH_DIR;
+    else process.env.ORCH_DIR = prevEnv;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("E4 interaction first claim: an unbound ask claiming a journal worktree stamps its binding; another task on the same worktree is refused", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e4-ask-firstclaim-"));
+  try {
+    const wt = join(dir, "wt-shared");
+    const sup = supervisorWith(new Map([
+      [RUN_A, pewRun({ worktrees: [{ owner: "oA", path: wt, branch: null }] })],
+      [RUN_B, pewRun({ id: RUN_B, worktrees: [{ owner: "oB", path: wt, branch: null }] })],
+    ]));
+    const asked = sup.ask({ dir, run: "r1", task: "I#288-A", question: "which branch?", pew_run_id: RUN_A, silent: true, nonBlocking: true });
+    assert.equal(asked.pew_binding.runId, RUN_A);
+    assert.equal(asked.pew_binding.worktreePath, wt);
+    assert.throws(
+      () => sup.report({ dir, run: "r1", task: "I#288-B", state: "WORKING", pew_run_id: RUN_B, summary: "second claim same worktree", silent: true, nonBlocking: true }),
+      /already bound to PEW run .*same worktree/,
+    );
+    assert.throws(() => readRecord(dir, "I#288-B"), /ENOENT/);
+    assert.equal(readRecord(dir, "I#288-A").seq, asked.seq);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("E1 sibling CLOSED: a bound holder report is refused when a sibling record is CLOSED, even though the local stamp short-circuits the scan", () => {
+  const root = mkdtempSync(join(tmpdir(), "orch-e1-holder-closed-"));
+  try {
+    const r1 = join(root, "orchestrator", "r1");
+    const r2 = join(root, "orchestrator", "r2");
+    const sup = supervisorWith(new Map([[RUN_A, pewRun()]]));
+    sup.bindTask({ dir: r1, run: "r1", task: "I#288", pew_run_id: RUN_A });
+    const holder = sup.report({ dir: r1, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A, summary: "holder", silent: true, nonBlocking: true });
+    mkdirSync(r2, { recursive: true });
+    writeFileSync(join(r2, fileFor("I#288")), JSON.stringify({
+      task: "I#288", state: "CLOSED", seq: 5,
+      pew_binding: { runId: RUN_A, state: "completed", branch: null, worktreePath: null },
+    }));
+    assert.throws(
+      () => sup.report({ dir: r1, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A, summary: "advance after sibling close", silent: true, nonBlocking: true }),
+      /CLOSED in another mailbox run|CLOSED is irreversible/,
+    );
+    assert.equal(readRecord(r1, "I#288").seq, holder.seq);
+    assert.equal(readRecord(r2, "I#288").seq, 5);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("E4 bind: a multi-worktree run binds the supplied later worktree by path instead of rejecting it as a branch mismatch", () => {
+  const repo = gitRepo();
+  try {
+    const wtVictim = join(repo.dir, "wt-victim");
+    const added = spawnSync("git", ["worktree", "add", wtVictim, "victim-branch"], { cwd: repo.dir, encoding: "utf8" });
+    assert.equal(added.status, 0, added.stderr);
+    const sup = supervisorWith(new Map([[RUN_A, pewRun({ worktrees: [
+      { owner: "o1", path: repo.dir, branch: "ticket/288-bound", cwd: repo.dir, base: repo.base },
+      { owner: "o2", path: wtVictim, branch: "victim-branch", cwd: wtVictim, base: repo.base },
+    ] })]]));
+    const bound = sup.bindTask({ dir: repo.dir, run: "r1", task: "I#288", pew_run_id: RUN_A, worktreePath: wtVictim });
+    assert.equal(bound.pew_binding.branch, "victim-branch");
+    assert.equal(bound.pew_binding.worktreePath, wtVictim);
+    assert.equal(bound.pew_binding.owner, "o2");
+  } finally {
+    rmSync(repo.dir, { recursive: true, force: true });
+  }
+});
+
+test("E4 candidate: an active WORKING report omitting candidate is not blocked by a stale inherited candidate after the bound worktree advances", () => {
+  const repo = gitRepo();
+  try {
+    const runs = new Map([[RUN_A, pewRun({ worktrees: [{ owner: "owner-a", path: repo.dir, branch: "ticket/288-bound", cwd: repo.dir, base: repo.base }] })]]);
+    const sup = supervisorWith(runs);
+    sup.bindTask({ dir: repo.dir, run: "r1", task: "I#288", pew_run_id: RUN_A });
+    const first = sup.report({
+      dir: repo.dir, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A,
+      candidate: repo.boundHead, branch: "ticket/288-bound", summary: "real candidate", silent: true, nonBlocking: true,
+    });
+    assert.equal(first.candidate, repo.boundHead);
+    const git = (args) => spawnSync("git", args, { cwd: repo.dir, encoding: "utf8" });
+    writeFileSync(join(repo.dir, "file.txt"), "advanced\n");
+    assert.equal(git(["commit", "-qam", "advance bound work"]).status, 0);
+    const advanced = git(["rev-parse", "HEAD"]).stdout.trim();
+    assert.notEqual(advanced, repo.boundHead);
+    const progress = sup.report({
+      dir: repo.dir, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A,
+      summary: "progress after advance", silent: true, nonBlocking: true,
+    });
+    assert.equal(progress.state, "WORKING");
+    assert.equal(progress.candidate, repo.boundHead);
+    assert.throws(
+      () => sup.report({
+        dir: repo.dir, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A,
+        candidate: repo.boundHead, branch: "ticket/288-bound", summary: "explicit stale candidate", silent: true, nonBlocking: true,
+      }),
+      /candidate .* is not an ancestor of the bound worktree/,
+    );
+    assert.equal(readRecord(repo.dir, "I#288").seq, progress.seq);
+  } finally {
+    rmSync(repo.dir, { recursive: true, force: true });
   }
 });
