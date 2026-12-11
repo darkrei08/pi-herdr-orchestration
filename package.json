@@ -65,6 +65,7 @@
     "extensions": [
       "./extensions/index.mjs",
       "./extensions/capability-preflight.mjs",
+      "./extensions/role-stamp.mjs",
       "./extensions/workflow-autostart.mjs",
       "./workflows/pr-follow.mjs"
     ],

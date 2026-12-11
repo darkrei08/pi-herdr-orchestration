@@ -1,6 +1,11 @@
 // Deterministic PR-following workflow: validated target, developer/reviewer
 // cycles, verbatim external findings, zero-agent CI/review/merge polling, and
 // a mailbox question that pauses the run until orch_reply answers it.
+// Launch rule (ORCH-05 invariant 7): the caller launches this workflow with
+// a typed PEW budget (WorkflowBudget dimensions, each {soft, hard}) so the
+// journal record carries budget/budgetVersion; mailbox bindTask refuses a
+// bound run without one. The budget is a workflow-launch option, never a
+// per-agent option, so it is not set inside this script.
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";

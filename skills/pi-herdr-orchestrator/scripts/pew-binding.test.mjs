@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { ask, createMailboxSupervisor, fileFor, sameWorktreePath } from "./mailbox.mjs";
+import { ask, createMailboxSupervisor, fileFor, sameWorktreePath, validateEvidenceBinding } from "./mailbox.mjs";
 import { readPewRun } from "./pew-run-reader.mjs";
 
 const RUN_A = "11111111-1111-4111-8111-111111111111";
@@ -16,6 +16,7 @@ const SESSION_A = "aaaaaaaa-1111-4111-8111-111111111111";
 const SESSION_B = "bbbbbbbb-2222-4222-8222-222222222222";
 
 function pewRun(overrides = {}) {
+  const id = overrides.id ?? RUN_A;
   return {
     id: RUN_A,
     state: "running",
@@ -23,9 +24,25 @@ function pewRun(overrides = {}) {
     retry: null,
     cwd: null,
     sessionId: null,
-    agents: [],
+    agents: [{
+      id: `${id}:1`,
+      name: "dev",
+      label: "dev",
+      state: "running",
+      parentId: null,
+      structuralPath: [],
+      model: { provider: "p", model: "m", thinking: "high" },
+      requestedModel: null,
+      sessionId: SESSION_A,
+      sessionIds: [SESSION_A],
+    }],
+    // Typed PEW budget (invariant 7): bindTask refuses a journal record
+    // without it, so fixtures carry one unless a test overrides it away.
+    budget: { tokens: { soft: 100000, hard: 200000 }, agentLaunches: { hard: 32 } },
+    budgetVersion: 1,
     worktrees: [],
     ...overrides,
+    id,
   };
 }
 
@@ -1003,8 +1020,12 @@ test("pew reader: reads state/summary/worktrees, rejects id mismatch, missing an
     assert.equal(found.parentRunId, "parent-1");
     assert.equal(found.retry.sourceRunId, "source-1");
     assert.deepEqual(found.worktrees, [{ owner: "o1", path: "/wt/1", branch: "ticket/x", cwd: "/wt/1", base: "abc" }]);
-    // No agent payload bleed: only the minimal join fields survive.
-    assert.deepEqual(found.agents, [{ id: "a1", name: "Dev", state: "working" }]);
+    // No agent payload bleed: only the minimal E3 join fields survive,
+    // read from state agents (summary agents drop parent/session/model).
+    assert.deepEqual(found.agents, [{
+      id: "a1", name: "Dev", label: null, state: "running", parentId: null,
+      structuralPath: [], model: null, requestedModel: null, sessionId: null, sessionIds: [],
+    }]);
 
     assert.equal(readPewRun({ runId: "missing-run", scanRoots: [root] }), null);
     writeFileSync(join(runDir, "state.json"), JSON.stringify({ id: "different", state: "running" }));
@@ -1493,5 +1514,485 @@ test("E4 candidate: an active WORKING report omitting candidate is not blocked b
     assert.equal(readRecord(repo.dir, "I#288").seq, progress.seq);
   } finally {
     rmSync(repo.dir, { recursive: true, force: true });
+  }
+});
+
+// ORCH-05 slice 3 (E3/E5-lite/E6/E8-guard): agent/session/parent join,
+// depth cap 2 recomputed from records, mailbox budget demoted to advisory,
+// reviewer free fields blocked. F17 role equality is enforced only from the
+// journal-persisted settings stamp (expectedRole pinned at bind); without a
+// stamp the role join fails closed instead of trusting the brief.
+
+test("E3 inv12: a bound report claiming a session no AgentRecord in the run carries is refused and persists nothing", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e3-session-"));
+  try {
+    const sup = supervisorWith(new Map([[RUN_A, pewRun()]]));
+    const bound = sup.bindTask({ dir, run: "r1", task: "I#288", pew_run_id: RUN_A });
+    assert.throws(
+      () => sup.report({ dir, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A, pane: "w1:p2", session: SESSION_B, summary: "forged session", silent: true, nonBlocking: true }),
+      /session .* does not match any agent record|no agent record.*session/i,
+    );
+    assert.equal(readRecord(dir, "I#288").seq, bound.seq);
+    const ok = sup.report({ dir, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A, pane: "w1:p1", session: SESSION_A, summary: "journal session", silent: true, nonBlocking: true });
+    assert.equal(ok.state, "WORKING");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("E3 inv5: an agent record with an unknown parentId is refused at bind and persists nothing", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e3-parent-"));
+  try {
+    const run = pewRun({ agents: [{ id: `${RUN_A}:2`, name: "child", label: "child", state: "running", parentId: "ghost", structuralPath: [], model: null, requestedModel: null, sessionId: SESSION_A, sessionIds: [SESSION_A] }] });
+    const sup = supervisorWith(new Map([[RUN_A, run]]));
+    assert.throws(
+      () => sup.bindTask({ dir, run: "r1", task: "I#288", pew_run_id: RUN_A }),
+      /unknown parent|parentId/,
+    );
+    assert.throws(() => readRecord(dir, "I#288"), /ENOENT/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("E3 inv6: a depth-3 agent (parent chain edges > 1) is refused; a depth-2 child is admitted", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e3-depth-"));
+  try {
+    const agent = (n, parentId) => ({ id: `${RUN_A}:${n}`, name: `a${n}`, label: `a${n}`, state: "running", parentId, structuralPath: [n === 3 ? "lies-about-depth" : "x"], model: null, requestedModel: null, sessionId: n === 1 ? SESSION_A : null, sessionIds: n === 1 ? [SESSION_A] : [] });
+    const deep = pewRun({ agents: [agent(1, null), agent(2, `${RUN_A}:1`), agent(3, `${RUN_A}:2`)] });
+    const supDeep = supervisorWith(new Map([[RUN_A, deep]]));
+    assert.throws(
+      () => supDeep.bindTask({ dir, run: "r1", task: "I#288", pew_run_id: RUN_A }),
+      /depth|parent chain/,
+    );
+    assert.throws(() => readRecord(dir, "I#288"), /ENOENT/);
+    const shallow = pewRun({ agents: [agent(1, null), agent(2, `${RUN_A}:1`)] });
+    const supShallow = supervisorWith(new Map([[RUN_A, shallow]]));
+    const bound = supShallow.bindTask({ dir, run: "r1", task: "I#288", pew_run_id: RUN_A });
+    assert.equal(bound.pew_binding.runId, RUN_A);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("E6 inv7: an exceeded mailbox budget is recorded advisory and never blocks the transition (PEW is sole budget authority)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e6-demotion-"));
+  try {
+    const sup = supervisorWith(new Map([[RUN_A, pewRun({ budget: { tokens: { soft: 100000, hard: 200000 } }, budgetVersion: 2 })]]));
+    sup.bindTask({ dir, run: "r1", task: "I#288", pew_run_id: RUN_A });
+    const reported = sup.report({
+      dir, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A, session: SESSION_A,
+      summary: "over the stale mailbox ceiling", usage: { tokens: 500 }, budget: { tokens: 10 },
+      silent: true, nonBlocking: true,
+    });
+    assert.equal(reported.state, "WORKING");
+    assert.deepEqual(reported.budget_block, { dimension: "tokens", limit: 10, observed: 500 });
+    assert.deepEqual(reported.run_budget, { tokens: 10 });
+    assert.equal(readRecord(dir, "I#288").state, "WORKING");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("E3 inv3: expectedRole pinned at bind is enforced from the journal settings stamp; absent or mismatched stamp fails closed", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e3-role-"));
+  try {
+    const runs = new Map([[RUN_A, pewRun({ agentConfigurations: [{ label: "dev", model: { provider: "p", model: "m", thinking: "high" }, settingsRole: "reviewer" }] })]]);
+    const sup = supervisorWith(runs);
+    const bound = sup.bindTask({ dir, run: "r1", task: "I#288", pew_run_id: RUN_A, expectedRole: "developer" });
+    assert.equal(bound.pew_binding.expectedRole, "developer");
+    assert.throws(
+      () => sup.report({ dir, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A, session: SESSION_A, summary: "stamped reviewer, brief says developer", silent: true, nonBlocking: true }),
+      /role/,
+    );
+    assert.equal(readRecord(dir, "I#288").seq, bound.seq);
+    runs.set(RUN_A, pewRun({ agentConfigurations: [] }));
+    assert.throws(
+      () => sup.report({ dir, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A, session: SESSION_A, summary: "no stamp at all", silent: true, nonBlocking: true }),
+      /role/,
+    );
+    runs.set(RUN_A, pewRun({ agentConfigurations: [{ label: "dev", model: { provider: "p", model: "m", thinking: "high" }, settingsRole: "developer" }] }));
+    const ok = sup.report({ dir, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A, session: SESSION_A, summary: "stamp matches", silent: true, nonBlocking: true });
+    assert.equal(ok.state, "WORKING");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("E5-lite: a requestedModel alias resolving to a different model than the AgentRecord model is refused", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e5-alias-"));
+  try {
+    const agent = { id: `${RUN_A}:1`, name: "dev", label: "dev", state: "running", parentId: null, structuralPath: [], model: { provider: "p", model: "m", thinking: "high" }, requestedModel: "dev-model", sessionId: SESSION_A, sessionIds: [SESSION_A] };
+    const run = pewRun({ agents: [agent], modelAliases: { "dev-model": "other/other-model" } });
+    const sup = supervisorWith(new Map([[RUN_A, run]]));
+    const bound = sup.bindTask({ dir, run: "r1", task: "I#288", pew_run_id: RUN_A });
+    assert.throws(
+      () => sup.report({ dir, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A, session: SESSION_A, summary: "alias contradicts record", silent: true, nonBlocking: true }),
+      /model/,
+    );
+    assert.equal(readRecord(dir, "I#288").seq, bound.seq);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("E8 inv8 allowlist: any review/memory key outside the emitted evidence shape blocks, in every probed spelling, never silently dropped", () => {
+  const expected = { task: "I#288", run: "r1", candidate: "a".repeat(40) };
+  const validReview = () => ({
+    task: expected.task, run: expected.run, candidate: expected.candidate,
+    provider: "gga", status: "PASS", ref: `ref:sha256:${"d".repeat(64)}`,
+    version: "2.10.1", config_digest: "e".repeat(64), output_digest: "f".repeat(64),
+    file_hashes: { "mailbox.mjs": "a".repeat(64) }, deleted_files: [],
+    scope_digest: "b".repeat(64), findings: [],
+  });
+  const validMemory = () => ({
+    task: expected.task, run: expected.run, candidate: expected.candidate,
+    provider: "engram", status: "PERSISTED", ref: "engram:obs-288", receipt: `ref:sha256:${"c".repeat(64)}`,
+  });
+  // Provider-only PASS with only allowlisted fields stands unchanged.
+  assert.equal(validateEvidenceBinding({ ...expected, review: validReview(), memory: validMemory() }, expected).status, "verified");
+  const reviewExtras = [
+    ["reviewerSessionId", { reviewerSessionId: SESSION_B }],
+    ["reviewer_session_id", { reviewer_session_id: SESSION_B }],
+    ["reviewer_session", { reviewer_session: SESSION_B }],
+    ["reviewerAgentId", { reviewerAgentId: `${RUN_A}:9` }],
+    ["reviewer_agent_id", { reviewer_agent_id: `${RUN_A}:9` }],
+    ["reviewerId", { reviewerId: SESSION_B }],
+    ["reviewer_id", { reviewer_id: SESSION_B }],
+    ["reviewerSession", { reviewerSession: SESSION_B }],
+    ["reviewerAgent", { reviewerAgent: `${RUN_A}:9` }],
+    ["sessionId", { sessionId: SESSION_B }],
+    ["session_id", { session_id: SESSION_B }],
+    ["agentId", { agentId: `${RUN_A}:9` }],
+    ["reviewer object", { reviewer: { sessionId: SESSION_B } }],
+    ["reviewer nested session", { reviewer: { session: { sessionId: SESSION_B } } }],
+    ["unknown free field", { attestedBy: "someone" }],
+  ];
+  for (const [label, extra] of reviewExtras) {
+    const result = validateEvidenceBinding({ ...expected, review: { ...validReview(), ...extra }, memory: validMemory() }, expected);
+    assert.equal(result.status, "blocked", `review ${label} must block`);
+    assert.match(result.reason, /allowlist/);
+  }
+  const memoryExtras = [
+    ["reviewerSessionId", { reviewerSessionId: SESSION_B }],
+    ["reviewer_session", { reviewer_session: SESSION_B }],
+    ["sessionId", { sessionId: SESSION_B }],
+    ["reviewer object", { reviewer: { sessionId: SESSION_B } }],
+    ["unknown free field", { writtenBy: "someone" }],
+  ];
+  for (const [label, extra] of memoryExtras) {
+    const result = validateEvidenceBinding({ ...expected, review: validReview(), memory: { ...validMemory(), ...extra } }, expected);
+    assert.equal(result.status, "blocked", `memory ${label} must block`);
+    assert.match(result.reason, /allowlist/);
+  }
+  const nestedFinding = validateEvidenceBinding({
+    ...expected,
+    review: { ...validReview(), findings: [{ path: "mailbox.mjs", start_line: 1, end_line: 1, snippet: "x", reviewerSessionId: SESSION_B }] },
+    memory: validMemory(),
+  }, expected);
+  assert.equal(nestedFinding.status, "blocked");
+  assert.match(nestedFinding.reason, /allowlist/);
+  const nestedDeletion = validateEvidenceBinding({
+    ...expected,
+    review: { ...validReview(), deleted_files: [{ path: "old.mjs", diff_hash: "a".repeat(64), sessionId: SESSION_B }] },
+    memory: validMemory(),
+  }, expected);
+  assert.equal(nestedDeletion.status, "blocked");
+  assert.match(nestedDeletion.reason, /allowlist/);
+});
+
+test("E6 inv7 B3: bind refuses a run with no typed PEW budget or no budgetVersion and persists nothing", () => {
+  const cases = [
+    ["budget null", { budget: null }],
+    ["budgetVersion null", { budgetVersion: null }],
+    ["budget empty", { budget: {} }],
+    ["budget untyped scalar", { budget: { tokens: 1000 } }],
+    ["budget unknown dimension", { budget: { widgets: { hard: 1 } } }],
+    ["budget dimension without soft/hard", { budget: { tokens: {} } }],
+    ["budgetVersion string '1'", { budgetVersion: "1" }],
+    ["budgetVersion string 'v9-x'", { budgetVersion: "v9-x" }],
+    ["budgetVersion string whitespace", { budgetVersion: " 1 " }],
+    ["budgetVersion zero", { budgetVersion: 0 }],
+    ["budgetVersion negative", { budgetVersion: -1 }],
+    ["budgetVersion NaN", { budgetVersion: Number.NaN }],
+    ["budgetVersion Infinity", { budgetVersion: Number.POSITIVE_INFINITY }],
+  ];
+  for (const [label, overrides] of cases) {
+    const dir = mkdtempSync(join(tmpdir(), "orch-e3-budget-bind-"));
+    try {
+      const sup = supervisorWith(new Map([[RUN_A, pewRun(overrides)]]));
+      assert.throws(
+        () => sup.bindTask({ dir, run: "r1", task: "I#288", pew_run_id: RUN_A }),
+        /typed budget/,
+        label,
+      );
+      assert.throws(() => readRecord(dir, "I#288"), /ENOENT/, label);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test("E3 inv3 B4: bind without a caller pin pins expectedRole from the journal stamp; later stamp drift is refused", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e3-autopin-"));
+  try {
+    const config = (role) => [{ label: "dev", model: { provider: "p", model: "m", thinking: "high" }, settingsRole: role }];
+    const runs = new Map([[RUN_A, pewRun({ agentConfigurations: config("developer") })]]);
+    const sup = supervisorWith(runs);
+    const bound = sup.bindTask({ dir, run: "r1", task: "I#288", pew_run_id: RUN_A });
+    assert.equal(bound.pew_binding.expectedRole, "developer");
+    runs.set(RUN_A, pewRun({ agentConfigurations: config("reviewer") }));
+    assert.throws(
+      () => sup.report({ dir, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A, session: SESSION_A, summary: "journal stamp drifted after bind", silent: true, nonBlocking: true }),
+      /role/,
+    );
+    assert.equal(readRecord(dir, "I#288").seq, bound.seq);
+    runs.set(RUN_A, pewRun({ agentConfigurations: config("developer") }));
+    const ok = sup.report({ dir, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A, session: SESSION_A, summary: "stamp still matches bind-time pin", silent: true, nonBlocking: true });
+    assert.equal(ok.state, "WORKING");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("E3 inv3 B4: the journal-stamp pin uses the claimed agentId at bind; absent stamp leaves no pin and no role check", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e3-autopin-agent-"));
+  try {
+    const other = { id: `${RUN_A}:2`, name: "rev", label: "rev", state: "running", parentId: null, structuralPath: [], model: null, requestedModel: null, sessionId: SESSION_B, sessionIds: [SESSION_B] };
+    const run = pewRun({
+      agents: [pewRun().agents[0], other],
+      agentConfigurations: [
+        { label: "dev", model: null, settingsRole: "developer" },
+        { label: "rev", model: null, settingsRole: "reviewer" },
+      ],
+    });
+    const sup = supervisorWith(new Map([[RUN_A, run]]));
+    const bound = sup.bindTask({ dir, run: "r1", task: "I#288", pew_run_id: RUN_A, expectedAgentId: other.id });
+    assert.equal(bound.pew_binding.expectedRole, "reviewer");
+    const ok = sup.report({ dir, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A, session: SESSION_B, summary: "claimed agent stamp matches", silent: true, nonBlocking: true });
+    assert.equal(ok.state, "WORKING");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  const dir2 = mkdtempSync(join(tmpdir(), "orch-e3-autopin-absent-"));
+  try {
+    const sup = supervisorWith(new Map([[RUN_A, pewRun({ agentConfigurations: [] })]]));
+    const bound = sup.bindTask({ dir: dir2, run: "r1", task: "I#288", pew_run_id: RUN_A });
+    assert.equal(bound.pew_binding.expectedRole, undefined);
+    assert.equal(bound.pew_binding.rolePinPending, undefined);
+    const ok = sup.report({ dir: dir2, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A, session: SESSION_A, summary: "pre-stamp run: recorded residual, no role check", silent: true, nonBlocking: true });
+    assert.equal(ok.state, "WORKING");
+  } finally {
+    rmSync(dir2, { recursive: true, force: true });
+  }
+});
+
+test("E3 inv3 B4 deferred: bind without session/agentId over two stamped agents records rolePinPending; first session report pins that agent's stamp and later tamper is refused", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e3-deferred-pin-"));
+  try {
+    const devAgent = pewRun().agents[0];
+    const revAgent = { id: `${RUN_A}:2`, name: "rev", label: "rev", state: "running", parentId: null, structuralPath: [], model: null, requestedModel: null, sessionId: SESSION_B, sessionIds: [SESSION_B] };
+    const agents = [devAgent, revAgent];
+    const configs = (revRole) => [
+      { label: "dev", model: null, settingsRole: "developer" },
+      { label: "rev", model: null, settingsRole: revRole },
+    ];
+    const runs = new Map([[RUN_A, pewRun({ agents, agentConfigurations: configs("reviewer") })]]);
+    const sup = supervisorWith(runs);
+    const bound = sup.bindTask({ dir, run: "r1", task: "I#288", pew_run_id: RUN_A });
+    assert.equal(bound.pew_binding.expectedRole, undefined);
+    assert.equal(bound.pew_binding.rolePinPending, true);
+    // A report without a claimed session cannot select the agent: the
+    // pin stays pending and no role check runs yet.
+    const anonymous = sup.report({ dir, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A, summary: "no session yet", silent: true, nonBlocking: true });
+    assert.equal(anonymous.state, "WORKING");
+    assert.equal(anonymous.pew_binding.rolePinPending, true);
+    assert.equal(anonymous.pew_binding.expectedRole, undefined);
+    // The first report carrying the reviewer session pins reviewer.
+    const pinned = sup.report({ dir, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A, session: SESSION_B, summary: "reviewer session", silent: true, nonBlocking: true });
+    assert.equal(pinned.state, "WORKING");
+    assert.equal(pinned.pew_binding.expectedRole, "reviewer");
+    assert.equal(pinned.pew_binding.rolePinPending, undefined);
+    assert.equal(readRecord(dir, "I#288").pew_binding.expectedRole, "reviewer");
+    // Tampering the journal stamp after the pin mismatches -> refused,
+    // and the persisted seq does not move.
+    runs.set(RUN_A, pewRun({ agents, agentConfigurations: configs("developer") }));
+    assert.throws(
+      () => sup.report({ dir, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A, session: SESSION_B, summary: "stamp tampered after pin", silent: true, nonBlocking: true }),
+      /role stamp mismatch/,
+    );
+    assert.equal(readRecord(dir, "I#288").seq, pinned.seq);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("E3 inv3 B4 deferred: duplicate same-label agents with different stamps are disambiguated by the session-selected agent", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e3-deferred-duplicate-"));
+  try {
+    const model = (m) => ({ provider: "p", model: m, thinking: "high" });
+    const agentA = { id: `${RUN_A}:1`, name: "dev", label: "dev", state: "running", parentId: null, structuralPath: [], model: model("m1"), requestedModel: null, sessionId: SESSION_A, sessionIds: [SESSION_A] };
+    const agentB = { ...agentA, id: `${RUN_A}:2`, sessionId: SESSION_B, sessionIds: [SESSION_B], model: model("m2") };
+    const run = pewRun({
+      agents: [agentA, agentB],
+      agentConfigurations: [
+        { label: "dev", model: model("m1"), settingsRole: "developer" },
+        { label: "dev", model: model("m2"), settingsRole: "reviewer" },
+      ],
+    });
+    const sup = supervisorWith(new Map([[RUN_A, run]]));
+    const bound = sup.bindTask({ dir, run: "r1", task: "I#288", pew_run_id: RUN_A });
+    assert.equal(bound.pew_binding.rolePinPending, true);
+    assert.equal(bound.pew_binding.expectedRole, undefined);
+    // Session B selects agentB, whose same-label stamp is reviewer.
+    const pinned = sup.report({ dir, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A, session: SESSION_B, summary: "second same-label agent", silent: true, nonBlocking: true });
+    assert.equal(pinned.state, "WORKING");
+    assert.equal(pinned.pew_binding.expectedRole, "reviewer");
+    assert.equal(pinned.pew_binding.rolePinPending, undefined);
+    // Session A selects the developer-stamped agent: mismatch, refused.
+    assert.throws(
+      () => sup.report({ dir, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A, session: SESSION_A, summary: "wrong same-label agent", silent: true, nonBlocking: true }),
+      /role stamp mismatch/,
+    );
+    assert.equal(readRecord(dir, "I#288").seq, pinned.seq);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("E3 inv3 B4 deferred: selected agent unstamped with no caller pin is admitted and clears rolePinPending (pre-stamp residual)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e3-deferred-unstamped-"));
+  try {
+    const devAgent = pewRun().agents[0];
+    const revAgent = { id: `${RUN_A}:2`, name: "rev", label: "rev", state: "running", parentId: null, structuralPath: [], model: null, requestedModel: null, sessionId: SESSION_B, sessionIds: [SESSION_B] };
+    const run = pewRun({
+      agents: [devAgent, revAgent],
+      agentConfigurations: [{ label: "dev", model: null, settingsRole: "developer" }],
+    });
+    const sup = supervisorWith(new Map([[RUN_A, run]]));
+    const bound = sup.bindTask({ dir, run: "r1", task: "I#288", pew_run_id: RUN_A });
+    assert.equal(bound.pew_binding.rolePinPending, true);
+    const admitted = sup.report({ dir, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A, session: SESSION_B, summary: "selected agent has no stamp", silent: true, nonBlocking: true });
+    assert.equal(admitted.state, "WORKING");
+    assert.equal(admitted.pew_binding.expectedRole, undefined);
+    assert.equal(admitted.pew_binding.rolePinPending, undefined);
+    const saved = readRecord(dir, "I#288");
+    assert.equal(saved.pew_binding.rolePinPending, undefined);
+    assert.equal(saved.pew_binding.expectedRole, undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("E3 inv3 B4 deferred: an ask carrying the session pins the selected agent's stamp; a tampered reply is refused", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e3-deferred-ask-"));
+  try {
+    const devAgent = pewRun().agents[0];
+    const revAgent = { id: `${RUN_A}:2`, name: "rev", label: "rev", state: "running", parentId: null, structuralPath: [], model: null, requestedModel: null, sessionId: SESSION_B, sessionIds: [SESSION_B] };
+    const agents = [devAgent, revAgent];
+    const configs = (revRole) => [
+      { label: "dev", model: null, settingsRole: "developer" },
+      { label: "rev", model: null, settingsRole: revRole },
+    ];
+    const runs = new Map([[RUN_A, pewRun({ agents, agentConfigurations: configs("reviewer") })]]);
+    const sup = supervisorWith(runs);
+    const bound = sup.bindTask({ dir, run: "r1", task: "I#288", pew_run_id: RUN_A });
+    assert.equal(bound.pew_binding.rolePinPending, true);
+    const asked = sup.ask({ dir, run: "r1", task: "I#288", question: "which stamp?", pew_run_id: RUN_A, session: SESSION_B, silent: true, nonBlocking: true });
+    assert.equal(asked.pew_binding.expectedRole, "reviewer");
+    assert.equal(asked.pew_binding.rolePinPending, undefined);
+    assert.equal(readRecord(dir, "I#288").pew_binding.expectedRole, "reviewer");
+    runs.set(RUN_A, pewRun({ agents, agentConfigurations: configs("developer") }));
+    assert.throws(
+      () => sup.reply({ dir, run: "r1", task: "I#288", question_id: asked.pending_ask.message_id, answer: "tampered", pew_run_id: RUN_A, session: SESSION_B, silent: true, nonBlocking: true }),
+      /role stamp mismatch/,
+    );
+    assert.equal(readRecord(dir, "I#288").seq, asked.seq);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("reader: state agents expose parent/session/model join fields, snapshot exposes budget/aliases/configurations, malformed snapshot reads empty", () => {
+  const root = mkdtempSync(join(tmpdir(), "orch-reader-"));
+  try {
+    const runDirPath = join(root, "projects", "slug", "sessions", "sess", "runs", RUN_A);
+    mkdirSync(runDirPath, { recursive: true });
+    writeFileSync(join(runDirPath, "state.json"), JSON.stringify({
+      id: RUN_A, state: "running", parentRunId: null, retry: null, cwd: "/repo", sessionId: null,
+      budget: { tokens: { soft: 1, hard: 2 } }, budgetVersion: 3,
+      agents: [{
+        id: `${RUN_A}:1`, name: "dev", label: "dev", state: "running", parentId: null, structuralPath: [],
+        model: { provider: "p", model: "m", thinking: "high" }, requestedModel: "dev-model",
+        attempts: 1,
+        attemptDetails: [{ attempt: 1, session: { sessionId: SESSION_A } }],
+      }],
+      worktrees: [],
+    }));
+    writeFileSync(join(runDirPath, "summary.json"), JSON.stringify({ agents: [{ id: "summary-only", name: "x", state: "running", attempts: 1 }] }));
+    writeFileSync(join(runDirPath, "snapshot.json"), JSON.stringify({
+      budget: { tokens: { soft: 1, hard: 2 } },
+      modelAliases: { "dev-model": "p/m" },
+      agentConfigurations: {
+        "agent/callsite%3A1/occurrence%3A1": {
+          label: "dev",
+          model: { provider: "p", model: "m", thinking: "high" },
+          settings: { "pi-herdr-orchestrator": { role: "developer" }, herdr: {} },
+        },
+      },
+    }));
+    const record = readPewRun({ runId: RUN_A, scanRoots: [root] });
+    assert.equal(record.agents.length, 1);
+    assert.equal(record.agents[0].id, `${RUN_A}:1`);
+    assert.equal(record.agents[0].sessionId, SESSION_A);
+    assert.deepEqual(record.agents[0].sessionIds, [SESSION_A]);
+    assert.equal(record.agents[0].parentId, null);
+    assert.equal(record.agents[0].requestedModel, "dev-model");
+    assert.deepEqual(record.agents[0].model, { provider: "p", model: "m", thinking: "high" });
+    assert.deepEqual(record.budget, { tokens: { soft: 1, hard: 2 } });
+    assert.equal(record.budgetVersion, 3);
+    assert.deepEqual(record.modelAliases, { "dev-model": "p/m" });
+    assert.equal(record.agentConfigurations.length, 1);
+    assert.equal(record.agentConfigurations[0].settingsRole, "developer");
+    assert.equal(record.agentConfigurations[0].label, "dev");
+    writeFileSync(join(runDirPath, "snapshot.json"), "{not json");
+    const degraded = readPewRun({ runId: RUN_A, scanRoots: [root] });
+    assert.deepEqual(degraded.agentConfigurations, []);
+    assert.deepEqual(degraded.modelAliases, {});
+    // B1: a caller-claimed pi-ext-roles settings entry is not a stamp.
+    writeFileSync(join(runDirPath, "snapshot.json"), JSON.stringify({
+      budget: { tokens: { soft: 1, hard: 2 } },
+      modelAliases: {},
+      agentConfigurations: {
+        "agent/callsite%3A1/occurrence%3A1": {
+          label: "dev",
+          model: { provider: "p", model: "m", thinking: "high" },
+          settings: { "pi-ext-roles": { role: "developer" } },
+        },
+      },
+    }));
+    const claimedOnly = readPewRun({ runId: RUN_A, scanRoots: [root] });
+    assert.equal(claimedOnly.agentConfigurations.length, 1);
+    assert.equal(claimedOnly.agentConfigurations[0].settingsRole, null);
+    // B1 end-to-end: snapshot carries only a pi-ext-roles claim and the
+    // supervisor pinned expectedRole developer at bind -> REFUSED,
+    // because the supervisor stamp is absent, not because it mismatches.
+    const dir = mkdtempSync(join(tmpdir(), "orch-e3-claimed-role-"));
+    try {
+      const sup = createMailboxSupervisor({
+        providerVerifier: () => ({ status: "verified" }),
+        pewRunReader: ({ runId }) => readPewRun({ runId, scanRoots: [root] }),
+      });
+      const bound = sup.bindTask({ dir, run: "r1", task: "I#288", pew_run_id: RUN_A, expectedRole: "developer" });
+      assert.throws(
+        () => sup.report({ dir, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A, session: SESSION_A, summary: "pi-ext-roles claim is not a stamp", silent: true, nonBlocking: true }),
+        /role/,
+      );
+      assert.equal(readRecord(dir, "I#288").seq, bound.seq);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

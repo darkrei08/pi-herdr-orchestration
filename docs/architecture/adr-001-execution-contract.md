@@ -404,6 +404,73 @@ worktree HEAD/branch. Residuals, explicitly not closed by this slice: unbound le
 checks; `pr-follow` still passes the PEW runId as the mailbox `run` namespace (F4); a pane-only
 identity change on an unbound active task is still admitted.
 
+ORCH-05 slice 3 (#288) implements E3/E5-lite/E6-demotion/E8-guard: the journal reader
+(`pew-run-reader.mjs`) exposes state-agent `parentId`/`structuralPath`/`label`/`model`/
+`requestedModel`/attempt `sessionId`s plus run `budget`/`budgetVersion` and snapshot
+`modelAliases`/`agentConfigurations{label,model,settingsRole}` (role extracted only, per the
+no-payload rule, and only from the supervisor stamp namespace
+`settings["pi-herdr-orchestrator"].role` — a caller-claimed
+`settings["pi-ext-roles"].role` entry is a claim, not a stamp, and reads
+absent; malformed/absent snapshot reads empty, never a pass). Admission (report,
+ask/reply, bind) recomputes the agent graph from records when a binding exists or on terminal
+reports — every `parentId` must exist in-run, acyclic, depth edges <= 1 (root depth 1, child
+depth 2; `structuralPath` is script nesting, never depth) — a supplied reporter session must
+match an AgentRecord attempt session in the claimed run, and `expectedRole`/`expectedAgentId`
+pinned by the supervisor at `bindTask` are enforced against that matched record.
+When the supervisor pins no `expectedRole`, `bindTask` pins it from the bound
+agent's journal settings stamp (selected by claimed `expectedAgentId`, else
+claimed session, else a sole agent record) so later reports are checked
+against the bind-time journal; an absent stamp records the residual and
+imposes no role check, while a caller-pinned role still fails closed on an
+absent stamp. When bind cannot select an agent (no claimed session/`expectedAgentId`
+over zero or multiple agent records), the binding records `rolePinPending: true`
+instead of silently leaving the role unset: at the first report or interaction
+carrying a claimed session, the agent is selected through the E3 session join,
+`expectedRole` is pinned from that agent's stamp (only the
+`pi-herdr-orchestrator` namespace; duplicate same-label configurations with
+different stamps disambiguate through the selected agent's record model) into
+the stamped binding, and a caller-pinned role is still checked fail-closed
+(mismatch or absent stamp refuses). If the selected agent has no stamp and no
+caller pin, `rolePinPending` is cleared with no role check — the declared
+pre-stamp residual, reached via the binding state. Stamp tampering after the
+pin (at bind or deferred) mismatches the pinned role and is refused. The mailbox
+budget ceiling is demoted to an advisory recorded echo (`run_budget`/`budget_block`): it no
+longer drives any state transition, so a PEW-raised budget (`workflow_resume`/
+`budget_exhausted`, same runId) can never be vetoed by a stale mailbox ceiling. E5 is
+contradiction-only (requested alias target vs record model, matched configuration model vs
+record model); strict alias equality is deferred (`requestedModel` is usually absent and
+config-to-agent exact join is impossible from state+snapshot alone). E8 is an allowlist guard: `validateEvidenceBinding` rejects any key
+outside the fields `evidencePart` emits, on the review and memory objects
+and recursively in nested objects (a nested reviewer object, a free
+identity field in any spelling, extra finding/deletion keys) — BLOCKED,
+never silently dropped; provider-only evidence carrying only allowlisted
+fields still stands on the supervisor rerun. Full distinct-reviewer
+enforcement remains deferred because no reviewer-report link field
+exists yet. Typed-budget-at-bind is now enforced (invariant 7):
+`bindTask` refuses fail-closed, persisting nothing, when the journal
+record's `budget` is missing/untyped or `budgetVersion` is not a finite number
+>= 1 (strings such as `"1"` or `"v9-x"`, zero, negatives, NaN and Infinity are
+refused). A
+probe of 2230 local journal `state.json` records found a typed budget
+in 3, `budgetVersion` in 2165, and both in only 3 — default launches
+genuinely record `budget: null` — so this is a real migration effect:
+bound launches must now supply a typed PEW budget at launch (the
+in-repo dispatch templates and `pr-follow` launch rule were updated
+accordingly; test fixtures carry a typed budget by default), and
+unbudgeted default launches are refused at bind until ORCH-04 templates
+always pass one. The mailbox ceiling stays an advisory echo and never
+substitutes for the typed PEW budget. F17:
+the one-run probe DISPROVED any role stamp in existing runs (no role key in 300 recent
+snapshots) while PROVING the persistence channel (preparation-hook settings round-trip
+through `snapshot.json` verbatim); slice 3 therefore adds a local post-roles preparation
+hook (`extensions/role-stamp.mjs`, priority 20, stamps `settings["pi-herdr-orchestrator"] =
+{role}` only when the roles hook resolved the role first, never trusting declared `source`).
+Residual UNVERIFIED: role equality for runs launched before this hook (and any run without
+the stamp) remains a claim — with `expectedRole` pinned, admission fails closed on the
+absent stamp rather than trusting the brief; the upstream PEW `AgentRecord.role` fallback
+is still unbuilt. Unbound legacy progress reports keep pre-slice behaviour except the
+existing session-conflict/FAILED checks (pr-follow preservation).
+
 Each invariant -> the concrete negative test that proves it (mutation-style: tamper exactly one
 join, expect BLOCKED/FAILED/refusal, never READY):
 
@@ -411,12 +478,12 @@ join, expect BLOCKED/FAILED/refusal, never READY):
 |---|---|
 | 1 one active execution | Launch a second run for a task with a live run -> admission refused |
 | 2 attempts explicit | Three-level checks: agent retry stays in-run; `workflow_resume` keeps runId with raised PEW budget; run retry without `sourceRunId`/`parentRunId` lineage -> join refused |
-| 3 role applied | Brief names `developer`, hook resolves another/none (or local stamp absent/mismatched after the F17 probe) -> BLOCKED |
+| 3 role applied | Brief names `developer`, hook resolves another/none (or local stamp absent/mismatched after the F17 probe; a caller-claimed `pi-ext-roles` settings entry is not a stamp) -> BLOCKED; no caller pin but a journal stamp at bind -> bind-time stamp pinned and later drift BLOCKED, absent stamp -> recorded residual, no check; bind cannot select an agent -> `rolePinPending` recorded, first session report/interaction pins the selected agent's stamp (same-label duplicates disambiguated by session selection), selected agent unstamped -> pin cleared, no check, stamp tampered after the pin -> BLOCKED |
 | 4 worktree ownership | Report `branch` of a worktree owned by another task -> BLOCKED |
 | 5 parent-child | Agent record with unknown `parentId` -> refused (PEW `UNKNOWN_AGENT` exists) |
-| 6 depth cap 2 | Spawn depth-3 agent (depth computed at verification from `structuralPath` chain, env hint lying, no stored depth claim) -> refused |
-| 7 budget admission | Launch with no typed PEW budget -> refused at admission; PEW-raised budget via `workflow_resume` is never vetoed by the mailbox echo ceiling; mailbox override of budget -> refused (PEW approval only) |
-| 8 distinct reviewer | Agent-reviewer path: reviewer session == developer session, or reviewer identity asserted only as a free field in the developer's binding without an E3-joined reviewer report -> PASS void, BLOCKED. Provider-only path: mailbox provider rerun receipt verifies with no second agent -> PASS stands |
+| 6 depth cap 2 | Spawn depth-3 agent (depth recomputed at verification from the `parentId` chain only — root depth 1, child depth 2, grandchild refused; `structuralPath` is script nesting and never depth, env hint lying, no stored depth claim) -> refused |
+| 7 budget admission | Launch with no typed PEW budget -> refused at `bindTask` fail-closed, nothing persisted (missing/untyped `budget` or `budgetVersion` not a finite number >= 1, e.g. `"1"`/`"v9-x"`, in the journal record); PEW-raised budget via `workflow_resume` is never vetoed by the mailbox echo ceiling; mailbox override of budget -> refused (PEW approval only) |
+| 8 distinct reviewer | Agent-reviewer path: reviewer session == developer session, or any key outside the evidence allowlist on review/memory (reviewer identity in any spelling or nesting) in the developer's binding without an E3-joined reviewer report -> PASS void, BLOCKED. Provider-only path: mailbox provider rerun receipt verifies with no second agent -> PASS stands |
 | 9 review bound to candidate | Replay PASS attestation against a different commit -> `verifyBindingChain` blocked |
 | 10 review invalidation | Push new commit after PASS, report READY with old binding -> BLOCKED, checks cleared |
 | 11 terminality | Kill agent after `agent_end`, before settle -> FAILED/BLOCKED, never READY |

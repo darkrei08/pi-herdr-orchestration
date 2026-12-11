@@ -105,6 +105,16 @@ const REVIEW_PROVIDERS = new Set(["gga", "gentle"]);
 const REVIEW_STATUSES = new Set(["PASS", "FAIL", "BLOCKED", "NOT RUN", "UNVERIFIED"]);
 const MEMORY_STATUSES = new Set(["PERSISTED", "BLOCKED", "NOT RUN", "UNVERIFIED"]);
 const REVIEW_REF = /^ref:sha256:[0-9a-f]{64}$/;
+// E8 guard (invariant 8): the review/memory objects in a developer
+// evidence binding may carry ONLY the fields evidencePart emits (the
+// allowlist below). Any other key at any nesting level — reviewer
+// identity in any spelling, a nested reviewer object, a free session
+// field — is unverifiable (no reviewer-report link exists yet) and
+// BLOCKS instead of being silently dropped by evidencePart.
+// Provider-only evidence carrying only allowlisted fields is unaffected.
+const EVIDENCE_PART_FIELDS = ["task", "run", "candidate", "provider", "status", "ref", "receipt", "reason", "version", "config_digest", "output_digest", "file_hashes", "deleted_files", "scope_digest", "findings"];
+const DELETED_FILE_FIELDS = new Set(["path", "diff_hash"]);
+const FINDING_FIELDS = new Set(["path", "start_line", "end_line", "snippet"]);
 const ENGRAM_REF = /^engram:[A-Za-z0-9._:-]+$/;
 
 function isPresent(value) {
@@ -153,10 +163,56 @@ const identityText = (identity) => JSON.stringify(identity ?? {});
 function evidencePart(source) {
   if (!source || typeof source !== "object") return undefined;
   const part = {};
-  for (const field of ["task", "run", "candidate", "provider", "status", "ref", "receipt", "reason", "version", "config_digest", "output_digest", "file_hashes", "deleted_files", "scope_digest", "findings"]) {
+  for (const field of EVIDENCE_PART_FIELDS) {
     if (isPresent(source[field])) part[field] = source[field];
   }
   return Object.keys(part).length ? part : undefined;
+}
+
+const NO_NESTED_EVIDENCE_FIELDS = new Set();
+
+// Allowlist walk (E8): returns the first key path outside the emitted
+// evidence shape, or null. file_hashes keys are paths (their values must
+// be scalars), deleted_files/findings items have their own small
+// allowlists, and any other nested object may carry no keys at all — so
+// a nested reviewer object or a free identity field in any spelling
+// blocks here instead of being dropped downstream.
+function findDisallowedEvidenceKey(value, allowed, path) {
+  if (!value || typeof value !== "object") return null;
+  if (Array.isArray(value)) {
+    for (const [index, item] of value.entries()) {
+      const hit = findDisallowedEvidenceKey(item, allowed, `${path}[${index}]`);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  for (const key of Object.keys(value)) {
+    if (!allowed.has(key)) return `${path}.${key}`;
+    const child = value[key];
+    const childPath = `${path}.${key}`;
+    let hit = null;
+    if (key === "file_hashes" && child && typeof child === "object" && !Array.isArray(child)) {
+      for (const [entry, entryValue] of Object.entries(child)) {
+        hit = findDisallowedEvidenceKey(entryValue, NO_NESTED_EVIDENCE_FIELDS, `${childPath}.${entry}`);
+        if (hit) return hit;
+      }
+      continue;
+    } else if (key === "deleted_files") {
+      hit = findDisallowedEvidenceKey(child, DELETED_FILE_FIELDS, childPath);
+    } else if (key === "findings") {
+      hit = findDisallowedEvidenceKey(child, FINDING_FIELDS, childPath);
+    } else {
+      hit = findDisallowedEvidenceKey(child, NO_NESTED_EVIDENCE_FIELDS, childPath);
+    }
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function evidenceAllowlistViolation(source, label) {
+  const hit = findDisallowedEvidenceKey(source, new Set(EVIDENCE_PART_FIELDS), label);
+  if (!hit) return null;
+  return `${hit} is outside the evidence allowlist; reviewer or free identity fields in the developer evidence binding are unverifiable without an E3-joined reviewer report and block instead of being silently dropped`;
 }
 
 function evidenceBindingRecord(binding, result, providerVerification) {
@@ -185,6 +241,10 @@ export function validateEvidenceBinding(binding, expected) {
   if (!review || typeof review !== "object" || !memory || typeof memory !== "object") {
     return { status: "unverified", reason: "review or memory evidence is unavailable" };
   }
+  const reviewAllowlistViolation = evidenceAllowlistViolation(review, "review");
+  if (reviewAllowlistViolation) return { status: "blocked", reason: reviewAllowlistViolation };
+  const memoryAllowlistViolation = evidenceAllowlistViolation(memory, "memory");
+  if (memoryAllowlistViolation) return { status: "blocked", reason: memoryAllowlistViolation };
   const reviewMismatch = identityMismatch(review, expected, "review evidence");
   if (reviewMismatch) return { status: "blocked", reason: reviewMismatch };
   if (!REVIEW_PROVIDERS.has(review.provider) || !REVIEW_STATUSES.has(review.status)) {
@@ -623,7 +683,7 @@ export function sameWorktreePath(left, right) {
   return normalizeWorktreePath(left) === normalizeWorktreePath(right);
 }
 
-function bindingFromRecord(record, { branch = null, worktreePath = null } = {}) {
+function bindingFromRecord(record, { branch = null, worktreePath = null, expectedRole = null, expectedAgentId = null, rolePinPending = false } = {}) {
   const worktree = record.worktrees?.find((item) => branch && item.branch === branch)
     ?? record.worktrees?.find((item) => worktreePath && sameWorktreePath(item.path, worktreePath))
     ?? record.worktrees?.[0]
@@ -636,6 +696,9 @@ function bindingFromRecord(record, { branch = null, worktreePath = null } = {}) 
     branch: branch ?? worktree?.branch ?? null,
     worktreePath: worktreePath ?? worktree?.path ?? null,
     owner: worktree?.owner ?? null,
+    ...(expectedRole ? { expectedRole } : {}),
+    ...(expectedAgentId ? { expectedAgentId } : {}),
+    ...(rolePinPending ? { rolePinPending: true } : {}),
   };
 }
 
@@ -669,8 +732,13 @@ function successorBinding(record, bound) {
   const owned = record.worktrees?.find((item) => bound?.branch && item.branch === bound.branch)
     ?? record.worktrees?.find((item) => bound?.worktreePath && sameWorktreePath(item.path, bound.worktreePath))
     ?? null;
-  if (owned) return bindingFromRecord(record, { branch: owned.branch ?? bound.branch, worktreePath: owned.path ?? bound.worktreePath });
-  return bindingFromRecord(record, {});
+  const expected = {
+    expectedRole: bound?.expectedRole ?? null,
+    expectedAgentId: bound?.expectedAgentId ?? null,
+    rolePinPending: Boolean(bound?.rolePinPending && !bound?.expectedRole),
+  };
+  if (owned) return bindingFromRecord(record, { branch: owned.branch ?? bound.branch, worktreePath: owned.path ?? bound.worktreePath, ...expected });
+  return bindingFromRecord(record, { ...expected });
 }
 
 function boundRunIsTerminal(reader, binding) {
@@ -861,6 +929,236 @@ function scanSiblings({ task, dir, file, reader, effectiveClaimed, claimedRecord
   return siblingStamp;
 }
 
+// E3 agent join (invariants 3/5/6/12), recomputed from journal records at
+// admission — never from a stored depth claim or the reporter's say-so.
+// Depth is parentId-chain edges only (root depth 1, child depth 2):
+// structuralPath counts script-call nesting, not agent spawning, so it
+// must not be used here. Role equality is read only from the persisted
+// settings stamp in snapshot agentConfigurations (F17 local stamp);
+// without a stamp the join fails closed when expectedRole is pinned.
+function recordAgents(record) {
+  return Array.isArray(record?.agents) ? record.agents : [];
+}
+
+function agentSessionIdsOf(agent) {
+  const ids = [];
+  const push = (value) => { if (typeof value === "string" && value && !ids.includes(value)) ids.push(value); };
+  for (const id of Array.isArray(agent?.sessionIds) ? agent.sessionIds : []) push(id);
+  push(agent?.sessionId);
+  for (const attempt of Array.isArray(agent?.attempts) ? agent.attempts : []) {
+    push(attempt?.session?.sessionId ?? attempt?.sessionId);
+  }
+  return ids;
+}
+
+function assertAgentGraph(record) {
+  const agents = recordAgents(record);
+  const byId = new Map(agents.filter((agent) => typeof agent?.id === "string").map((agent) => [agent.id, agent]));
+  for (const agent of agents) {
+    let cursor = agent;
+    let edges = 0;
+    const seen = new Set(typeof agent?.id === "string" ? [agent.id] : []);
+    while (typeof cursor?.parentId === "string" && cursor.parentId) {
+      const parent = byId.get(cursor.parentId);
+      if (!parent) {
+        throw new Error(`PEW agent ${agent.id ?? "(no id)"} in run ${record.id} has unknown parent ${cursor.parentId} (parentId not present in the run); refused`);
+      }
+      if (seen.has(parent.id)) {
+        throw new Error(`PEW agent ${agent.id} in run ${record.id} has a cyclic parentId chain at ${parent.id}; refused`);
+      }
+      seen.add(parent.id);
+      edges += 1;
+      if (edges > 1) {
+        throw new Error(`PEW agent ${agent.id} in run ${record.id} exceeds the depth cap 2 from the parentId chain (depth ${edges + 1}); refused`);
+      }
+      cursor = parent;
+    }
+  }
+}
+
+// Invariant 7 (ADR-001): a bound run must carry a typed PEW budget in
+// its journal record — WorkflowBudget dimensions (tokens, costUsd,
+// durationMs, agentLaunches) each {soft, hard} — plus a budgetVersion.
+// PEW stays the sole budget authority; this gate only refuses to bind a
+// run the journal cannot prove was launched under a typed budget. The
+// mailbox run_budget echo is not a substitute and is never consulted.
+const PEW_BUDGET_DIMENSIONS = new Set(["tokens", "costUsd", "durationMs", "agentLaunches"]);
+
+function assertTypedPewBudget(record) {
+  const budget = record?.budget;
+  const entries = budget && typeof budget === "object" && !Array.isArray(budget) ? Object.entries(budget) : [];
+  const typed = entries.length > 0 && entries.every(([dimension, limits]) => (
+    PEW_BUDGET_DIMENSIONS.has(dimension)
+    && limits && typeof limits === "object" && !Array.isArray(limits)
+    && Object.keys(limits).every((key) => key === "soft" || key === "hard")
+    && (Number.isFinite(limits.soft) || Number.isFinite(limits.hard))
+    && (limits.soft === undefined || Number.isFinite(limits.soft))
+    && (limits.hard === undefined || Number.isFinite(limits.hard))
+  ));
+  const version = record?.budgetVersion;
+  const hasVersion = typeof version === "number" && Number.isFinite(version) && version >= 1;
+  if (!typed || !hasVersion) {
+    throw new Error(`PEW run ${record?.id} has no typed budget in its journal record (budget/budgetVersion missing or untyped); bind refused fail-closed, launch the run with a typed PEW budget first`);
+  }
+}
+
+// B4 (invariant 3): when the bound agent's journal configuration
+// carries the supervisor stamp, pin expectedRole from that stamp at
+// bind so later reports are checked against the bind-time journal,
+// never a caller claim made at report time. Agent selection reuses
+// the existing join inputs: expectedAgentId first, then the supplied
+// session, then a sole agent record. When no agent can be selected at
+// bind (no session/agentId over zero or multiple agent records, or
+// the claimed id/session matches none), the binding records
+// rolePinPending and the pin is deferred to the first report or
+// interaction carrying a claimed session (resolveDeferredRolePin).
+function selectStampAgent(record, { expectedAgentId = null, session = null } = {}) {
+  const agents = recordAgents(record);
+  if (expectedAgentId) {
+    return agents.find((item) => item?.id === expectedAgentId) ?? null;
+  }
+  if (session) {
+    const supplied = normalizeIdentity({ session })?.session ?? null;
+    return supplied ? agents.find((item) => agentSessionIdsOf(item).includes(supplied)) ?? null : null;
+  }
+  return agents.length === 1 ? agents[0] : null;
+}
+
+// Distinct settings stamps for one agent, read by the agent's label;
+// only the pi-herdr-orchestrator namespace reaches this field (the
+// reader extracts settingsRole solely from that namespace). Duplicate
+// same-label configurations with different stamps disambiguate through
+// the session-selected agent: when the label yields multiple roles,
+// the configurations whose model agrees with the selected agent's
+// record model narrow the set, and only a single agreeing role counts.
+function stampedRolesForAgent(record, agent) {
+  const label = agent?.label ?? agent?.name;
+  if (!label) return [];
+  const configurations = (Array.isArray(record.agentConfigurations) ? record.agentConfigurations : [])
+    .filter((config) => config.label === label);
+  const roles = [...new Set(configurations.map((config) => config.settingsRole ?? null))];
+  if (roles.length > 1 && agent.model) {
+    const agreeing = configurations.filter((config) => config.model && modelAgrees(config.model, agent.model));
+    const narrowed = [...new Set(agreeing.map((config) => config.settingsRole ?? null))];
+    if (narrowed.length === 1) return narrowed;
+  }
+  return roles;
+}
+
+function journalStampedRole(record, { expectedAgentId = null, session = null } = {}) {
+  const agent = selectStampAgent(record, { expectedAgentId, session });
+  if (!agent) return null;
+  const roles = stampedRolesForAgent(record, agent).filter(Boolean);
+  return roles.length === 1 ? roles[0] : null;
+}
+
+// Deferred pin (B4): at the first report/interaction carrying a claimed
+// session, select the agent through the existing E3 session join and
+// pin expectedRole from THAT agent's stamp. A caller-pinned
+// expectedRole is kept and still checked fail-closed by assertE3Join
+// (mismatch or absent stamp refuses). No unique stamp on the selected
+// agent and no caller pin clears rolePinPending with no role check:
+// the declared pre-stamp residual, reached via the binding state.
+// No matching agent returns the binding unchanged so assertE3Join
+// refuses on the session join; nothing here persists on refusal.
+function resolveDeferredRolePin(binding, record, session) {
+  if (!binding?.rolePinPending || !session) return binding;
+  const agent = recordAgents(record).find((item) => agentSessionIdsOf(item).includes(session)) ?? null;
+  if (!agent) return binding;
+  const resolved = { ...binding };
+  delete resolved.rolePinPending;
+  if (binding.expectedRole) return resolved;
+  const roles = stampedRolesForAgent(record, agent).filter(Boolean);
+  return roles.length === 1 ? { ...resolved, expectedRole: roles[0] } : resolved;
+}
+
+function normalizeModelSpec(value) {
+  if (typeof value === "string") {
+    const slash = value.indexOf("/");
+    if (slash <= 0) return { provider: null, model: value, thinking: null };
+    const rest = value.slice(slash + 1);
+    const colon = rest.lastIndexOf(":");
+    return {
+      provider: value.slice(0, slash),
+      model: colon > 0 ? rest.slice(0, colon) : rest,
+      thinking: colon > 0 ? rest.slice(colon + 1) : null,
+    };
+  }
+  if (!value || typeof value !== "object") return null;
+  return {
+    provider: typeof value.provider === "string" ? value.provider : null,
+    model: typeof value.model === "string" ? value.model : null,
+    thinking: typeof value.thinking === "string" ? value.thinking : null,
+  };
+}
+
+function modelContradicts(left, right) {
+  const a = normalizeModelSpec(left);
+  const b = normalizeModelSpec(right);
+  if (!a || !b) return false;
+  if (a.provider && b.provider && a.provider !== b.provider) return true;
+  if (a.model && b.model && a.model !== b.model) return true;
+  if (a.provider && b.provider && a.model && b.model && a.thinking && b.thinking && a.thinking !== b.thinking) return true;
+  return false;
+}
+
+function modelAgrees(left, right) {
+  const a = normalizeModelSpec(left);
+  const b = normalizeModelSpec(right);
+  return Boolean(a && b && a.provider && b.provider && a.model && b.model && !modelContradicts(a, b));
+}
+
+// E5-lite: refuse only contradictions between journal fields (requested
+// alias target vs AgentRecord model, matched configuration model vs
+// AgentRecord model). Strict alias equality is deferred: requestedModel
+// is usually absent, and config-to-agent exact join is impossible from
+// state+snapshot alone (config keys are callsites, labels repeat).
+function assertE3Join({ record, binding, session, task }) {
+  assertAgentGraph(record);
+  const suppliedSession = session ? normalizeIdentity({ session })?.session ?? null : null;
+  let matched = null;
+  if (suppliedSession) {
+    matched = recordAgents(record).find((agent) => agentSessionIdsOf(agent).includes(suppliedSession)) ?? null;
+    if (!matched) {
+      throw new Error(`session ${suppliedSession} does not match any agent record in PEW run ${record.id} for task ${task}; refused fail-closed`);
+    }
+  }
+  if (binding?.expectedAgentId && (!matched || matched.id !== binding.expectedAgentId)) {
+    throw new Error(`session does not match the expected agent ${binding.expectedAgentId} in PEW run ${record.id} for task ${task}; refused fail-closed`);
+  }
+  if (binding?.expectedRole) {
+    if (!matched) {
+      throw new Error(`role ${binding.expectedRole} cannot be verified: no agent record matched the reporter session in PEW run ${record.id} for task ${task}; refused fail-closed`);
+    }
+    const label = matched.label ?? matched.name;
+    const configurations = (Array.isArray(record.agentConfigurations) ? record.agentConfigurations : [])
+      .filter((config) => label && config.label === label);
+    const roles = stampedRolesForAgent(record, matched);
+    if (configurations.length === 0 || roles.length !== 1 || roles[0] !== binding.expectedRole) {
+      throw new Error(`role stamp mismatch for task ${task} in PEW run ${record.id}: expected role ${binding.expectedRole}, journal settings stamp ${roles.map((role) => role ?? "absent").join(",") || "absent"}; refused fail-closed`);
+    }
+  }
+  if (matched) {
+    const requested = matched.requestedModel;
+    if (requested && matched.model) {
+      const target = typeof requested === "string"
+        ? (record.modelAliases && typeof record.modelAliases === "object" ? record.modelAliases[requested] ?? null : null)
+        : requested;
+      if (target && modelContradicts(target, matched.model)) {
+        throw new Error(`model contradiction for task ${task} in PEW run ${record.id}: requested model ${JSON.stringify(requested)} resolves to ${JSON.stringify(target)}, agent record model is ${JSON.stringify(matched.model)}; refused`);
+      }
+    }
+    if (matched.model) {
+      const label = matched.label ?? matched.name;
+      const withModels = (Array.isArray(record.agentConfigurations) ? record.agentConfigurations : [])
+        .filter((config) => label && config.label === label && config.model);
+      if (withModels.length && !withModels.some((config) => modelAgrees(config.model, matched.model))) {
+        throw new Error(`model contradiction for task ${task} in PEW run ${record.id}: matched configuration model contradicts agent record model ${JSON.stringify(matched.model)}; refused`);
+      }
+    }
+  }
+}
+
 // Admission gate for ask/reply (interactions on an existing or new record):
 // a supplied claim must match the local binding (or supersede it), and the
 // sibling scan refuses creating/advancing a second active record in another
@@ -926,7 +1224,15 @@ function enforceInteractionAdmission({ prev, opts, reader, dir, file }) {
     stamp = bindingFromRecord(claimedRecord, { branch: opts.branch ?? null });
     assertWorktreeFreeForTask(dir, opts.task, stamp, reader);
   }
-  return stamp ?? siblingStamp;
+  const effectiveBinding = stamp ?? siblingStamp ?? bound;
+  const interactionSession = normalizeIdentity({ session: opts.session })?.session ?? null;
+  const resolvedBinding = claimedRecord && effectiveBinding
+    ? resolveDeferredRolePin(effectiveBinding, claimedRecord, interactionSession)
+    : effectiveBinding;
+  if (claimedRecord && resolvedBinding) {
+    assertE3Join({ record: claimedRecord, binding: resolvedBinding, session: opts.session ?? null, task: opts.task });
+  }
+  return resolvedBinding !== effectiveBinding ? resolvedBinding : stamp ?? siblingStamp;
 }
 
 // Runs inside the task lock before persist; throws (record untouched) on any
@@ -1030,6 +1336,22 @@ function enforceAdmission({ prev, opts, candidate, reader, dir, file, terminal }
     const problem = candidateProblem(candidate, effective);
     if (problem) throw new Error(problem);
   }
+  // Deferred role pin (B4): a bind that could not select an agent left
+  // rolePinPending on the binding; this first report carrying a claimed
+  // session selects the agent and pins its stamp into the returned
+  // binding, which the report persists. assertE3Join below then checks
+  // the pinned role (and any caller pin) against the journal stamp.
+  let resolvedEffective = effective;
+  if (claimedRecord && effective?.rolePinPending && supplied?.session) {
+    resolvedEffective = resolveDeferredRolePin(effective, claimedRecord, supplied.session);
+    if (resolvedEffective !== effective) stamp = resolvedEffective;
+  }
+  // E3 join: enforced when a binding exists (prior or stamped here) or on
+  // terminal reports. Unbound legacy progress reports keep pre-slice
+  // behaviour (the session-conflict check above), preserving pr-follow.
+  if (claimedRecord && (resolvedEffective || terminal)) {
+    assertE3Join({ record: claimedRecord, binding: resolvedEffective, session: supplied?.session ?? null, task: opts.task });
+  }
   return stamp ?? bound;
 }
 
@@ -1038,6 +1360,19 @@ function bindTaskWithSupervisor(opts, reader) {
   const runId = opts.pew_run_id ?? opts.pewRunId ?? opts["pew-run-id"] ?? opts.runId ?? null;
   if (!runId) throw new Error("--pew-run-id is required to bind a task to a PEW run");
   if (typeof runId !== "string" || !RUN_ID.test(runId)) throw new Error(`invalid PEW run identifier: ${runId}`);
+  // Supervisor-pinned expectations (E3): recorded on the binding and
+  // enforced at report time against journal records, never trusted from
+  // the reporter. A supervisor caller pin wins; otherwise expectedRole
+  // is journal-derived at bind from the bound agent's settings stamp
+  // (B4), never caller-supplied at report time. When bind cannot select
+  // an agent, the binding records rolePinPending and the first report
+  // or interaction carrying a claimed session pins the stamp of the
+  // session-selected agent. Absent stamp and no caller pin = recorded
+  // residual, no role check. expectedAgentId has no journal-derived
+  // fallback.
+  const callerExpectedRole = opts.expectedRole ?? opts.expected_role ?? opts["expected-role"] ?? opts.role ?? null;
+  let expectedRole = callerExpectedRole;
+  const expectedAgentId = opts.expectedAgentId ?? opts.expected_agent_id ?? opts["expected-agent-id"] ?? null;
   const dir = runDir(opts);
   mkdirSync(dir, { recursive: true });
   const file = join(dir, fileFor(opts.task));
@@ -1064,10 +1399,33 @@ function bindTaskWithSupervisor(opts, reader) {
       if (isPewTerminal(existing.state)) {
         throw new Error(`PEW run ${runId} is terminal (${existing.state}); cannot bind a new execution`);
       }
+      assertTypedPewBudget(existing);
+      assertAgentGraph(existing);
       // Refresh a still-pathless binding from the journal (worktree
       // recorded after the bind) and persist only that change; an
       // unchanged rebind stays a no-persist idempotent return.
-      const refreshed = refreshBinding(prevBound, existing);
+      let refreshed = refreshBinding(prevBound, existing);
+      if (!refreshed.expectedRole) {
+        const agent = selectStampAgent(existing, {
+          expectedAgentId: refreshed.expectedAgentId ?? expectedAgentId,
+          session: opts.session ?? null,
+        });
+        if (!agent) {
+          if (!refreshed.rolePinPending) refreshed = { ...refreshed, rolePinPending: true };
+        } else {
+          const stampedRole = journalStampedRole(existing, {
+            expectedAgentId: refreshed.expectedAgentId ?? expectedAgentId,
+            session: opts.session ?? null,
+          });
+          if (stampedRole) {
+            refreshed = { ...refreshed, expectedRole: stampedRole };
+            delete refreshed.rolePinPending;
+          }
+        }
+      } else if (refreshed.rolePinPending) {
+        refreshed = { ...refreshed };
+        delete refreshed.rolePinPending;
+      }
       if (JSON.stringify(refreshed) === JSON.stringify(prevBound)) {
         entry = prev;
       } else {
@@ -1084,6 +1442,26 @@ function bindTaskWithSupervisor(opts, reader) {
     }
     if (isPewTerminal(record.state)) {
       throw new Error(`PEW run ${runId} is terminal (${record.state}); cannot bind a new execution`);
+    }
+    // Invariant 7: typed PEW budget on the journal record or the bind
+    // refuses before anything is persisted (nothing stamped, no record).
+    assertTypedPewBudget(record);
+    // E3 graph at bind (unknown parent / cycle / depth > 2 refuse before
+    // anything is stamped). The session/role join needs the reporter
+    // session, which supervisor pre-launch pinning usually does not
+    // supply; when supplied it is enforced here too, otherwise at report.
+    assertAgentGraph(record);
+    let rolePinPending = false;
+    if (!expectedRole) {
+      const agent = selectStampAgent(record, { expectedAgentId, session: opts.session ?? null });
+      if (!agent) {
+        rolePinPending = true;
+      } else {
+        expectedRole = journalStampedRole(record, { expectedAgentId, session: opts.session ?? null });
+      }
+    }
+    if (opts.session) {
+      assertE3Join({ record, binding: { expectedRole, expectedAgentId }, session: opts.session, task: opts.task });
     }
     //NOTE: a pathless bind (no journal worktrees and no supplied ownership)
     // is intentional pre-launch pinning of the run only: there is no
@@ -1143,7 +1521,7 @@ function bindTaskWithSupervisor(opts, reader) {
     // worktree. The same run on a different worktree (fanout) stays admitted.
     assertWorktreeFreeForTask(dir, opts.task, { branch, worktreePath }, reader);
     const binding = {
-      ...bindingFromRecord(record, { branch, worktreePath }),
+      ...bindingFromRecord(record, { branch, worktreePath, expectedRole, expectedAgentId, rolePinPending }),
       owner: opts.owner ?? worktree?.owner ?? null,
     };
     // Bind creates the pre-launch ASSIGNED record for a fresh binding; it
@@ -1349,9 +1727,14 @@ function normalizeRunBudget(budget) {
 
 // Documented knobs, in order: the report's own budget, then ORCH_RUN_BUDGET as
 // JSON, then no ceiling at all.
-//NOTE(E6 deferred): the PEW-raised budget join is not locally readable here
-// (mailbox never reads a PEW RunRecord/budgetVersion), so this ceiling is not
-// demoted to advisory in the E7 slice; demoting without the join would fake it.
+// E6: this mailbox ceiling is an ADVISORY echo only (F15). PEW WorkflowBudget
+// is the sole budget authority; budget_exhausted resumes in place via
+// workflow_resume with a PEW-raised budget under the same runId. The echo
+// is recorded (run_budget/budget_block) but never blocks a transition, so
+// a stale mailbox ceiling can never veto a PEW-raised budget. The hard
+// typed-budget gate lives at bindTask (assertTypedPewBudget, invariant
+// 7): a run whose journal record lacks a typed budget/budgetVersion
+// cannot be bound at all, so the advisory echo is never load-bearing.
 function resolveRunBudget(opts = {}) {
   return normalizeRunBudget(opts.budget ?? process.env.ORCH_RUN_BUDGET);
 }
@@ -1744,9 +2127,9 @@ function reportWithSupervisor(opts, supervisorVerifier, providerVerification, pe
             heartbeat: true
           });
           // A heartbeat accumulates usage like a fresh report: recompute
-          // the budget block (effective budget: supplied/env, else the
-          // recorded run_budget) so replayed heartbeats cannot keep a
-          // task WORKING past its ceiling.
+          // the advisory budget block (effective budget: supplied/env,
+          // else the recorded run_budget) and record it, but never block
+          // on it (E6 demotion: PEW is the sole budget authority).
           const heartbeatUsage = accumulateUsage(prev, opts, nowMs);
           const heartbeatBudget = resolveRunBudget(opts) ?? prev.run_budget ?? null;
           const heartbeatBlock = budgetExceeded(heartbeatUsage, heartbeatBudget);
@@ -1758,7 +2141,6 @@ function reportWithSupervisor(opts, supervisorVerifier, providerVerification, pe
             usage: heartbeatUsage,
             run_budget: heartbeatBudget,
             budget_block: heartbeatBlock,
-            ...(heartbeatBlock ? { state: "BLOCKED", lifecycle: deriveLifecycle("BLOCKED") } : {}),
             updated_at: now
           };
           persistEntry(dir, file, entry, { ...entry, heartbeat: true });
@@ -1809,10 +2191,12 @@ function reportWithSupervisor(opts, supervisorVerifier, providerVerification, pe
     );
     const usage = accumulateUsage(prev, opts, nowMs);
     const runBudget = resolveRunBudget(opts);
-    // The ceiling stops a loop by refusing the requested transition; a CLOSED
-    // task stays terminal, and an unknown metric can never prove a breach.
+    // E6 demotion: the mailbox ceiling is recorded advisory below
+    // (run_budget/budget_block) and never drives the state transition;
+    // PEW budget_exhausted/workflow_resume owns budget enforcement. An
+    // unknown metric can never prove a breach.
     const budgetBlock = opts.state === "CLOSED" ? null : budgetExceeded(usage, runBudget);
-    const state = prev.pending_ask || !checksPass || !terminalProofPass || budgetBlock
+    const state = prev.pending_ask || !checksPass || !terminalProofPass
       ? "BLOCKED"
       : opts.state;
     entry = {
