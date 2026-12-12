@@ -1913,6 +1913,64 @@ test("E3 inv3 B4 deferred: an ask carrying the session pins the selected agent's
   }
 });
 
+test("ORCH-12 successor: pinned developer agentId is not inherited by the reviewer successor; its WORKING->READY is admitted while same-identity WORKING->READY is refused", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-successor-agentid-"));
+  try {
+    const revAgent = { id: `${RUN_B}:1`, name: "rev", label: "rev", state: "running", parentId: null, structuralPath: [], model: null, requestedModel: null, sessionId: SESSION_B, sessionIds: [SESSION_B] };
+    const runs = new Map([[RUN_A, pewRun({ agentConfigurations: [{ label: "dev", model: null, settingsRole: "developer" }] })]]);
+    const sup = supervisorWith(runs);
+    const bound = sup.bindTask({ dir, run: "r1", task: "I#288", pew_run_id: RUN_A, expectedAgentId: `${RUN_A}:1` });
+    assert.equal(bound.pew_binding.expectedAgentId, `${RUN_A}:1`);
+    assert.equal(bound.pew_binding.expectedRole, "developer");
+    const working = sup.report({ dir, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_A, session: SESSION_A, summary: "developer working", silent: true, nonBlocking: true });
+    // Same-identity WORKING->READY under the original bound run: refused.
+    assert.throws(
+      () => sup.report({ dir, run: "r1", task: "I#288", state: "READY", pew_run_id: RUN_A, session: SESSION_A, summary: "developer self-review", evidence_binding: { task: "I#288" }, checks: ["unit=PASS"], required_checks: ["unit"], silent: true, nonBlocking: true }),
+      /self-review refused/,
+    );
+    assert.equal(readRecord(dir, "I#288").seq, working.seq);
+    // Distinct reviewer successor of the completed developer run: its
+    // first WORKING report clears the inherited developer pin (deferred
+    // role re-pin to reviewer, no inherited agentId), then READY is
+    // admitted past admission and re-pins agentId to the reviewer agent.
+    // The dummy evidence only gates the persisted state to BLOCKED; the
+    // admission outcome is what this test pins.
+    runs.set(RUN_A, pewRun({ state: "completed", agentConfigurations: [{ label: "dev", model: null, settingsRole: "developer" }] }));
+    // Poison-bind attempt: the successor's first WORKING reusing the
+    // developer session must be refused before it can bind (ORCH-03),
+    // with the record unchanged; only a distinct-session first report
+    // may bind the successor (successorContinuing then covers READY).
+    runs.set(RUN_B, pewRun({ id: RUN_B, parentRunId: RUN_A, agents: [{ ...revAgent, sessionId: SESSION_A, sessionIds: [SESSION_A] }], agentConfigurations: [{ label: "rev", model: null, settingsRole: "reviewer" }] }));
+    assert.throws(
+      () => sup.report({ dir, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_B, session: SESSION_A, summary: "reviewer successor reusing developer session", silent: true, nonBlocking: true }),
+      /self-review refused/,
+    );
+    assert.equal(readRecord(dir, "I#288").seq, working.seq);
+    assert.equal(readRecord(dir, "I#288").pew_binding.runId, RUN_A);
+    runs.set(RUN_B, pewRun({ id: RUN_B, parentRunId: RUN_A, agents: [revAgent], agentConfigurations: [{ label: "rev", model: null, settingsRole: "reviewer" }] }));
+    const revWorking = sup.report({ dir, run: "r1", task: "I#288", state: "WORKING", pew_run_id: RUN_B, session: SESSION_B, summary: "reviewer successor working", silent: true, nonBlocking: true });
+    assert.equal(revWorking.pew_binding.runId, RUN_B);
+    assert.equal(revWorking.pew_binding.expectedRole, "reviewer");
+    assert.equal(revWorking.pew_binding.expectedAgentId, undefined);
+    // Session-swap bypass: after a legitimate distinct-session WORKING,
+    // a READY stamped by a reviewer agent running on the developer
+    // session must still be refused (predecessor session is pinned).
+    runs.set(RUN_B, pewRun({ id: RUN_B, parentRunId: RUN_A, agents: [{ ...revAgent, id: `${RUN_B}:2`, sessionId: SESSION_A, sessionIds: [SESSION_A] }, revAgent], agentConfigurations: [{ label: "rev", model: null, settingsRole: "reviewer" }] }));
+    assert.throws(
+      () => sup.report({ dir, run: "r1", task: "I#288", state: "READY", pew_run_id: RUN_B, session: SESSION_A, summary: "reviewer successor ready on developer session", evidence_binding: { task: "I#288" }, checks: ["unit=PASS"], required_checks: ["unit"], silent: true, nonBlocking: true }),
+      /self-review refused/,
+    );
+    assert.equal(readRecord(dir, "I#288").seq, revWorking.seq);
+    runs.set(RUN_B, pewRun({ id: RUN_B, parentRunId: RUN_A, agents: [revAgent], agentConfigurations: [{ label: "rev", model: null, settingsRole: "reviewer" }] }));
+    const revReady = sup.report({ dir, run: "r1", task: "I#288", state: "READY", pew_run_id: RUN_B, session: SESSION_B, summary: "reviewer successor ready", evidence_binding: { task: "I#288" }, checks: ["unit=PASS"], required_checks: ["unit"], silent: true, nonBlocking: true });
+    assert.equal(revReady.pew_binding.runId, RUN_B);
+    assert.equal(revReady.pew_binding.expectedRole, "reviewer");
+    assert.equal(revReady.pew_binding.expectedAgentId, `${RUN_B}:1`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("reader: state agents expose parent/session/model join fields, snapshot exposes budget/aliases/configurations, malformed snapshot reads empty", () => {
   const root = mkdtempSync(join(tmpdir(), "orch-reader-"));
   try {

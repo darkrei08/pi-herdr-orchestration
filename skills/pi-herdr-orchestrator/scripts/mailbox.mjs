@@ -115,7 +115,8 @@ const REVIEW_REF = /^ref:sha256:[0-9a-f]{64}$/;
 // validateStoredReviewEvidence (stored layer, never shape-only).
 //NOTE: that check proves a separate report artifact exists bound to the
 // candidate; reviewer/developer distinctness needs an E3-joined reviewer
-// identity and stays a recorded residual.
+// identity; distinctness is now enforced in enforceAdmission for bound
+// terminal evidence (see ORCH-03 self-review refusal there).
 // Provider-only evidence carrying only allowlisted fields is unaffected.
 const EVIDENCE_PART_FIELDS = ["task", "run", "candidate", "provider", "status", "ref", "receipt", "reason", "version", "config_digest", "output_digest", "file_hashes", "deleted_files", "scope_digest", "findings", "report_ref", "report_digest"];
 const DELETED_FILE_FIELDS = new Set(["path", "diff_hash"]);
@@ -771,7 +772,7 @@ export function sameWorktreePath(left, right) {
   return normalizeWorktreePath(left) === normalizeWorktreePath(right);
 }
 
-function bindingFromRecord(record, { branch = null, worktreePath = null, expectedRole = null, expectedAgentId = null, rolePinPending = false } = {}) {
+function bindingFromRecord(record, { branch = null, worktreePath = null, expectedRole = null, expectedAgentId = null, rolePinPending = false, predecessorSession = null } = {}) {
   const worktree = record.worktrees?.find((item) => branch && item.branch === branch)
     ?? record.worktrees?.find((item) => worktreePath && sameWorktreePath(item.path, worktreePath))
     ?? record.worktrees?.[0]
@@ -787,6 +788,7 @@ function bindingFromRecord(record, { branch = null, worktreePath = null, expecte
     ...(expectedRole ? { expectedRole } : {}),
     ...(expectedAgentId ? { expectedAgentId } : {}),
     ...(rolePinPending ? { rolePinPending: true } : {}),
+    ...(predecessorSession ? { predecessorSession } : {}),
   };
 }
 
@@ -816,14 +818,22 @@ function refreshBinding(binding, record) {
 // otherwise its first journal-identified worktree. Never force the old
 // binding's branch/path/owner onto a run whose journal does not identify
 // them: with no worktree references the successor stamp is pathless.
-function successorBinding(record, bound) {
+function successorBinding(record, bound, predecessorSession = null) {
   const owned = record.worktrees?.find((item) => bound?.branch && item.branch === bound.branch)
     ?? record.worktrees?.find((item) => bound?.worktreePath && sameWorktreePath(item.path, bound.worktreePath))
     ?? null;
+  // Successor identity is fresh: the predecessor's expectedRole/
+  // expectedAgentId (...often the developer's pinned agent) must never be
+  // inherited by a distinct successor run. The successor role re-pins
+  // deferred at its first report carrying a session
+  // (resolveDeferredRolePin, ORCH-05 E3); terminal evidence additionally
+  // re-pins expectedAgentId to the successor reporter agent in
+  // enforceAdmission, so assertE3Join admits that distinct agent.
   const expected = {
-    expectedRole: bound?.expectedRole ?? null,
-    expectedAgentId: bound?.expectedAgentId ?? null,
-    rolePinPending: Boolean(bound?.rolePinPending && !bound?.expectedRole),
+    expectedRole: null,
+    expectedAgentId: null,
+    rolePinPending: true,
+    predecessorSession,
   };
   if (owned) return bindingFromRecord(record, { branch: owned.branch ?? bound.branch, worktreePath: owned.path ?? bound.worktreePath, ...expected });
   return bindingFromRecord(record, { ...expected });
@@ -1275,7 +1285,7 @@ function enforceInteractionAdmission({ prev, opts, reader, dir, file }) {
       }
     }
     else if (canSupersede(reader, bound, claimedRecord)) {
-      stamp = successorBinding(claimedRecord, bound);
+      stamp = successorBinding(claimedRecord, bound, normalizeIdentity(prev.identity)?.session ?? null);
       assertWorktreeFreeForTask(dir, opts.task, stamp, reader);
     }
     else throw new Error(`second active execution for task ${opts.task}: bound to PEW run ${bound.runId}, claimed ${claimed}`);
@@ -1368,7 +1378,7 @@ function enforceAdmission({ prev, opts, candidate, reader, dir, file, terminal }
         assertWorktreeFreeForTask(dir, opts.task, stamp, reader);
       }
     } else if (canSupersede(reader, bound, claimedRecord)) {
-      stamp = successorBinding(claimedRecord, bound);
+      stamp = successorBinding(claimedRecord, bound, normalizeIdentity(prev.identity)?.session ?? null);
       assertWorktreeFreeForTask(dir, opts.task, stamp, reader);
     } else {
       throw new Error(`second active execution for task ${opts.task}: bound to PEW run ${bound.runId}, claimed ${claimed}`);
@@ -1388,6 +1398,21 @@ function enforceAdmission({ prev, opts, candidate, reader, dir, file, terminal }
   }
   const supplied = normalizeIdentity({ pane: opts.pane, session: opts.session });
   const previousIdentity = normalizeIdentity(prev.identity);
+  // ORCH-03: the FIRST successor report must carry a session distinct
+  // from the predecessor reporter's. successorContinuing below exempts
+  // reusedSession only for continuation after a legitimate
+  // distinct-session bind; exempting this initial report would let a
+  // successor first reporting WORKING with the developer session
+  // poison-bind and then pass its terminal report as continuation.
+  // A successor bound by bindTask (ASSIGNED, no successor report yet)
+  // is likewise at its first report here.
+  const boundPredecessorRunId = bound?.parentRunId ?? bound?.sourceRunId ?? null;
+  const firstBoundSuccessorReport = Boolean(
+    bound && claimed === bound.runId && boundPredecessorRunId && boundPredecessorRunId !== bound.runId && prev.state === "ASSIGNED",
+  );
+  if ((successorStamp || firstBoundSuccessorReport) && supplied?.session && previousIdentity?.session && supplied.session === previousIdentity.session) {
+    throw new Error(`self-review refused for task ${opts.task}: successor PEW run ${claimed ?? stamp?.runId} first report reuses predecessor session ${supplied.session}; a distinct reviewer/verifier session is required (ORCH-03)`);
+  }
   if (!bound && active && supplied?.session && previousIdentity?.session && supplied.session !== previousIdentity.session) {
     throw new Error(`second active execution for task ${opts.task}: session ${supplied.session} conflicts with bound identity session ${previousIdentity.session}`);
   }
@@ -1442,8 +1467,100 @@ function enforceAdmission({ prev, opts, candidate, reader, dir, file, terminal }
   // E3 join: enforced when a binding exists (prior or stamped here) or on
   // terminal reports. Unbound legacy progress reports keep pre-slice
   // behaviour (the session-conflict check above), preserving pr-follow.
+  // ORCH-03 distinct terminal evidence (bound tasks only): a READY/CLOSED
+  // report carrying fresh evidence must be E3-joined to a reporter in a
+  // DISTINCT successor PEW run (not the bound run itself) whose journal
+  // role stamp differs from the bound developer role and, on a
+  // state-changing report, whose session differs from the previous
+  // reporter session; READY requires a reviewer/tests-expert stamp and
+  // CLOSED a verifier stamp. Self-review inside the bound run (same run,
+  // same role stamp, or reused developer session) is refused before
+  // persist, including the no-stamp-at-bind case.
+  // A missing stamp keeps the fail-closed assertE3Join path below
+  // unchanged. Same-state terminal replays skip the run/session clauses
+  // (the binding then already names the reviewer/verifier run).
+  let e3Binding = resolvedEffective;
+  const terminalEvidence = terminal && Boolean(opts.evidence_binding ?? opts.evidenceBinding);
+  if (claimedRecord && resolvedEffective && terminalEvidence && supplied?.session) {
+    const reporterAgent = recordAgents(claimedRecord).find((agent) => agentSessionIdsOf(agent).includes(supplied.session)) ?? null;
+    const reporterRoles = reporterAgent ? stampedRolesForAgent(claimedRecord, reporterAgent).filter(Boolean) : [];
+    const boundRole = resolvedEffective.expectedRole ?? null;
+    const previousSession = normalizeIdentity(prev.identity)?.session ?? null;
+    const reusedSession = Boolean(previousSession && supplied.session === previousSession && prev.state !== opts.state);
+    const sameRun = Boolean(bound && claimed && claimed === bound.runId && prev.state !== opts.state);
+    if (reporterRoles.length === 1) {
+      const roleForState = opts.state === "CLOSED"
+        ? reporterRoles[0] === "verifier"
+        : reporterRoles[0] === "reviewer" || reporterRoles[0] === "tests-expert";
+      // Same-state replay from the already-bound successor run: the
+      // binding now legitimately pins that successor's own role, so
+      // role equality alone is not self-review (roleForState still
+      // applies, keeping a wrong-role replay refused).
+      const sameStateBoundReplay = Boolean(bound && claimed && claimed === bound.runId && prev.state === opts.state);
+      // WORKING->READY/CLOSED continuation by the bound successor itself:
+      // the first successor report was refused on predecessor-session
+      // reuse above, so this exemption covers only continuation after a
+      // legitimate distinct-session bind. The binding already names a successor run (its journal cites the
+      // predecessor it succeeded) pinned to the reporter's own
+      // reviewer/verifier role, so sameRun/sameRole/reusedSession against
+      // that successor binding are not self-review -- the reporter is
+      // checked for distinctness from the predecessor worker run it
+      // succeeded, not from its own earlier WORKING report. Same-identity
+      // WORKING->READY under the original bound worker run (no cited
+      // predecessor) still hits sameRun below and is refused.
+      const predecessorRunId = bound?.parentRunId ?? bound?.sourceRunId ?? null;
+      if (bound?.predecessorSession && supplied.session === bound.predecessorSession) {
+        throw new Error(`self-review refused for task ${opts.task}: terminal evidence reporter session ${supplied.session} reuses the predecessor worker session; a distinct reviewer/verifier session is required (ORCH-03)`);
+      }
+      const boundSuccessor = Boolean(bound && claimed === bound.runId && predecessorRunId && predecessorRunId !== bound.runId);
+      const successorContinuing = Boolean(boundSuccessor && boundRole && reporterRoles[0] === boundRole && roleForState);
+      // Direct successor report (claimed run != bound run): distinctness
+      // is against the predecessor's persisted role. The deferred pin
+      // above already resolved the successor binding to the reporter's
+      // own role, so comparing against boundRole there would refuse
+      // every direct reviewer/verifier successor as same-role.
+      const directSuccessor = Boolean(bound && claimed && claimed !== bound.runId);
+      const distinctBoundRole = directSuccessor ? (bound.expectedRole ?? null) : boundRole;
+      const sameRole = Boolean(distinctBoundRole && reporterRoles[0] === distinctBoundRole && !sameStateBoundReplay && !successorContinuing);
+      if (sameRole || (reusedSession && !successorContinuing) || (sameRun && !successorContinuing) || !roleForState) {
+        throw new Error(`self-review refused for task ${opts.task}: terminal evidence reporter role ${reporterRoles[0]} session ${supplied.session} in PEW run ${claimedRecord.id} is not distinct from the bound developer execution (bound role ${boundRole ?? "unpinned"}, previous session ${previousSession ?? "none"}); a distinct reviewer/verifier run, agent and session are required (ORCH-03)`);
+      }
+      // Re-pin only on a fresh/deferred successor binding: an already
+      // pinned expectedAgentId (bound successor or same-run) must match
+      // the reporter, never be replaced by it.
+      const pinnedAgentId = resolvedEffective.expectedAgentId ?? null;
+      if (pinnedAgentId && reporterAgent?.id && pinnedAgentId !== reporterAgent.id) {
+        throw new Error(`self-review refused for task ${opts.task}: terminal evidence reporter agent ${reporterAgent.id} does not match the bound agent ${pinnedAgentId} in PEW run ${claimedRecord.id}; a distinct reviewer/verifier agent is required (ORCH-03)`);
+      }
+      e3Binding = { ...resolvedEffective, expectedRole: reporterRoles[0], ...(reporterAgent?.id ? { expectedAgentId: pinnedAgentId ?? reporterAgent.id } : {}) };
+      delete e3Binding.rolePinPending;
+      if (!reporterAgent?.id && !pinnedAgentId) delete e3Binding.expectedAgentId;
+      // Persist the successor's real journal role (not the predecessor's
+      // copied expectedRole from successorBinding): a later non-terminal
+      // report from this reviewer/verifier successor must join under its
+      // own role, and a different-role report under it must mismatch.
+      stamp = e3Binding;
+    } else if (sameRun && !boundRole) {
+      // No stamp pinned at bind and no reporter stamp to verify: the
+      // distinct-run clause still applies fail-closed. With a pinned
+      // role, assertE3Join below owns the refusal (role stamp mismatch).
+      throw new Error(`self-review refused for task ${opts.task}: terminal evidence reporter session ${supplied.session} in PEW run ${claimedRecord.id} is the bound run itself with no role stamp to verify; a distinct reviewer/verifier run, agent and session are required (ORCH-03)`);
+    } else if (bound && terminalEvidence) {
+      // Direct successor (or bound successor) with no journal role stamp
+      // on the reporter agent: terminal evidence cannot be joined to a
+      // reviewer/verifier role, so refuse fail-closed.
+      throw new Error(`self-review refused for task ${opts.task}: terminal evidence reporter session ${supplied.session} in PEW run ${claimedRecord.id} has no reviewer/verifier role stamp to verify; a stamped distinct reviewer/verifier agent is required (ORCH-03)`);
+    }
+  }
+  // No-session bypass: with no pinned role assertE3Join cannot refuse
+  // on role grounds, so a state-changing same-run terminal report with
+  // evidence and no reporter session is refused here fail-closed; a
+  // distinct successor must be verified through its reporter session.
+  if (claimedRecord && resolvedEffective && terminalEvidence && !supplied?.session && bound && prev.state !== opts.state && !resolvedEffective.expectedRole) {
+    throw new Error(`self-review refused for task ${opts.task}: terminal evidence reporter session is missing in PEW run ${claimedRecord.id}, with no pinned role stamp to verify; a distinct reviewer/verifier run, agent and session are required (ORCH-03)`);
+  }
   if (claimedRecord && (resolvedEffective || terminal)) {
-    assertE3Join({ record: claimedRecord, binding: resolvedEffective, session: supplied?.session ?? null, task: opts.task });
+    assertE3Join({ record: claimedRecord, binding: e3Binding, session: supplied?.session ?? null, task: opts.task });
   }
   return stamp ?? bound;
 }
@@ -1614,7 +1731,7 @@ function bindTaskWithSupervisor(opts, reader) {
     // worktree. The same run on a different worktree (fanout) stays admitted.
     assertWorktreeFreeForTask(dir, opts.task, { branch, worktreePath }, reader);
     const binding = {
-      ...bindingFromRecord(record, { branch, worktreePath, expectedRole, expectedAgentId, rolePinPending }),
+      ...bindingFromRecord(record, { branch, worktreePath, expectedRole, expectedAgentId, rolePinPending, predecessorSession: prevBound ? (normalizeIdentity(prev.identity)?.session ?? null) : null }),
       owner: opts.owner ?? worktree?.owner ?? null,
     };
     // Bind creates the pre-launch ASSIGNED record for a fresh binding; it
