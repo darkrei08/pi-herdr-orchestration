@@ -13,6 +13,7 @@ import {
   managedPiRuntimeCheck,
   packageLocalGentleAiBinary,
   parsePluginList,
+  piListCheck,
   projectSkillCollisionCheck,
   schemaProtocol,
   tempHeadroomCheck,
@@ -33,6 +34,19 @@ test("managed Pi runtime check passes an existing release and is not-applicable 
   assert.equal(present.status, "installed");
   assert.equal(present.missing_path, null);
   assert.equal(managedPiRuntimeCheck({}).status, "not_applicable");
+});
+
+test("pi list check blocks listed paths missing on disk and passes present ones", () => {
+  const fixture = ["User packages:", "  npm:some-pkg", "    /present/some-pkg", "  npm:gone-pkg", "    /absent/gone-pkg"].join("\n");
+  const blocked = piListCheck({ runList: () => fixture, exists: (path) => path === "/present/some-pkg" });
+  assert.equal(blocked.id, "pi-list");
+  assert.equal(blocked.status, "blocked");
+  assert.deepEqual(blocked.missing_paths, ["/absent/gone-pkg"]);
+  assert.match(blocked.remedy, /restart the Pi session/);
+  const installed = piListCheck({ runList: () => fixture, exists: () => true });
+  assert.equal(installed.status, "installed");
+  assert.equal(installed.listed, 2);
+  assert.equal(piListCheck({ runList: () => null }).status, "missing");
 });
 
 test("project skill collision check rejects a physical project copy that shadows a universal skill", () => {

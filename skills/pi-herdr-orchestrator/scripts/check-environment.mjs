@@ -5,7 +5,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync, statfsSync } from 
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { inspectManagedPiRuntime, resolveManagedPiRuntime } from "./capability-preflight.mjs";
+import { inspectManagedPiRuntime, parsePiList, resolveManagedPiRuntime } from "./capability-preflight.mjs";
 import { resolveCompactionOwner } from "./compaction-owner.mjs";
 
 const skillRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -175,8 +175,39 @@ export function managedPiRuntimeCheck(input = resolveManagedPiRuntime()) {
     checked_paths: report.checked,
     missing_path: report.missingPath,
     missing_release: report.missingRelease,
+    candidates: report.candidates,
+    problems: report.problems.map((problem) => ({ kind: problem.kind, path: problem.path ?? null, message: problem.message })),
     remedy: report.problems[0]?.message ?? null,
     required_for: ["Pi Workflow pane launches from a managed Pi install"],
+  });
+}
+
+// `pi list` is installed-inventory evidence, not live capability proof;
+// this check fails closed when a listed package path is missing on disk
+// (pruned pnpm store / stale bridge), which is the preflight half of the
+// installed-vs-live diff. The in-session half is assertInstalledMatchesLive
+// plus the live AgentPreparationContext gate in capability-preflight.
+export function piListCheck({ runList = null, exists = existsSync } = {}) {
+  let stdout = null;
+  if (runList) {
+    stdout = runList();
+  } else {
+    try {
+      const result = spawnSync(process.platform === "win32" ? "pi.cmd" : "pi", ["list"], { encoding: "utf8", timeout: 15000, shell: process.platform === "win32" });
+      if (!result.error && result.status === 0) stdout = result.stdout;
+    } catch {
+      stdout = null;
+    }
+  }
+  if (typeof stdout !== "string") return record("pi-list", "missing", { listed: 0, missing_paths: [], remedy: "`pi list` unavailable; run the master preflight from a session that has a managed Pi launcher on PATH" });
+  const listed = parsePiList(stdout);
+  const missingPaths = listed.filter((entry) => entry.path && !exists(entry.path)).map((entry) => entry.path);
+  const status = listed.length === 0 || missingPaths.length > 0 ? "blocked" : "installed";
+  return record("pi-list", status, {
+    listed: listed.length,
+    missing_paths: missingPaths,
+    remedy: status === "blocked" ? "listed package path(s) missing on disk: restart the Pi session so the managed launcher resolves the current release; do not dispatch from a stale session" : null,
+    required_for: ["Pi Workflow dispatch preflight (installed-vs-live diff)"] ,
   });
 }
 
@@ -380,6 +411,7 @@ checks.push(record("llmlingua", wizardImports.llmlingua ? "installed" : "missing
   required_for: ["Wizard-AI context reduction"],
 }));
 checks.push(managedPiRuntimeCheck());
+checks.push(piListCheck());
 checks.push(codegraphCheck());
 
 const codexContext = findPackage("pi-codex-context");

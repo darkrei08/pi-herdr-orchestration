@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { assertLiveAgentCapabilities, assertManagedPiRuntime, assertWorktreeCapability, assertWorktreeOption, inspectLiveAgentCapabilities, inspectManagedPiRuntime, inspectWorktreeCapability, inspectWorktreeOption, managedInstallRoot, managedReleaseVersionFromPath, piEntrypointFromNodeModules, piEntrypointFromResolvedUrl, readManagedCurrentVersion, resolveManagedPiRuntime } from "./capability-preflight.mjs";
+import { assertInstalledMatchesLive, assertLiveAgentCapabilities, assertManagedPiRuntime, assertWorktreeCapability, assertWorktreeOption, inspectInstalledVsLive, inspectLiveAgentCapabilities, inspectManagedPiRuntime, inspectWorktreeCapability, inspectWorktreeOption, managedInstallRoot, managedReleaseVersionFromPath, parsePiList, piEntrypointFromNodeModules, piEntrypointFromResolvedUrl, readManagedCurrentVersion, resolveManagedPiRuntime } from "./capability-preflight.mjs";
 
 function context(overrides = {}) {
   return {
@@ -257,7 +257,8 @@ test("derives the Pi entrypoint from the resolved package bin.pi, not a hardcode
   const root = mkdtempSync(join(tmpdir(), "orch-pi-pkg-"));
   try {
     const pkgRoot = join(root, "releases", "9.9.9", "node_modules", "@earendil-works", "pi-coding-agent");
-    mkdirSync(join(pkgRoot, "dist"), { recursive: true });
+    mkdirSync(join(pkgRoot, "dist", "bundle"), { recursive: true });
+    writeFileSync(join(pkgRoot, "dist", "bundle", "cli.js"), "// cli");
     writeFileSync(join(pkgRoot, "package.json"), JSON.stringify({ name: "@earendil-works/pi-coding-agent", bin: { pi: "dist/bundle/cli.js" } }));
     const resolved = pathToFileURL(join(pkgRoot, "dist", "index.js")).href;
     assert.equal(piEntrypointFromResolvedUrl(resolved), join(pkgRoot, "dist", "bundle", "cli.js"));
@@ -313,6 +314,144 @@ test("#350 resolveManagedPiRuntime falls back to node_modules when import.meta.r
     });
     assert.equal(resolved.entrypoint, join(pkgRoot, "dist", "bundle", "cli.js"));
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// #351 PR-Agent findings: release root IS the package root in the reported
+// layout; pnpm store without a flat bridge; fail-closed validation.
+function writePiPackage(pkgRoot, { version, bin = "dist/bundle/cli.js", cliFile = true } = {}) {
+  mkdirSync(join(pkgRoot, "dist", "bundle"), { recursive: true });
+  if (cliFile) writeFileSync(join(pkgRoot, "dist", "bundle", "cli.js"), "// cli");
+  writeFileSync(join(pkgRoot, "package.json"), JSON.stringify({
+    name: "@earendil-works/pi-coding-agent", version,
+    bin: { pi: bin },
+    exports: { ".": { types: "./dist/index.d.ts", import: "./dist/index.js" } },
+  }));
+}
+function writeManagedInstall(root, version) {
+  const installRoot = join(root, "install");
+  mkdirSync(join(installRoot, "releases", version), { recursive: true });
+  writeFileSync(join(installRoot, "current-version"), `${version}\n`);
+  return installRoot;
+}
+const noResolve = () => { throw new Error("No exports main defined"); };
+
+test("#350 release root itself is the package root (package.json + bin.pi)", () => {
+  const root = mkdtempSync(join(tmpdir(), "orch350-relroot-"));
+  try {
+    const installRoot = writeManagedInstall(root, "1.9.1");
+    const releaseRoot = join(installRoot, "releases", "1.9.1");
+    writePiPackage(releaseRoot, { version: "1.9.1" });
+    const emptyCwd = join(root, "elsewhere");
+    mkdirSync(emptyCwd);
+    const resolved = resolveManagedPiRuntime({ env: { PI_MANAGED_INSTALL_ROOT: installRoot }, argv: ["node"], startDir: emptyCwd, resolveModule: noResolve });
+    assert.equal(resolved.entrypoint, join(releaseRoot, "dist", "bundle", "cli.js"));
+    assert.deepEqual(resolved.problems, []);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("#350 managed release lockfile root resolves node_modules package at current version", () => {
+  const root = mkdtempSync(join(tmpdir(), "orch350-lockroot-"));
+  try {
+    const installRoot = writeManagedInstall(root, "1.10.0");
+    const releaseRoot = join(installRoot, "releases", "1.10.0");
+    writeFileSync(join(releaseRoot, "package.json"), JSON.stringify({ name: "@earendil-works/pi-coding-agent-install", version: "1.10.0", dependencies: { "@earendil-works/pi-coding-agent": "1.10.0" } }));
+    const pkgRoot = join(releaseRoot, "node_modules", "@earendil-works", "pi-coding-agent");
+    writePiPackage(pkgRoot, { version: "1.10.0" });
+    const resolved = resolveManagedPiRuntime({ env: { PI_MANAGED_INSTALL_ROOT: installRoot }, argv: ["node"], startDir: root, resolveModule: noResolve });
+    assert.equal(resolved.entrypoint, join(pkgRoot, "dist", "bundle", "cli.js"));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("#350 resolves a real pnpm symlink into the .pnpm store (no flat bridge needed)", () => {
+  const root = mkdtempSync(join(tmpdir(), "orch350-pnpm-"));
+  try {
+    const storePkg = join(root, "node_modules", ".pnpm", "@earendil-works+pi-coding-agent@1.9.1_ws@8.23.2", "node_modules", "@earendil-works", "pi-coding-agent");
+    writePiPackage(storePkg, { version: "1.9.1" });
+    mkdirSync(join(root, "node_modules", "@earendil-works"), { recursive: true });
+    symlinkSync(storePkg, join(root, "node_modules", "@earendil-works", "pi-coding-agent"), "dir");
+    const nested = join(root, "src", "deep");
+    mkdirSync(nested, { recursive: true });
+    const resolved = resolveManagedPiRuntime({ env: { PI_MANAGED_INSTALL_ROOT: join(root, "absent-install") }, argv: ["node"], startDir: nested, resolveModule: noResolve });
+    assert.equal(resolved.entrypoint, join(storePkg, "dist", "bundle", "cli.js"));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("#350 finds the package in the .pnpm store when the flat bridge is absent", () => {
+  const root = mkdtempSync(join(tmpdir(), "orch350-pnpmstore-"));
+  try {
+    const storePkg = join(root, "node_modules", ".pnpm", "@earendil-works+pi-coding-agent@1.10.0", "node_modules", "@earendil-works", "pi-coding-agent");
+    writePiPackage(storePkg, { version: "1.10.0" });
+    const resolved = resolveManagedPiRuntime({ env: { PI_MANAGED_INSTALL_ROOT: join(root, "absent-install") }, argv: ["node"], startDir: root, resolveModule: noResolve });
+    assert.equal(resolved.entrypoint, join(storePkg, "dist", "bundle", "cli.js"));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("#350 missing bin.pi entrypoint file fails closed with evidence, never a directory", () => {
+  const root = mkdtempSync(join(tmpdir(), "orch350-noentry-"));
+  try {
+    const installRoot = writeManagedInstall(root, "1.9.1");
+    writePiPackage(join(installRoot, "releases", "1.9.1"), { version: "1.9.1", cliFile: false });
+    const resolved = resolveManagedPiRuntime({ env: { PI_MANAGED_INSTALL_ROOT: installRoot }, argv: ["node"], startDir: root, resolveModule: noResolve });
+    assert.equal(resolved.entrypoint, null);
+    assert.equal(resolved.problems.some((problem) => problem.kind === "missing-entrypoint"), true);
+    assert.throws(() => assertManagedPiRuntime(resolved), /BLOCKED.*restart the parent Pi pane\/session/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("#350 wrong-version managed package is never substituted for the current release", () => {
+  const root = mkdtempSync(join(tmpdir(), "orch350-wrongver-"));
+  try {
+    const installRoot = writeManagedInstall(root, "1.10.0");
+    writePiPackage(join(installRoot, "releases", "1.10.0"), { version: "1.9.1" });
+    const resolved = resolveManagedPiRuntime({ env: { PI_MANAGED_INSTALL_ROOT: installRoot }, argv: ["node"], startDir: root, resolveModule: noResolve });
+    assert.equal(resolved.entrypoint, null);
+    assert.equal(resolved.problems.some((problem) => problem.kind === "wrong-version" && /1\.9\.1/.test(problem.message) && /1\.10\.0/.test(problem.message)), true);
+    assert.throws(() => assertManagedPiRuntime(resolved), /wrong version/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("#350 two distinct validated packages at the current version are ambiguous and fail closed", () => {
+  const root = mkdtempSync(join(tmpdir(), "orch350-ambig-"));
+  try {
+    const installRoot = writeManagedInstall(root, "1.10.0");
+    writePiPackage(join(installRoot, "releases", "1.10.0"), { version: "1.10.0" });
+    writePiPackage(join(root, "node_modules", "@earendil-works", "pi-coding-agent"), { version: "1.10.0" });
+    const resolved = resolveManagedPiRuntime({ env: { PI_MANAGED_INSTALL_ROOT: installRoot }, argv: ["node"], startDir: root, resolveModule: noResolve });
+    assert.equal(resolved.entrypoint, null);
+    assert.equal(resolved.problems.some((problem) => problem.kind === "ambiguous"), true);
+    assert.equal(resolved.candidates.length, 2);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("#350 stale loaded runtime (argv release pruned) surfaces BLOCKED with restart instruction", () => {
+  const root = mkdtempSync(join(tmpdir(), "orch350-stale-"));
+  try {
+    const installRoot = writeManagedInstall(root, "1.8.0");
+    const resolved = resolveManagedPiRuntime({ env: { PI_MANAGED_INSTALL_ROOT: installRoot }, argv: ["node", STALE_ENTRYPOINT], startDir: root });
+    assert.throws(() => assertManagedPiRuntime(resolved), /Stale Pi runtime before launch:.*release 1\.6\.0.*Current Pi version.*1\.8\.0.*restart the parent Pi pane\/session/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("#350 pi list parsing and installed-vs-live diff block stale sessions", () => {
+  const listed = parsePiList([
+    "User packages:",
+    "  npm:@piewf/herdr",
+    "    /root/.pi/agent/npm/node_modules/@piewf/herdr",
+    "  npm:pi-extensible-workflows (filtered)",
+    "    /root/.pi/agent/npm/node_modules/pi-extensible-workflows",
+    "Project packages:",
+    "  git:github.com/vekexasia/chrome-cdp-skill@feat/cdp-ws-url",
+    "    /repo/.pi/git/vekexasia/chrome-cdp-skill",
+  ].join("\n"));
+  assert.deepEqual(listed.map((entry) => entry.name), ["@piewf/herdr", "pi-extensible-workflows", "github.com/vekexasia/chrome-cdp-skill@feat/cdp-ws-url"]);
+  assert.equal(listed[1].filtered, true);
+  const report = inspectInstalledVsLive({ listed, liveNames: new Set(["@piewf/herdr"]) });
+  assert.deepEqual(report.missing, ["pi-extensible-workflows", "github.com/vekexasia/chrome-cdp-skill@feat/cdp-ws-url"]);
+  assert.throws(
+    () => assertInstalledMatchesLive({ listed, liveNames: new Set(["@piewf/herdr"]) }),
+    /pi-extensible-workflows.*BLOCKED: session restart required.*restart the Pi session and redispatch/,
+  );
+  assert.equal(inspectInstalledVsLive({ listed, liveNames: new Set(listed.map((entry) => entry.name)) }).status, "available");
 });
 
 test("#350 stale role reports BLOCKED with the exact session-restart instruction", () => {
