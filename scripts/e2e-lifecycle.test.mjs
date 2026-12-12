@@ -16,5 +16,14 @@ test("e2e lifecycle suite runs green against the packed artifact", { timeout: 12
   assert.equal(r.status, 0, `e2e harness failed:\n${r.stdout}\n${r.stderr}`);
   assert.match(r.stdout, /E2E PASS all scenarios green \(packed artifact\)/);
   assert.match(r.stdout, /negative-stripped-provenance .*refused=true/);
-  assert.match(r.stdout, /verifier\+closure\(CLOSED\)/);
+  assert.match(r.stdout, /negative-self-review .*refused, holder record byte-identical/);
+  assert.match(r.stdout, /negative-same-run-reviewer .*refused, holder record byte-identical/);
+  assert.match(r.stdout, /negative-forged-reviewer-identity .*state=BLOCKED evidence=blocked/);
+  assert.match(r.stdout, /negative-wrong-sha-evidence .*state=BLOCKED/);
+  assert.match(r.stdout, /reviewer-successor-replay .*state=READY run=44444444-4444-4444-8444-444444444444 expectedRole=reviewer unchanged=true/);
+  assert.match(r.stdout, /reviewer-successor-working .*state=WORKING run=44444444-4444-4444-8444-444444444444 expectedRole=reviewer/);
+  assert.match(r.stdout, /negative-developer-under-reviewer-successor .*refused, holder record byte-identical/);
+  assert.match(r.stdout, /reviewer-successor-working-first .*state=WORKING run=44444444-4444-4444-8444-444444444444 expectedRole=reviewer inheritedAgentId=false/);
+  assert.match(r.stdout, /reviewer-report\(READY\) .*run=44444444-4444-4444-8444-444444444444 evidence=verified/);
+  assert.match(r.stdout, /verifier\+closure\(CLOSED\) .*run=55555555-5555-4555-8555-555555555555/);
 });
