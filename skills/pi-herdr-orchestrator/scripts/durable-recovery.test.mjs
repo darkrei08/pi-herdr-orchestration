@@ -232,7 +232,7 @@ test("mode 2 parent restart: fresh process re-reads bind, pending ask, graph and
     persistGraphState(graphDir, graph);
     const before = latestReport(dir, "I#292");
 
-    // Fresh child process == parent restart: no in-process state survives.
+    // Fresh child process: parent restart, no in-process state survives.
     const reader = join(root, "restart-reader.mjs");
     writeFileSync(reader, `
 import { loadGraphState, planSupervisorRecovery } from ${JSON.stringify(pathToFileURL(join(HERE, "graph-supervisor.mjs")).href)};
@@ -483,7 +483,11 @@ test("mode 8 concurrent graph saves: two child processes cannot corrupt graph.js
     writeFileSync(harness, `
 import { stepGraphState, loadGraphState, saveGraphState } from ${JSON.stringify(pathToFileURL(join(HERE, "graph-supervisor.mjs")).href)};
 const deadline = Date.now() + 15000;
-while (!process.env.BARRIER_EXISTS && Date.now() < deadline) { const { existsSync } = await import("node:fs"); if (existsSync(process.env.BARRIER)) break; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20); }
+while (!process.env.BARRIER_EXISTS && Date.now() < deadline) {
+  const { existsSync } = await import("node:fs");
+  if (existsSync(process.env.BARRIER)) break;
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+}
 let state = loadGraphState(process.argv[2]);
 state = stepGraphState(state, { type: "start", nodeId: process.env.NODE_ID });
 saveGraphState(process.argv[2], state);
