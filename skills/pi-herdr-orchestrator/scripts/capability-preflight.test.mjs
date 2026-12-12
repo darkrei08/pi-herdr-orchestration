@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { assertLiveAgentCapabilities, assertManagedPiRuntime, assertWorktreeCapability, assertWorktreeOption, inspectLiveAgentCapabilities, inspectManagedPiRuntime, inspectWorktreeCapability, inspectWorktreeOption, managedInstallRoot, managedReleaseVersionFromPath, piEntrypointFromResolvedUrl, readManagedCurrentVersion, resolveManagedPiRuntime } from "./capability-preflight.mjs";
+import { assertLiveAgentCapabilities, assertManagedPiRuntime, assertWorktreeCapability, assertWorktreeOption, inspectLiveAgentCapabilities, inspectManagedPiRuntime, inspectWorktreeCapability, inspectWorktreeOption, managedInstallRoot, managedReleaseVersionFromPath, piEntrypointFromNodeModules, piEntrypointFromResolvedUrl, readManagedCurrentVersion, resolveManagedPiRuntime } from "./capability-preflight.mjs";
 
 function context(overrides = {}) {
   return {
@@ -133,7 +133,7 @@ test("rejects withWorktree from a subagent script before launch, naming the laye
   assert.deepEqual(report.problems.map((problem) => problem.kind), ["layer"]);
   assert.throws(
     () => assertWorktreeCapability({ requested: true, layer: "subagent", callForm: "direct" }),
-    /withWorktree from a subagent script is rejected by the runtime with INVALID_METADATA.*herdr worktree create --base dev/,
+    /withWorktree from a subagent script is rejected by the runtime with INVALID_METADATA.*herdr worktree create --base origin\/dev/,
   );
 });
 
@@ -276,4 +276,52 @@ test("rejects a worktree passed as an agent option instead of a scope", () => {
   assert.match(problem.message, /ignored by the runtime and shares the caller checkout/);
   assert.match(problem.message, /withWorktree\(name, callback\)/);
   assert.throws(() => assertWorktreeOption({ worktree: "issue-42" }), /Worktree dispatch unsupported before launch/);
+});
+
+// #350 regressions: Pi 1.9.1 (bin-only CLI, exports "." without main),
+// pnpm symlink layout, and the stale-session BLOCKED receipt.
+test("#350 finds a bin-only Pi package via node_modules walk-up without exports resolution", () => {
+  const root = mkdtempSync(join(tmpdir(), "orch350-binonly-"));
+  try {
+    const pkgRoot = join(root, "node_modules", "@earendil-works", "pi-coding-agent");
+    mkdirSync(join(pkgRoot, "dist", "bundle"), { recursive: true });
+    writeFileSync(join(pkgRoot, "dist", "bundle", "cli.js"), "// cli");
+    writeFileSync(join(pkgRoot, "package.json"), JSON.stringify({
+      name: "@earendil-works/pi-coding-agent", version: "1.9.1",
+      bin: { pi: "dist/bundle/cli.js" },
+      exports: { ".": { types: "./dist/index.d.ts", import: "./dist/index.js" } },
+    }));
+    const nested = join(root, "a", "b");
+    mkdirSync(nested, { recursive: true });
+    assert.equal(piEntrypointFromNodeModules(nested), join(pkgRoot, "dist", "bundle", "cli.js"));
+    assert.equal(piEntrypointFromNodeModules(join(tmpdir(), "orch350-no-pkg-here")), null);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("#350 resolveManagedPiRuntime falls back to node_modules when import.meta.resolve fails (exports without main)", () => {
+  const root = mkdtempSync(join(tmpdir(), "orch350-resolve-"));
+  try {
+    const pkgRoot = join(root, "node_modules", "@earendil-works", "pi-coding-agent");
+    mkdirSync(join(pkgRoot, "dist", "bundle"), { recursive: true });
+    writeFileSync(join(pkgRoot, "dist", "bundle", "cli.js"), "// cli");
+    writeFileSync(join(pkgRoot, "package.json"), JSON.stringify({ name: "@earendil-works/pi-coding-agent", bin: { pi: "dist/bundle/cli.js" }, exports: { ".": { import: "./dist/index.js" } } }));
+    const resolved = resolveManagedPiRuntime({
+      env: { PI_MANAGED_INSTALL_ROOT: join(root, "install") },
+      argv: ["node"],
+      startDir: root,
+      resolveModule: () => { throw new Error("No exports main defined"); },
+    });
+    assert.equal(resolved.entrypoint, join(pkgRoot, "dist", "bundle", "cli.js"));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("#350 stale role reports BLOCKED with the exact session-restart instruction", () => {
+  assert.throws(
+    () => assertLiveAgentCapabilities({
+      context: context({ options: { role: "scout" } }),
+      configuration: { skills: ["!*"], extensions: ["!*"] },
+      roleHookAvailable: false,
+    }),
+    /Live agent capabilities unavailable before dispatch: role=scout\. BLOCKED: session restart required.*restart the Pi session and redispatch/,
+  );
 });

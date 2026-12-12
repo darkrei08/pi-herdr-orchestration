@@ -68,7 +68,7 @@ export function inspectWorktreeCapability({ requested = false, layer, callForm, 
   if (!WORKTREE_LAYERS.has(layer)) {
     problems.push({
       kind: "layer",
-      message: `withWorktree from a ${layer ?? "unknown"} script is rejected by the runtime with INVALID_METADATA: only a direct call in the top-level workflow script is supported. Create the worktree with \`herdr worktree create --base dev\` and pass it as the tab working directory.`,
+      message: `withWorktree from a ${layer ?? "unknown"} script is rejected by the runtime with INVALID_METADATA: only a direct call in the top-level workflow script is supported. Create the worktree with \`herdr worktree create --base origin/dev\` and pass it as the tab working directory.`,
     });
   }
   if (!WORKTREE_CALL_FORMS.has(callForm)) {
@@ -90,7 +90,7 @@ export function inspectWorktreeOption(options = {}) {
   if (options.worktree === undefined) return null;
   return {
     kind: "worktree-option",
-    message: "a `worktree` agent option is ignored by the runtime and shares the caller checkout: use a direct top-level withWorktree(name, callback) scope, or create the worktree with `herdr worktree create --base dev` and pass it as the tab working directory.",
+    message: "a `worktree` agent option is ignored by the runtime and shares the caller checkout: use a direct top-level withWorktree(name, callback) scope, or create the worktree with `herdr worktree create --base origin/dev` and pass it as the tab working directory.",
   };
 }
 
@@ -194,26 +194,70 @@ export function assertManagedPiRuntime(input) {
   return report;
 }
 
-export function resolveManagedPiRuntime({ env = process.env, homeDir = homedir(), argv = process.argv, resolveModule = (specifier) => import.meta.resolve(specifier), exists = existsSync, readFile = readFileSync } = {}) {
+export function resolveManagedPiRuntime({ env = process.env, homeDir = homedir(), argv = process.argv, resolveModule = (specifier) => import.meta.resolve(specifier), exists = existsSync, readFile = readFileSync, startDir = process.cwd(), realpath = null } = {}) {
   const installRoot = managedInstallRoot({ env, homeDir });
   const currentVersion = readManagedCurrentVersion(installRoot, readFile);
   const argvEntrypoint = typeof argv[1] === "string" && managedReleaseVersionFromPath(argv[1]) ? argv[1] : null;
   let resolvedEntrypoint = null;
   if (!argvEntrypoint) {
-    try {
-      resolvedEntrypoint = piEntrypointFromResolvedUrl(resolveModule(PI_PACKAGE_NAME), { exists, readFile });
-    } catch {
-      resolvedEntrypoint = null;
+    // Pi 1.9.1 declares bin.pi only and exports "." without a main
+    // condition, so import.meta.resolve fails (ERR_PACKAGE_PATH_NOT_EXPORTED
+    // / "No exports main defined") whenever the flat npm symlink bridge
+    // at npm/node_modules/@earendil-works/pi-coding-agent is absent
+    // (pnpm layout). Walk node_modules directly — realpath collapses
+    // pnpm symlinks — and accept a bin-only CLI declaration.
+    resolvedEntrypoint = piEntrypointFromNodeModules(startDir, { exists, readFile, realpath });
+    if (!resolvedEntrypoint && currentVersion) {
+      resolvedEntrypoint = piEntrypointFromNodeModules(join(installRoot, "releases", currentVersion), { exists, readFile, realpath });
+    }
+    if (!resolvedEntrypoint) {
+      try {
+        resolvedEntrypoint = piEntrypointFromResolvedUrl(resolveModule(PI_PACKAGE_NAME), { exists, readFile });
+      } catch {
+        resolvedEntrypoint = null;
+      }
     }
   }
   return { installRoot, currentVersion, entrypoint: argvEntrypoint ?? resolvedEntrypoint, exists };
+}
+
+// Walk up from startDir looking for node_modules/@earendil-works/
+// pi-coding-agent/package.json (flat npm, pnpm symlink, or managed
+// release layout all collapse here). Returns the bin.pi entrypoint
+// path, the package root when no bin is declared, or null.
+export function piEntrypointFromNodeModules(startDir, { exists = existsSync, readFile = readFileSync, realpath = null } = {}) {
+  if (typeof startDir !== "string" || startDir.length === 0) return null;
+  let current = startDir;
+  for (;;) {
+    const candidate = join(current, "node_modules", "@earendil-works", "pi-coding-agent");
+    const manifestPath = join(candidate, "package.json");
+    if (exists(manifestPath)) {
+      try {
+        const manifest = JSON.parse(String(readFile(manifestPath, "utf8")));
+        if (manifest.name === PI_PACKAGE_NAME) {
+          const root = realpath ? realpath(candidate) : candidate;
+          const bin = typeof manifest.bin === "string" ? manifest.bin : manifest.bin?.pi;
+          return typeof bin === "string" && bin ? join(root, bin) : root;
+        }
+      } catch {
+        return null;
+      }
+    }
+    const parent = dirname(current);
+    if (parent === current) return null;
+    current = parent;
+  }
 }
 
 export function assertLiveAgentCapabilities(input) {
   const report = inspectLiveAgentCapabilities(input);
   if (report.missing.length > 0) {
     const missing = report.missing.map(({ kind, name }) => `${kind}=${name}`).join(", ");
-    throw new Error(`Live agent capabilities unavailable before dispatch: ${missing}. Installed package presence is not live capability evidence.`);
+    const roleStale = report.missing.some(({ kind }) => kind === "role");
+    const remedy = roleStale
+      ? " BLOCKED: session restart required — the pi-ext-roles hook is not live in this session (installed package presence is not live capability evidence); restart the Pi session and redispatch."
+      : " Installed package presence is not live capability evidence; check the live session is current (restart the Pi session if packages were installed/updated after this session started).";
+    throw new Error(`Live agent capabilities unavailable before dispatch: ${missing}.${remedy}`);
   }
   return report;
 }
