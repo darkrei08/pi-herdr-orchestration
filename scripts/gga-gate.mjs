@@ -1,11 +1,18 @@
 #!/usr/bin/env node
 // Candidate-bound GGA gate (#362): deterministic checks, then ONE verifier
 // run against the current candidate (mailbox pinned-verifier contract).
-// No in-process re-roll: PASS requires that single run to return zero
-// blocking findings. Convergence happens across invocations with NEW
-// candidate SHAs; the same stable blocking finding on >=3 distinct
-// candidate SHAs is STALLED (tracked in the caller-provided --history JSONL
-// chain). Receipts bind candidate+base+tree+scope+config+policy+findings
+// Findings are INPUT, not verifier output: --findings is a reviewer
+// attestation in evidence-binding shape (task/run/candidate identity plus
+// a findings array, produced by the reviewer workflow through the mailbox
+// evidence-binding flow) that exists BEFORE the gate runs. The gate only
+// classifies/verifies it; real gga never writes that file, and stale
+// findings bound to another candidate can never PASS a new candidate.
+// No in-process re-roll: PASS requires that single verifier run to exit 0
+// and the attested findings to carry zero blocking entries. Convergence
+// happens across invocations with NEW candidate SHAs; the same stable
+// blocking finding on >=3 distinct candidate SHAs is STALLED (tracked in
+// the caller-provided --history JSONL chain). Receipts bind
+// candidate+base+tree+scope+config+policy+verifier identity+findings
 // digest to the tree state the PASS was earned on. They are
 // integrity-bound to that tree state only: the caller protects the receipt
 // path; receipts are NOT cryptographically signed.
@@ -17,9 +24,10 @@ import { fileURLToPath } from "node:url";
 import { resolvePinnedVerifierCommands } from "../skills/pi-herdr-orchestrator/scripts/mailbox.mjs";
 import { REVIEW_PROFILE_PATH, buildReviewScope, candidateFileContent, changedPaths, resolveCandidate, sha256, verifyFindings } from "../skills/pi-herdr-orchestrator/scripts/review-contract.mjs";
 
-export const GATE_POLICY_REV = "gga-gate/policy/v2";
+export const GATE_POLICY_REV = "gga-gate/policy/v3";
 export const GATE_STALL_CAP = 3;
 export const VERIFIER_TIMEOUT_MS = 900_000;
+export const VERIFIER_VERSION_TIMEOUT_MS = 30_000;
 export const CHECK_TIMEOUT_MS = 900_000;
 export const DEFAULT_DETERMINISTIC_CHECKS = Object.freeze([
   { name: "lint", command: "npm", args: ["run", "lint"] },
@@ -30,8 +38,16 @@ function normalizeRules(rules) {
   return [...new Set((Array.isArray(rules) ? rules : []).map(String))].sort();
 }
 
-export function gatePolicyRev(policy = {}) {
-  return sha256(JSON.stringify({ rev: GATE_POLICY_REV, nonBlockingRules: normalizeRules(policy.nonBlockingRules ?? policy.non_blocking_rules) }));
+// The verifier identity (pinned command + captured --version output) is
+// part of the policy revision: a different verifier build can never reuse
+// a PASS receipt earned under another one.
+export function gatePolicyRev(policy = {}, verifier = {}) {
+  return sha256(JSON.stringify({
+    rev: GATE_POLICY_REV,
+    nonBlockingRules: normalizeRules(policy.nonBlockingRules ?? policy.non_blocking_rules),
+    verifierCommand: verifier.verifierCommand ?? null,
+    verifierVersion: verifier.verifierVersion ?? null,
+  }));
 }
 
 // Stable per-finding identity. mailbox sameFindings is exact whole-array
@@ -110,6 +126,10 @@ export function receiptMatches(receipt, expected) {
     && receipt.scopeDigest === expected.scopeDigest
     && receipt.configDigest === expected.configDigest
     && receipt.policyRev === expected.policyRev
+    && typeof receipt.verifierCommand === "string"
+    && receipt.verifierCommand === expected.verifierCommand
+    && typeof receipt.verifierVersion === "string"
+    && receipt.verifierVersion === expected.verifierVersion
     && typeof receipt.findingsDigest === "string"
     && receipt.findingsDigest === expected.findingsDigest;
 }
@@ -186,18 +206,73 @@ function findingsDigestOf(path) {
   return sha256(readFileSync(path));
 }
 
-function readFindingsFile(path) {
-  if (!path || !existsSync(path)) return { findings: null, reason: "findings file is missing" };
-  try {
-    const parsed = JSON.parse(readFileSync(path, "utf8"));
-    const findings = Array.isArray(parsed) ? parsed : parsed?.findings;
-    return Array.isArray(findings) ? { findings, reason: null } : { findings: null, reason: "findings file must be a JSON findings array or {findings:[...]}" };
-  } catch (error) {
-    return { findings: null, reason: `findings file is malformed JSON: ${error.message}` };
-  }
+function isPresent(value) {
+  return value !== undefined && value !== null && value !== "";
 }
 
-export function runGate({ root = process.cwd(), candidate, base = null, policy = {}, env = process.env, deterministicChecks = DEFAULT_DETERMINISTIC_CHECKS, verifierCommand = null, verifierTimeoutMs = VERIFIER_TIMEOUT_MS, receiptPath = null, historyPath = null, findingsPath = null } = {}) {
+// Snapshot the attestation BEFORE any check or verifier run: digest its
+// exact bytes and enforce the mailbox identity rules (identityMismatch in
+// validateEvidenceBinding: task, run and candidate are all required and
+// must match the expected identity). A bare findings array carries no
+// identity and is rejected fail-closed, as is any layer (top-level binding
+// or nested review object) whose identity is absent or mismatched.
+function readAttestation(path, { candidate, expectedTask = null, expectedRun = null } = {}) {
+  if (!path || !existsSync(path)) return { digest: null, findings: null, reason: "findings file is missing" };
+  const bytes = readFileSync(path);
+  const digest = sha256(bytes);
+  let parsed;
+  try {
+    parsed = JSON.parse(bytes.toString("utf8"));
+  } catch (error) {
+    return { digest, findings: null, reason: `findings file is malformed JSON: ${error.message}` };
+  }
+  const review = parsed && typeof parsed === "object" && !Array.isArray(parsed) && parsed.review && typeof parsed.review === "object" ? parsed.review : null;
+  const findings = review?.findings ?? (Array.isArray(parsed) ? parsed : parsed?.findings);
+  if (!Array.isArray(findings)) {
+    return { digest, findings: null, reason: "findings attestation must carry a findings array (evidence-binding shape)" };
+  }
+  const layers = [];
+  if (review) {
+    layers.push(review);
+    if ("task" in parsed || "run" in parsed || "candidate" in parsed) layers.push(parsed);
+  } else if (parsed && typeof parsed === "object") {
+    layers.push(parsed);
+  }
+  for (const layer of layers) {
+    for (const field of ["task", "run", "candidate"]) {
+      if (!isPresent(layer[field])) {
+        return { digest, findings: null, reason: `findings attestation identity field ${field} is absent` };
+      }
+    }
+    if (layer.candidate !== candidate) {
+      return { digest, findings: null, reason: "findings attestation identity field candidate does not match the gate candidate (stale findings)" };
+    }
+    if (isPresent(expectedTask) && layer.task !== expectedTask) {
+      return { digest, findings: null, reason: "findings attestation identity field task does not match the expected task" };
+    }
+    if (isPresent(expectedRun) && layer.run !== expectedRun) {
+      return { digest, findings: null, reason: "findings attestation identity field run does not match the expected run" };
+    }
+  }
+  return { digest, findings, reason: null };
+}
+
+// Pinned-verifier identity: spawn `<cmd> --version` bounded at 30s. Any
+// failure (spawn error, non-zero exit, empty output) fails closed.
+function verifierVersionOf(command, root, env, timeoutMs) {
+  const result = spawnSync(command, ["--version"], {
+    cwd: root,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+    timeout: timeoutMs,
+    env: { ...process.env, ...env },
+  });
+  if (result.error || result.status !== 0) return null;
+  const version = `${result.stdout ?? ""} ${result.stderr ?? ""}`.replace(/\s+/g, " ").trim();
+  return version || null;
+}
+
+export function runGate({ root = process.cwd(), candidate, base = null, task: expectedTask = null, run: expectedRun = null, policy = {}, env = process.env, deterministicChecks = DEFAULT_DETERMINISTIC_CHECKS, verifierCommand = null, verifierTimeoutMs = VERIFIER_TIMEOUT_MS, verifierVersionTimeoutMs = VERIFIER_VERSION_TIMEOUT_MS, receiptPath = null, historyPath = null, findingsPath = null } = {}) {
   const commit = resolveCandidate(root, candidate);
   if (!commit) throw new Error("gate candidate must be an immutable commit id");
   const scope = buildReviewScope({ root, candidate: commit });
@@ -211,6 +286,8 @@ export function runGate({ root = process.cwd(), candidate, base = null, policy =
     scopeDigest: scope.scope_digest,
     configDigest: configDigestOf(root, commit),
     policyRev: gatePolicyRev(policy),
+    verifierCommand: null,
+    verifierVersion: null,
   };
   const findingsAbs = findingsPath ? resolve(root, findingsPath) : null;
   const done = (verdict, exitCode, extra, classifications = [], findingIds = []) => {
@@ -218,6 +295,16 @@ export function runGate({ root = process.cwd(), candidate, base = null, policy =
     writeReceipt(receiptPath, { ...binding, findingsDigest: result.findingsDigest ?? findingsDigestOf(findingsAbs), verdict, classifications, findingIds });
     return result;
   };
+
+  // Findings snapshot BEFORE checks/verifier: digest the exact bytes and
+  // require the attestation identity to bind to this candidate. Missing,
+  // malformed or stale findings BLOCK the gate with zero verifier runs.
+  const attestation = readAttestation(findingsAbs, { candidate: commit, expectedTask, expectedRun });
+  if (attestation.reason) {
+    return done("BLOCKED", 2, { reason: attestation.reason, findingsDigest: attestation.digest, requiredDecision: "produce a candidate-bound findings attestation via the reviewer (mailbox evidence-binding) workflow" });
+  }
+  const preDigest = attestation.digest;
+  const attestedFindings = attestation.findings;
 
   const head = gitOut(root, ["rev-parse", "HEAD"]);
   if (head !== commit) {
@@ -227,6 +314,21 @@ export function runGate({ root = process.cwd(), candidate, base = null, policy =
   if (porcelain.status !== 0 || porcelain.stdout.trim()) {
     return done("BLOCKED", 2, { reason: "dirty candidate: tracked tree is not clean", requiredDecision: "commit or stash candidate changes before running the gate" });
   }
+
+  // Resolve the pinned verifier and capture its identity before anything
+  // can reuse a receipt: policyRev and every PASS receipt bind the exact
+  // command string and --version output (mailbox pinned-verifier contract).
+  const command = verifierCommand ?? resolvePinnedVerifierCommands(env).gga;
+  if (!command) {
+    return done("BLOCKED", 2, { requiredDecision: "pin a GGA verifier (ORCH_GGA_VERIFY_COMMAND)", reason: "no pinned verifier command" });
+  }
+  const verifierVersion = verifierVersionOf(command, root, env, verifierVersionTimeoutMs);
+  if (!verifierVersion) {
+    return done("BLOCKED", 2, { reason: "verifier version unavailable", requiredDecision: "fix the pinned verifier so `<command> --version` succeeds" });
+  }
+  binding.verifierCommand = command;
+  binding.verifierVersion = verifierVersion;
+  binding.policyRev = gatePolicyRev(policy, { verifierCommand: command, verifierVersion });
 
   for (const check of deterministicChecks) {
     const run = runCheck(check, root);
@@ -238,15 +340,11 @@ export function runGate({ root = process.cwd(), candidate, base = null, policy =
     }
   }
 
+  // PASS reuse requires the full binding to match, verifier identity and
+  // findings digest included; a different verifier version forces a re-run.
   const prior = receiptPath && existsSync(receiptPath) ? readReceipt(receiptPath) : null;
-  const preDigest = findingsDigestOf(findingsAbs);
   if (prior?.verdict === "PASS" && receiptMatches(prior, { ...binding, findingsDigest: preDigest })) {
     return { verdict: "PASS", exitCode: 0, reused: true, classifications: prior.classifications ?? [], unresolvedFindingIds: [], requiredDecision: null, findingsDigest: preDigest, ...binding };
-  }
-
-  const command = verifierCommand ?? resolvePinnedVerifierCommands(env).gga;
-  if (!command) {
-    return done("BLOCKED", 2, { requiredDecision: "pin a GGA verifier (ORCH_GGA_VERIFY_COMMAND)", reason: "no pinned verifier command" });
   }
 
   let history = [];
@@ -256,23 +354,27 @@ export function runGate({ root = process.cwd(), candidate, base = null, policy =
     return done("BLOCKED", 2, { reason: error.message, requiredDecision: "fix the history chain file" });
   }
 
-  // Mailbox contract, mirrored: pinned command, ["run","--ci","--no-cache"],
-  // 900s timeout. The verifier's findings arrive via the --findings file
-  // (GGA_GATE_FINDINGS), never invented from verifier stdout.
+  // Mailbox contract, mirrored exactly: pinned command, ["run","--ci",
+  // "--no-cache"], 900s timeout, verdict from the exit code alone (0 =
+  // provider PASS). The verifier never writes the findings attestation:
+  // no findings path is handed to it, and the file is re-digested after
+  // the run so any mutation during the run BLOCKS the gate.
   const run = spawnSync(command, ["run", "--ci", "--no-cache"], {
     cwd: root,
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
     timeout: verifierTimeoutMs,
-    env: { ...process.env, ...env, GGA_GATE_CANDIDATE: commit, GGA_GATE_SCOPE_DIGEST: binding.scopeDigest, GGA_GATE_FINDINGS: findingsAbs ?? "" },
+    env: { ...process.env, ...env, GGA_GATE_CANDIDATE: commit, GGA_GATE_SCOPE_DIGEST: binding.scopeDigest },
   });
   const postDigest = findingsDigestOf(findingsAbs);
-  const read = readFindingsFile(findingsAbs);
-  const findings = read.findings ?? [];
+  const findings = attestedFindings;
   const normalized = findings.map((finding) => (finding && typeof finding === "object" && !finding.path && finding.file ? { ...finding, path: finding.file } : finding));
   const { entries, blockingIds, malformed } = classifyFindings(normalized, present, { deletedPaths: deletedFiles, nonBlockingRules: policy.nonBlockingRules ?? policy.non_blocking_rules });
   const allIds = [...new Set(entries.map((entry) => entry.id))].sort();
 
+  if (postDigest !== preDigest) {
+    return done("BLOCKED", 2, { reason: "findings file changed during the verifier run", requiredDecision: "produce a fresh candidate-bound findings attestation; the gate does not generate findings", unresolvedFindingIds: blockingIds, findingsDigest: postDigest }, entries, allIds);
+  }
   if (run.error || run.status !== 0) {
     return done("BLOCKED", 2, { reason: run.error ? `verifier timed out or failed to spawn: ${run.error.message}` : `verifier exited non-zero (${run.status})`, requiredDecision: "fix the verifier/provider verdict; findings are classified for reporting only", unresolvedFindingIds: blockingIds, findingsDigest: postDigest }, entries, allIds);
   }
@@ -284,10 +386,6 @@ export function runGate({ root = process.cwd(), candidate, base = null, policy =
     const reason = malformed ? "malformed finding without path" : verified.reason;
     return done("BLOCKED", 2, { reason, requiredDecision: "produce verifiable findings bound to the candidate tree", unresolvedFindingIds: blockingIds, findingsDigest: postDigest }, entries, allIds);
   }
-  if (read.findings === null) {
-    return done("BLOCKED", 2, { reason: read.reason, requiredDecision: "produce the --findings evidence file", findingsDigest: postDigest }, entries, allIds);
-  }
-
   if (blockingIds.length === 0) {
     return done("PASS", 0, { findingsDigest: postDigest }, entries, allIds);
   }
@@ -308,6 +406,8 @@ function parseArgs(argv) {
     const value = argv[++i];
     if (value === undefined) throw new Error(`missing value for ${flag}`);
     if (key === "candidate") opts.candidate = value;
+    else if (key === "task") opts.task = value;
+    else if (key === "run") opts.run = value;
     else if (key === "root") opts.root = resolve(value);
     else if (key === "base") opts.base = value;
     else if (key === "receipt") opts.receiptPath = value;
