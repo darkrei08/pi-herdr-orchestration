@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Universal bootstrap B3 check/dry-run/apply (`init-repository.mjs`, #331)**: `--check` read-only verification (0 initialized-ok, 1 NOT_INITIALIZED/conflict/misconfigured, 2 BLOCKED_UNVERIFIED, coded `CODE:` reasons) exempt from the baseline block, which now gates only `--apply` while dry-run still prints the full plan from non-baseline branches. Engram identity is canonical in the git common dir (divergent per-worktree identities are reported, never created or overwritten); apply writes are temp-file + rename behind a PID lock with stale-lock stealing and an append-only journal in the common dir; targets are handled with `lstat` semantics so broken symlinks fail coded (`BROKEN_SYMLINK`) instead of being followed or overwritten.
+
 ### Fixed
 
 - **Typed wayfinder reference classification in snapshots (`companion-snapshot.mjs`)**: map-body refs are classified snapshot-side as child, hard-dependency, advisory, external-repo, decision-history, research-evidence or cross-map (`classifyIssueRefs`, per-map `references`/`referenceSummary`/`unknownReferences`). Unclassified prose refs are advisory (`prose-mention`) and no longer UNKNOWN the frontier; UNKNOWN is reserved for unresolved child/hard-dep refs, ambiguous external refs and dependency cycles (members named). Historical map bodies are never rewritten.
