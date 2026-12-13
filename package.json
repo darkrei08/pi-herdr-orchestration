@@ -1,6 +1,9 @@
 {
   "name": "pi-herdr-orchestration",
-  "version": "1.12.1",
+  "version": "1.13.0",
+  "publishConfig": {
+    "access": "public"
+  },
   "description": "Deterministic multi-agent repository orchestration for Pi, Herdr, and AI coding agents",
   "type": "module",
   "bin": {

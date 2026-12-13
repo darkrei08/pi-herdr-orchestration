@@ -5,14 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.13.0] - 2026-12-13
 
 ### Added
+
+- **Pi Harness Governance CLI (`pi-harness-governance`, EAHG)**: `scripts/pi-harness-governance.mjs` with tests, SSG governance-events catalog, and `docs/governance-cli.md` / `docs/governance-events.md`. Governance companion slice stays in `pi-companion`; this package owns the harness-governance surface.
+- **Review gates**: GGA gate (`scripts/gga-gate.mjs`), PR-Agent gate evaluator (`scripts/pr-agent-gate.mjs`, #328), PR-Agent review workflow on `workflow_run` with fail-closed check-run publishing, and a release reconcile workflow.
+- **Release classification and staged publish**: `scripts/release-classify.mjs` plus a rewritten publish workflow (direct/staged modes, tag==version verification, provenance via npm trusted publishing).
+- **Conformance and hook-order evidence**: deterministic conformance scenario (`scripts/conformance-scenario.mjs`, #337), runtime `before_agent_start` hook-order probe and measurement record (#333).
+- **Mailbox residuals (#288)**: E8 reviewer-report link and E9 bounded provider-unverified override in the orchestrator mailbox.
+- **Companion transport**: `companion-transport.mjs` alongside the snapshot/controller governance slice.
+- **ICM documentation restructure**: catalogs at `docs/README.md`, `docs/architecture/INDEX.md`, and `docs/agent-harness-governance/CONTEXT.md`; dated evidence and compatibility records moved to `docs/evidence/` and `docs/compatibility/` shelves with history preserved.
 
 - **Universal bootstrap B3 check/dry-run/apply (`init-repository.mjs`, #331)**: `--check` read-only verification (0 initialized-ok, 1 NOT_INITIALIZED/conflict/misconfigured, 2 BLOCKED_UNVERIFIED, coded `CODE:` reasons) exempt from the baseline block, which now gates only `--apply` while dry-run still prints the full plan from non-baseline branches. Engram identity is canonical in the git common dir (divergent per-worktree identities are reported, never created or overwritten); apply writes are temp-file + rename behind a PID lock with stale-lock stealing and an append-only journal in the common dir; targets are handled with `lstat` semantics so broken symlinks fail coded (`BROKEN_SYMLINK`) instead of being followed or overwritten.
 
 ### Fixed
 
+- **Actions startup failures (#328, #375)**: `${{ cancelled() }}` in step `env:` made GitHub reject the whole workflow file at push validation, failing every push run. Publish/review steps now use `if: always()` plus `job.status`.
+- **Governance binary renamed (#376)**: `pi-governance` -> `pi-harness-governance` (the unscoped `pi-governance` npm name belongs to an unrelated ACP permission extension; any future separable package ships unpinned as `npm:pi-harness-governance`).
 - **Typed wayfinder reference classification in snapshots (`companion-snapshot.mjs`)**: map-body refs are classified snapshot-side as child, hard-dependency, advisory, external-repo, decision-history, research-evidence or cross-map (`classifyIssueRefs`, per-map `references`/`referenceSummary`/`unknownReferences`). Unclassified prose refs are advisory (`prose-mention`) and no longer UNKNOWN the frontier; UNKNOWN is reserved for unresolved child/hard-dep refs, ambiguous external refs and dependency cycles (members named). Historical map bodies are never rewritten.
 
 ## [1.12.1] - 2026-12-13
