@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// pi-governance: thin read-only CLI over existing modules (release-classify,
+// pi-harness-governance: thin read-only CLI (Pi Harness Governance / EAHG) over existing modules (release-classify,
 // companion-controller, companion-snapshot computeFrontier). No new state.
 // Exit codes: 0 state report ok, 1 doctor/verify failure, 2 usage,
 // 3 unavailable/UNKNOWN. Errors are JSON on stderr; reports are JSON on stdout.

@@ -1,4 +1,4 @@
-# pi-governance CLI
+# pi-harness-governance CLI — Pi Harness Governance (EAHG)
 
 Thin read-only executable over existing modules (`scripts/release-classify.mjs`,
 `companion-controller.mjs`, `companion-snapshot.mjs` `computeFrontier`). No new

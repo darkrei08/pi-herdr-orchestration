@@ -3,7 +3,7 @@
 Pure, schema-first catalog and validator in
 `skills/pi-herdr-orchestrator/scripts/governance-events.mjs`
 (schema `governance-events/1`). Read-only access is exposed through
-`scripts/pi-governance.mjs` as `events` and `events validate <file.json>`.
+`scripts/pi-harness-governance.mjs` as `events` and `events validate <file.json>`.
 
 An event is a plain object:
 
@@ -66,9 +66,9 @@ not in the catalog, or the event is not an object), `INELIGIBLE_ACTOR`
 
 ## CLI
 
-- `node scripts/pi-governance.mjs events` prints
+- `node scripts/pi-harness-governance.mjs events` prints
   `{command, schema, events}` on stdout, exit 0.
-- `node scripts/pi-governance.mjs events validate <file.json>` prints
+- `node scripts/pi-harness-governance.mjs events validate <file.json>` prints
   `{command, valid, errors}` on stdout: exit 0 when valid, 1 when invalid,
   and 2 for usage or unreadable/unparseable input (JSON error on stderr,
   following the existing CLI conventions).

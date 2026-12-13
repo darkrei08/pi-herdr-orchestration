@@ -4,7 +4,7 @@
   "description": "Deterministic multi-agent repository orchestration for Pi, Herdr, and AI coding agents",
   "type": "module",
   "bin": {
-    "pi-governance": "./scripts/pi-governance.mjs"
+    "pi-harness-governance": "./scripts/pi-harness-governance.mjs"
   },
   "main": "skills/pi-herdr-orchestrator/scripts/check-environment.mjs",
   "scripts": {
@@ -37,8 +37,8 @@
     "init-repos:apply": "node scripts/init-repositories.mjs --apply",
     "mailbox": "node scripts/mailbox.mjs",
     "review:gate": "node scripts/gga-gate.mjs",
-    "governance": "node scripts/pi-governance.mjs",
-    "test:governance": "node --test scripts/pi-governance.test.mjs",
+    "governance": "node scripts/pi-harness-governance.mjs",
+    "test:governance": "node --test scripts/pi-harness-governance.test.mjs",
     "mailbox:status": "node scripts/mailbox.mjs status",
     "test:roster": "node --test scripts/agent-roster-diagnostic.test.mjs",
     "test:dispatch": "node --test skills/pi-herdr-orchestrator/scripts/dispatch.test.mjs",
