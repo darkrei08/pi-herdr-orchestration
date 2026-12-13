@@ -302,8 +302,9 @@ export function validateCommand(argv, { repoDir = null, maxOutputBytes = DEFAULT
         if (head === "--state" && !GH_STATE_VALUES.has(String(value).toLowerCase())) { badGhArg = arg; break; }
         if (head === "--json" && (typeof value !== "string" || value.split(",").some((f) => !GH_JSON_FIELDS.has(f.trim())))) { badGhArg = arg; break; }
         if (head === "--limit") {
-          const n = Number.parseInt(value, 10);
-          if (!(Number.isInteger(n) && n > 0 && n <= 100)) { badGhArg = arg; break; }
+          if (typeof value !== "string" || !/^[0-9]+$/.test(value)) { badGhArg = arg; break; }
+          const n = Number(value);
+          if (!(n > 0 && n <= 100)) { badGhArg = arg; break; }
         }
     }
     if (badGhArg !== null) return refuse(`gh option refused (not a bounded, repo-scoped read form): ${badGhArg.split("=")[0]}`);

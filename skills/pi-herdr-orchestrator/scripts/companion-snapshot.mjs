@@ -191,11 +191,11 @@ function scanIssueRefs(body, ownerRepo) {
     const heading = line.match(/^(#{1,6})\s+(.*)$/);
     if (heading) {
       const level = heading[1].length;
-      //NOTE: a deeper heading under a child section (e.g. "## Child tickets" then "### Open") stays inside it; only a heading at the section level or shallower replaces it.
-      if (inChildSection && level > childHeadingLevel) continue;
-      inChildSection = CHILD_SECTION.test(heading[2]);
-      childHeadingLevel = inChildSection ? level : 0;
-      continue;
+      //NOTE: a deeper heading under a child section (e.g. "## Child tickets" then "### Open") stays inside it; only a heading at the section level or shallower replaces it. Heading lines are still scanned for refs below: a ref on a non-child heading (e.g. "## Destination #123") is unclassified evidence, never silently dropped.
+      if (!(inChildSection && level > childHeadingLevel)) {
+        inChildSection = CHILD_SECTION.test(heading[2]);
+        childHeadingLevel = inChildSection ? level : 0;
+      }
     }
     //NOTE: inChildSection tracks the nearest preceding heading; refs (list or prose) are collected either way, split by whether that heading is a child section.
     const sink = inChildSection ? classified : unclassified;
@@ -720,9 +720,9 @@ export function createSnapshot({
         }
         const assignees = rawAssignees;
         const entry = { number: child.number ?? ref, title: redactString(child.title), state: childState, assignees };
-        //NOTE: `children` lists OPEN tickets only (its documented meaning); closed/named children also feed frontierTickets below via allChildren so edges naming a closed blocker resolve satisfied.
+        //NOTE: `children` lists open tickets only (its documented meaning, every recognized open state); closed/named children also feed frontierTickets below via allChildren so edges naming a closed blocker resolve satisfied.
         allChildren.push(entry);
-        if (childState.toUpperCase() === "OPEN") children.push(entry);
+        if (OPEN_TICKET_STATES.has(childState.toUpperCase())) children.push(entry);
       } catch {
         children.push({ number: ref, title: null, state: null, status: UNKNOWN, reason: "child issue output unparseable" });
       }

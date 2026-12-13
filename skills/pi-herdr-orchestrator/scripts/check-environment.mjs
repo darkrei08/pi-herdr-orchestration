@@ -5,7 +5,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync, statfsSync } from 
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { inspectManagedPiRuntime, resolveManagedPiRuntime } from "./capability-preflight.mjs";
+import { inspectManagedPiRuntime, parsePiList, resolveManagedPiRuntime } from "./capability-preflight.mjs";
 import { resolveCompactionOwner } from "./compaction-owner.mjs";
 
 const skillRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -175,8 +175,48 @@ export function managedPiRuntimeCheck(input = resolveManagedPiRuntime()) {
     checked_paths: report.checked,
     missing_path: report.missingPath,
     missing_release: report.missingRelease,
+    candidates: report.candidates,
+    problems: report.problems.map((problem) => ({ kind: problem.kind, path: problem.path ?? null, message: problem.message })),
     remedy: report.problems[0]?.message ?? null,
     required_for: ["Pi Workflow pane launches from a managed Pi install"],
+  });
+}
+
+// `pi list` is installed-inventory evidence, not live capability proof;
+// this check fails closed when a listed package path is missing on disk
+// (pruned pnpm store / stale bridge), which is the preflight half of the
+// installed-vs-live diff. The in-session half is assertInstalledMatchesLive
+// plus the live AgentPreparationContext gate in capability-preflight.
+export function piListCheck({ runList = null, exists = existsSync, piAvailable = null } = {}) {
+  let stdout = null;
+  if (runList) {
+    try { stdout = runList(); } catch { stdout = null; }
+  } else {
+    try {
+      const result = spawnSync(process.platform === "win32" ? "pi.cmd" : "pi", ["list"], { encoding: "utf8", timeout: 15000, shell: process.platform === "win32" });
+      if (!result.error && result.status === 0) stdout = result.stdout;
+    } catch {
+      stdout = null;
+    }
+  }
+  if (typeof stdout !== "string") {
+    // Mirror pi-managed-runtime: not_applicable only when Pi itself is
+    // absent (binary and package both missing); a present Pi whose list
+    // fails stays blocked so strict checks are not weakened.
+    const managed = runList || piAvailable !== null ? null : resolveManagedPiRuntime();
+    const available = piAvailable ?? (runList ? true : Boolean(commandVersion("pi")) || Boolean(findPackage("@earendil-works/pi-coding-agent")) || Boolean(managed?.entrypoint || managed?.currentVersion || managed?.candidates?.length));
+    if (!available) return record("pi-list", "not_applicable", { listed: 0, missing_paths: [], remedy: null, required_for: ["Pi Workflow dispatch preflight (installed-vs-live diff)"] });
+    return record("pi-list", "blocked", { listed: 0, missing_paths: [], remedy: "`pi list` unavailable; run the master preflight from a session that has a managed Pi launcher on PATH. BLOCKED: restart the Pi session and redispatch once the launcher resolves." });
+  }
+  const listed = parsePiList(stdout);
+  const missingPaths = listed.filter((entry) => !entry.path || !exists(entry.path)).map((entry) => entry.path ?? entry.name);
+  const unrecognized = listed.length === 0 && !/packages\s*:/.test(stdout);
+  const status = missingPaths.length > 0 || unrecognized ? "blocked" : "installed";
+  return record("pi-list", status, {
+    listed: listed.length,
+    missing_paths: missingPaths,
+    remedy: status === "blocked" ? (unrecognized ? "`pi list` output was not recognized (no packages section parsed): restart the Pi session so the managed launcher resolves the current release; do not dispatch from a stale session" : "listed package path(s) missing on disk: restart the Pi session so the managed launcher resolves the current release; do not dispatch from a stale session") : null,
+    required_for: ["Pi Workflow dispatch preflight (installed-vs-live diff)"] ,
   });
 }
 
@@ -380,6 +420,7 @@ checks.push(record("llmlingua", wizardImports.llmlingua ? "installed" : "missing
   required_for: ["Wizard-AI context reduction"],
 }));
 checks.push(managedPiRuntimeCheck());
+checks.push(piListCheck());
 checks.push(codegraphCheck());
 
 const codexContext = findPackage("pi-codex-context");
@@ -525,8 +566,8 @@ for (const [id, markers] of [
 
 checks.push(projectSkillCollisionCheck());
 checks.push(tempHeadroomCheck());
-const requiredIds = new Set(["skill", "node", "git", "pi-compaction-owner", "temp-headroom", "project-skill-collisions"]);
-const requiredFailures = checks.filter((check) => requiredIds.has(check.id) && check.status !== "installed");
+const requiredIds = new Set(["skill", "node", "git", "pi-compaction-owner", "temp-headroom", "project-skill-collisions", "pi-managed-runtime", "pi-list"]);
+const requiredFailures = checks.filter((check) => requiredIds.has(check.id) && check.status !== "installed" && !(check.id === "pi-managed-runtime" && check.status === "not_applicable") && !(check.id === "pi-list" && check.status === "not_applicable"));
 const result = {
   schema: "pi-herdr-orchestrator/capability-report-v1",
   skill_root: skillRoot,

@@ -161,6 +161,7 @@ test("mutation refusal table rejects writes, pane closes and agent starts", () =
     ["gh", "issue", "view", "1", "-w"],
     ["gh", "pr", "view", "1", "-w"],
     ["gh", "pr", "list", "-w"],
+    ["gh", "pr", "list", "--limit", "1junk"],
     ["gh", "issue", "view", "1", "--web=true"],
     ["gh", "issue", "view", "1", "-w=true"],
     ["herdr", "pane", "close", "--pane", "p1"],
