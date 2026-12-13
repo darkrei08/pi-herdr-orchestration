@@ -27,3 +27,5 @@ Recommended sequence:
 
 Do not put provider credentials, OAuth tokens or full review transcripts in the state envelope or durable memory. Store long output as a CI/file artifact and pass its path and digest.
 
+For a bounded local loop, `scripts/gga-gate.mjs --candidate <sha> --receipt <path>` runs the deterministic checks (lint, tests) before any review, scopes the review with `buildReviewScope` (`scope_digest`), dedups findings by stable id (path + rule + line bucket), and caps rounds at `min(policy, graph budget, 3)` via the loop supervisor. A PASS receipt is reused only when candidate, base, scope digest, config digest and policy revision all match; exhaustion prints `STALLED` with the unresolved finding ids and exits 2 instead of rotating models.
+
