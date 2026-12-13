@@ -100,7 +100,7 @@ Enforcement is layered and honest about its limits:
 
 ## 9. Interface (slice 1 deliverables)
 
-- `skills/pi-herdr-orchestrator/scripts/companion-snapshot.mjs` — `createSnapshot`, `computeFrontier`, `canonicalJson`, `snapshotDigest`, `redact`/`redactString`, `extractDestinationGists`, `extractIssueRefs`, `repoSlugFromRemote`. Pure helpers are exported for tests; the generator takes injectable `exec`/`env`/`now`.
+- `skills/pi-herdr-orchestrator/scripts/companion-snapshot.mjs` — `createSnapshot`, `computeFrontier`, `canonicalJson`, `snapshotDigest`, `redact`/`redactString`, `extractDestinationGists`, `extractIssueRefs`, `classifyIssueRefs`, `repoSlugFromRemote`. Pure helpers are exported for tests; the generator takes injectable `exec`/`env`/`now`.
 - `skills/pi-herdr-orchestrator/scripts/companion-controller.mjs` — `deriveIdentity`, `decideReuse`, `validateCommand`, `runReadOnlyCommand`, `duplicateDecision`, `resolveModelGate`, `canCloseSession`, `evaluatePlan`, and a tiny CLI (`plan` / `status` / `inspect`) printing JSON with exit codes 0/2/3.
 - Tests: `companion-snapshot.test.mjs` and `companion-controller.test.mjs` cover digest stability and invalidation, frontier computation, truncation labeling, redaction, identity collision, the reuse table, the mutation refusal table, missing/stale/conflicting model evidence, unauthorized close, and the absence of hardcoded model identifiers.
 

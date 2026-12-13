@@ -180,43 +180,148 @@ export function extractDestinationGists(body) {
 }
 
 const CHILD_SECTION = /child|frontier|sub-?issue|sub-?task|\btasks?\b|ticket/i;
+const RESEARCH_SECTION = /research|evidence|links/i;
+const EXTERNAL_SECTION = /external/i;
+//NOTE: hard-dependency markers are the exact case-sensitive patterns `Depends on #N` / `Blocked by #N` (optional colon after the phrase, optional org/repo prefix). Lowercase prose is never a marker.
+const HARD_DEP_MARKER = /(Depends on|Blocked by)(?:\s|:)?\s*(?:([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+))?#(\d+)\b/g;
+const DECISION_CONTEXT = /\b(decision|adr|superseded)\b/i;
+const MAP_CONTEXT = /\bmap\b/i;
+const KIND_PRECEDENCE = { "hard-dependency": 6, unknown: 5, child: 4, "cross-map": 3, "decision-history": 2, "research-evidence": 2, advisory: 1, "external-repo": 4 };
 
-function scanIssueRefs(body, ownerRepo) {
-  const classified = [];
-  const unclassified = [];
-  if (typeof body !== "string") return { classified, unclassified };
-  let inChildSection = false;
-  let childHeadingLevel = 0;
+function nativeNumberList(list) {
+  //NOTE: native relationship/sub-issue payloads, when present, carry plain numbers or {number} objects; anything else is ignored (never guessed).
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const entry of list) {
+    if (Number.isInteger(entry) && entry > 0) out.push(entry);
+    else if (entry !== null && typeof entry === "object" && Number.isInteger(entry.number) && entry.number > 0) out.push(entry.number);
+  }
+  return out;
+}
+
+// Classifies every issue reference in a body. Pure and deterministic: references sorted by (number, repo), edges by (blocker, dependent).
+// Kinds (a ref mentioned in several ways keeps the strongest: hard-dependency > unknown > child/external-repo > cross-map > decision-history/research-evidence > advisory):
+// - child: only under an explicit child/frontier/sub-issue/tasks/ticket heading (deeper subsections inherit it), or nativeChildren payload data.
+// - hard-dependency: only a HARD_DEP_MARKER line occurrence, or nativeBlockedBy payload data.
+// - external-repo: org/repo#N or a github.com /issues/N URL naming a DIFFERENT repository than ownerRepo (any org/repo#N when ownerRepo is unknown); same-repo forms stay local.
+// - cross-map: bare #N whose number is in knownMapIds AND the same line contains the word "map".
+// - decision-history: same-line decision/adr/superseded word only (never a heading alone).
+// - research-evidence: under a research/evidence/links heading.
+// - advisory: everything else local, reason "prose-mention" (or "self-reference" for selfNumber). Advisory is evidence, never a child or blocker.
+// - unknown: bare #N under an external heading with no org (ambiguous same-number cross-repo), reason "ambiguous-external-ref".
+export function classifyIssueRefs(body, { ownerRepo = null, knownMapIds = [], nativeChildren = [], nativeBlockedBy = [], selfNumber = null } = {}) {
+  //NOTE: one entry per (repo, number): `kind` is the strongest classification, `also` keeps secondary child/hard-dependency memberships (a child can also be a blocker target without losing child membership, which cycles need).
+  const referencesByKey = new Map();
+  const mergeEntry = (entry) => {
+    const key = `${entry.repo ?? ""}#${entry.number}`;
+    const prior = referencesByKey.get(key);
+    if (prior === undefined) {
+      referencesByKey.set(key, { entry, kinds: new Set([entry.kind]) });
+      return;
+    }
+    prior.kinds.add(entry.kind);
+    if ((KIND_PRECEDENCE[entry.kind] ?? 0) > (KIND_PRECEDENCE[prior.entry.kind] ?? 0)) prior.entry = entry;
+  };
+  const edgesByKey = new Map();
+  if (typeof body !== "string") return { references: [], edges: [] };
+  const ownerLower = ownerRepo === null ? null : String(ownerRepo).toLowerCase();
+  const knownMaps = new Set(nativeNumberList(knownMapIds));
+  const nativeChildSet = new Set(nativeNumberList(nativeChildren));
+  const nativeBlockedSet = new Set(nativeNumberList(nativeBlockedBy));
+  const addEdge = (blocker, dependent) => {
+    if (!Number.isInteger(blocker) || !Number.isInteger(dependent) || blocker <= 0 || dependent <= 0 || blocker === dependent) return;
+    edgesByKey.set(`${blocker}->${dependent}`, { blocker, dependent });
+  };
+  for (const n of nativeBlockedSet) if (selfNumber !== null) addEdge(n, selfNumber);
+  const sectionStack = [];
   for (const line of body.split(/\r?\n/)) {
     const heading = line.match(/^(#{1,6})\s+(.*)$/);
     if (heading) {
       const level = heading[1].length;
-      //NOTE: a deeper heading under a child section (e.g. "## Child tickets" then "### Open") stays inside it; only a heading at the section level or shallower replaces it. Heading lines are still scanned for refs below: a ref on a non-child heading (e.g. "## Destination #123") is unclassified evidence, never silently dropped.
-      if (!(inChildSection && level > childHeadingLevel)) {
-        inChildSection = CHILD_SECTION.test(heading[2]);
-        childHeadingLevel = inChildSection ? level : 0;
-      }
+      //NOTE: a deeper heading inherits its parent section flags ("## Child tickets" then "### Open" stays a child section); a heading at the same/shallower level replaces that branch. Heading lines are still scanned for refs below.
+      while (sectionStack.length > 0 && sectionStack[sectionStack.length - 1].level >= level) sectionStack.pop();
+      const parent = sectionStack[sectionStack.length - 1] ?? { child: false, research: false, external: false };
+      sectionStack.push({
+        level,
+        child: parent.child || CHILD_SECTION.test(heading[2]),
+        research: parent.research || RESEARCH_SECTION.test(heading[2]),
+        external: parent.external || EXTERNAL_SECTION.test(heading[2]),
+      });
     }
-    //NOTE: inChildSection tracks the nearest preceding heading; refs (list or prose) are collected either way, split by whether that heading is a child section.
-    const sink = inChildSection ? classified : unclassified;
-    for (const m of line.matchAll(/(?<![\w/.-])#(\d+)\b/g)) sink.push(Number.parseInt(m[1], 10));
-    //NOTE: full issue URLs count only on github.com naming THIS repository (owner/repo in full). Without a known ownerRepo no URL is trusted: accepting any /issues/N would mint foreign tickets.
-    for (const m of line.matchAll(/https?:\/\/(github\.com)\/([^/\s)]+)\/([^/\s)]+)\/issues\/(\d+)\b/g)) {
-      if (ownerRepo === null || `${m[2]}/${m[3]}`.toLowerCase() !== String(ownerRepo).toLowerCase()) continue;
-      sink.push(Number.parseInt(m[4], 10));
+    const section = sectionStack[sectionStack.length - 1] ?? { child: false, research: false, external: false };
+    //NOTE: occurrences are merged by start index so a marker target (#N after "Depends on"), an org/repo#N form and its bare-# substring never double-count.
+    const byIndex = new Map();
+    const addOccurrence = (index, number, repo, markerWord) => {
+      const prior = byIndex.get(index);
+      if (prior === undefined) byIndex.set(index, { index, number, repo, markerWord: markerWord ?? null });
+      else if (markerWord !== undefined && prior.markerWord === null) { prior.markerWord = markerWord; prior.repo = repo; }
+    };
+    for (const m of line.matchAll(/https?:\/\/github\.com\/([^/\s)]+)\/([^/\s)]+)\/issues\/(\d+)\b/g)) {
+      const repo = `${m[1]}/${m[2]}`;
+      const foreign = ownerLower === null || repo.toLowerCase() !== ownerLower;
+      addOccurrence(m.index, Number.parseInt(m[3], 10), foreign ? repo : null, undefined);
+    }
+    for (const m of line.matchAll(/(?<![\w/.-])([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)#(\d+)\b/g)) {
+      const repo = `${m[1]}/${m[2]}`;
+      const foreign = ownerLower === null || repo.toLowerCase() !== ownerLower;
+      addOccurrence(m.index, Number.parseInt(m[3], 10), foreign ? repo : null, undefined);
+    }
+    for (const m of line.matchAll(/(?<![\w/.-])#(\d+)\b/g)) addOccurrence(m.index, Number.parseInt(m[1], 10), null, undefined);
+    for (const m of line.matchAll(HARD_DEP_MARKER)) {
+      const hashIndex = m.index + m[0].indexOf("#", m[1].length);
+      const repo = m[2] !== undefined ? `${m[2]}/${m[3]}` : null;
+      const foreign = repo !== null && (ownerLower === null || repo.toLowerCase() !== ownerLower);
+      addOccurrence(hashIndex, Number.parseInt(m[4], 10), foreign ? repo : null, m[1]);
+    }
+    const occurrences = [...byIndex.values()].sort((a, b) => a.index - b.index).filter((o) => Number.isInteger(o.number) && o.number > 0);
+    //NOTE: a marker occurrence pointing at a foreign repo is external evidence, never a local blocker; a local marker's dependent is the same-line child ref (else selfNumber).
+    const lineChildNumbers = occurrences.filter((o) => o.repo === null && o.markerWord === null && (section.child || nativeChildSet.has(o.number))).map((o) => o.number);
+    for (const occ of occurrences) {
+      let kind;
+      let reason;
+      let repo;
+      if (occ.repo !== null) { kind = "external-repo"; reason = "external-repo-ref"; repo = occ.repo; }
+      else if (occ.markerWord !== null) { kind = "hard-dependency"; reason = occ.markerWord === "Depends on" ? "depends-on-marker" : "blocked-by-marker"; }
+      else if (nativeBlockedSet.has(occ.number)) { kind = "hard-dependency"; reason = "native-blocked-by"; }
+      else if (selfNumber !== null && occ.number === selfNumber) { kind = "advisory"; reason = "self-reference"; }
+      else if (nativeChildSet.has(occ.number)) { kind = "child"; reason = "native-sub-issue"; }
+      else if (section.child) { kind = "child"; reason = "child-section"; }
+      else if (section.external) { kind = "unknown"; reason = "ambiguous-external-ref"; }
+      else if (knownMaps.has(occ.number) && MAP_CONTEXT.test(line)) { kind = "cross-map"; reason = "map-context"; }
+      else if (DECISION_CONTEXT.test(line)) { kind = "decision-history"; reason = "decision-history-context"; }
+      else if (section.research) { kind = "research-evidence"; reason = "research-section"; }
+      else { kind = "advisory"; reason = "prose-mention"; }
+      if (kind === "hard-dependency" && occ.repo === null) {
+        const dependent = lineChildNumbers.find((n) => n !== occ.number) ?? selfNumber;
+        if (dependent !== null) addEdge(occ.number, dependent);
+      }
+      mergeEntry(repo === undefined ? { number: occ.number, kind, reason } : { number: occ.number, kind, reason, repo });
     }
   }
-  const norm = (list) => [...new Set(list.filter((n) => Number.isInteger(n) && n > 0))].sort((a, b) => a - b);
-  return { classified: norm(classified), unclassified: norm(unclassified) };
+  //NOTE: native sub-issues/blockers absent from the body are still typed references (native payload data when present).
+  for (const n of nativeChildSet) mergeEntry({ number: n, kind: "child", reason: "native-sub-issue" });
+  for (const n of nativeBlockedSet) mergeEntry({ number: n, kind: "hard-dependency", reason: "native-blocked-by" });
+  const references = [...referencesByKey.values()].map(({ entry, kinds }) => {
+    const also = [...kinds].filter((k) => k !== entry.kind && (k === "child" || k === "hard-dependency")).sort((a, b) => (KIND_PRECEDENCE[b] ?? 0) - (KIND_PRECEDENCE[a] ?? 0));
+    return also.length > 0 ? { ...entry, also } : entry;
+  }).sort((a, b) => a.number - b.number || (a.repo ?? "").localeCompare(b.repo ?? ""));
+  const edges = [...edgesByKey.values()].sort((a, b) => a.blocker - b.blocker || a.dependent - b.dependent);
+  return { references, edges };
 }
 
-export function extractIssueRefs(body, ownerRepo = null) {
-  return scanIssueRefs(body, ownerRepo).classified;
+export function extractIssueRefs(body, ownerRepo = null, opts = {}) {
+  return classifyIssueRefs(body, { ...opts, ownerRepo }).references.filter((r) => r.repo === undefined && (r.kind === "child" || r.also?.includes("child"))).map((r) => r.number);
 }
 
-//NOTE: refs under headings that are not child sections are unclassified evidence: map processing fails closed UNKNOWN when any exist, instead of reporting OK while silently dropping referenced tickets.
+//NOTE: only ambiguous references (bare #N under an external heading) are unclassified now; prose refs are advisory and never fail a map closed.
 export function extractUnclassifiedIssueRefs(body, ownerRepo = null) {
-  return scanIssueRefs(body, ownerRepo).unclassified;
+  return classifyIssueRefs(body, { ownerRepo }).references.filter((r) => r.kind === "unknown" && r.repo === undefined).map((r) => r.number);
+}
+
+function referenceSummary(references) {
+  const summary = { child: 0, "hard-dependency": 0, advisory: 0, "external-repo": 0, "decision-history": 0, "research-evidence": 0, "cross-map": 0, unknown: 0 };
+  for (const ref of references) summary[ref.kind] = (summary[ref.kind] ?? 0) + 1;
+  return summary;
 }
 
 function normalizeEdges(edges) {
@@ -243,9 +348,66 @@ function normalizeEdges(edges) {
         malformed = true;
       }
     }
+    if ("blocker" in edge || "dependent" in edge) {
+      //NOTE: the {blocker, dependent} shape emitted by classifyIssueRefs marker edges is a first-class edge input.
+      recognized = true;
+      if (Number.isInteger(edge.blocker) && Number.isInteger(edge.dependent)) pairs.push({ blocker: edge.blocker, dependent: edge.dependent });
+      else malformed = true;
+    }
     if (!recognized) malformed = true;
   }
-  return { pairs, malformed };
+  //NOTE: duplicate edges (injected edges plus body markers/native data) collapse to one pair so blockedBy lists stay deterministic without repeats.
+  const seen = new Set();
+  const deduped = [];
+  for (const pair of pairs) {
+    const key = `${pair.blocker}->${pair.dependent}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deduped.push(pair);
+  }
+  return { pairs: deduped, malformed };
+}
+
+function cycleMembersOf(pairs) {
+  //NOTE: iterative DFS over blocker->dependent edges; a back edge to a node on the current stack marks the whole stack slice as cycle members. Self-loops count.
+  const adjacency = new Map();
+  const nodes = new Set();
+  for (const { blocker, dependent } of pairs) {
+    nodes.add(blocker);
+    nodes.add(dependent);
+    if (!adjacency.has(blocker)) adjacency.set(blocker, []);
+    adjacency.get(blocker).push(dependent);
+  }
+  for (const list of adjacency.values()) list.sort((a, b) => a - b);
+  const state = new Map();
+  const members = new Set();
+  for (const start of [...nodes].sort((a, b) => a - b)) {
+    if (state.get(start) === 2) continue;
+    const stack = [start];
+    const frames = [{ node: start, next: 0 }];
+    state.set(start, 1);
+    while (frames.length > 0) {
+      const frame = frames[frames.length - 1];
+      const neighbours = adjacency.get(frame.node) ?? [];
+      if (frame.next >= neighbours.length) {
+        state.set(frame.node, 2);
+        frames.pop();
+        stack.pop();
+        continue;
+      }
+      const neighbour = neighbours[frame.next];
+      frame.next += 1;
+      const neighbourState = state.get(neighbour) ?? 0;
+      if (neighbourState === 1) {
+        for (const member of stack.slice(stack.indexOf(neighbour))) members.add(member);
+      } else if (neighbourState === 0) {
+        state.set(neighbour, 1);
+        stack.push(neighbour);
+        frames.push({ node: neighbour, next: 0 });
+      }
+    }
+  }
+  return [...members].sort((a, b) => a - b);
 }
 
 function ticketNumber(ticket) {
@@ -324,9 +486,22 @@ export function computeFrontier({ tickets = [], edges = [] } = {}) {
     }
   }
   for (const number of duplicateNumbers) malformedReasons.push(`duplicate ticket number #${number}`);
-  const { pairs, malformed: hasMalformedEdge } = normalizeEdges(edges);
+  const { pairs, malformed: malformedInjectedEdges } = normalizeEdges(edges);
+  //NOTE: native blocked-by data on a ticket payload, when present, is a hard-dependency edge source on par with `edges`; a malformed native value fails closed like a malformed edge.
+  let malformedNativeEdges = false;
+  const nativePairs = [];
+  for (const [number, ticket] of byNumber) {
+    if (!("blockedBy" in ticket)) continue;
+    if (Array.isArray(ticket.blockedBy) && ticket.blockedBy.every((b) => Number.isInteger(b) && b > 0)) {
+      for (const blocker of ticket.blockedBy) nativePairs.push({ blocker, dependent: number });
+    } else malformedNativeEdges = true;
+  }
+  const pairKeys = new Set(pairs.map((p) => `${p.blocker}->${p.dependent}`));
+  const allPairs = [...pairs, ...nativePairs.filter((p) => !pairKeys.has(`${p.blocker}->${p.dependent}`))];
+  const hasMalformedEdge = malformedInjectedEdges || malformedNativeEdges;
+  const cycleMembers = cycleMembersOf(allPairs);
   const blockersByDependent = new Map();
-  for (const { blocker, dependent } of pairs) {
+  for (const { blocker, dependent } of allPairs) {
     if (!blockersByDependent.has(dependent)) blockersByDependent.set(dependent, []);
     blockersByDependent.get(dependent).push(blocker);
   }
@@ -371,18 +546,19 @@ export function computeFrontier({ tickets = [], edges = [] } = {}) {
     }
     frontier.push(entry);
   }
-  const hasUnknownEdge = pairs.some(({ blocker, dependent }) => !byNumber.has(blocker) || !byNumber.has(dependent));
+  const hasUnknownEdge = allPairs.some(({ blocker, dependent }) => !byNumber.has(blocker) || !byNumber.has(dependent));
   const unknownReasons = [...malformedReasons];
+  if (cycleMembers.length > 0) unknownReasons.push(`dependency cycle detected among tickets: ${cycleMembers.map((n) => `#${n}`).join(", ")}`);
   if (hasUnknownEdge) unknownReasons.push("edge references a ticket absent from the supplied ticket set");
   if (hasUnknownState) unknownReasons.push("ticket carries an unrecognized state; treated as neither open nor closed and never actionable");
   if (hasUnknownClaim) unknownReasons.push("ticket carries no claim evidence (claimed/assignee/assignees absent); treated as unknown claim status and never actionable");
   if (hasMalformedEdge) unknownReasons.push("a dependency edge is malformed and was discarded; frontier completeness is not proven");
   //NOTE: malformed/duplicate tickets, a malformed edge, or an edge to an absent ticket empty the actionable frontier; well-formed tickets stay listed in blocked/claimed/closed for inspectability. An UNKNOWN frontier must never present actionable tickets.
-  const actionableFrontier = malformedReasons.length > 0 || hasMalformedEdge || hasUnknownEdge || hasUnknownState || hasUnknownClaim ? [] : frontier;
+  const actionableFrontier = malformedReasons.length > 0 || hasMalformedEdge || hasUnknownEdge || hasUnknownState || hasUnknownClaim || cycleMembers.length > 0 ? [] : frontier;
   return {
     status: unknownReasons.length > 0 ? UNKNOWN : OK,
     reason: unknownReasons.length > 0 ? unknownReasons.join("; ") : null,
-    unverified: malformedReasons.length > 0 || hasMalformedEdge || hasUnknownEdge || hasUnknownState || hasUnknownClaim,
+    unverified: malformedReasons.length > 0 || hasMalformedEdge || hasUnknownEdge || hasUnknownState || hasUnknownClaim || cycleMembers.length > 0,
     frontier: actionableFrontier,
     blocked,
     claimed,
@@ -641,6 +817,8 @@ export function createSnapshot({
   }
 
   const maps = [];
+  const markerEdges = [];
+  const extraFrontierTickets = [];
   for (const mapNumber of mapIssues) {
     //NOTE: only positive integer issue numbers may address gh; a URL/string entry would let facts from another repository sit beside this repo's identity.
     if (!Number.isInteger(mapNumber) || mapNumber <= 0) {
@@ -676,7 +854,19 @@ export function createSnapshot({
       maps.push({ number: mapNumber, status: UNKNOWN, reason: "map issue response lacks a non-empty title or a recognized state; map facts not proven", title: null, destinationGists: [], children: [] });
       continue;
     }
-    const refs = extractIssueRefs(parsed.body ?? "", ownerRepo).filter((n) => n !== mapNumber).slice(0, childCap);
+    //NOTE: typed classification of the map body (snapshot-side only; the body is never rewritten). Native sub-issue/blocked-by arrays are read only when present in the gh payload. The map's own number is dropped from references/summary, as before.
+    const classified = classifyIssueRefs(parsed.body ?? "", {
+      ownerRepo,
+      knownMapIds: mapIssues.filter((n) => Number.isInteger(n) && n > 0),
+      selfNumber: mapNumber,
+      nativeChildren: [...nativeNumberList(parsed.subIssues), ...nativeNumberList(parsed.children)],
+      nativeBlockedBy: nativeNumberList(parsed.blockedBy),
+    });
+    const references = classified.references.filter((r) => r.repo !== undefined || r.number !== mapNumber);
+    const childNumbers = references.filter((r) => r.kind === "child" || r.also?.includes("child")).map((r) => r.number);
+    const refs = childNumbers.slice(0, childCap);
+    //NOTE: only edges whose dependent is a resolved child enter the frontier; a standalone marker blocks the map itself, so its blocker is resolved as evidence but creates no frontier edge.
+    for (const edge of classified.edges) if (childNumbers.includes(edge.dependent)) markerEdges.push(edge);
     const children = [];
     const allChildren = [];
     for (const ref of refs) {
@@ -727,24 +917,56 @@ export function createSnapshot({
         children.push({ number: ref, title: null, state: null, status: UNKNOWN, reason: "child issue output unparseable" });
       }
     }
-    //NOTE: truncation is measured on the same self-reference-filtered refs the lookups use; counting the map's own number would mark an exactly-at-cap map truncated and discard a verified frontier.
-    const childRefsTruncated = extractIssueRefs(parsed.body ?? "", ownerRepo).filter((n) => n !== mapNumber).length > childCap;
-    //NOTE: any reference under a non-child heading is unclassified evidence (the map's own number excepted): the map fails closed UNKNOWN instead of OK with those tickets silently dropped.
-    const unclassifiedRefs = extractUnclassifiedIssueRefs(parsed.body ?? "", ownerRepo).filter((n) => n !== mapNumber);
-    const mapStatus = children.some((c) => c.status === UNKNOWN) || childRefsTruncated || unclassifiedRefs.length > 0 ? UNKNOWN : OK;
+    //NOTE: hard-dependency blockers that are not children are fetched to resolve the marker (bounded by the same child cap; excess is an UNKNOWN entry, never a silent drop). Resolved blockers join the frontier ticket pool but never the map's children list; an unresolvable blocker fails the map UNKNOWN.
+    const unknownReferences = references.filter((r) => r.kind === "unknown").map((r) => ({ number: r.number, kind: r.kind, reason: r.reason }));
+    const blockerNumbers = references.filter((r) => r.kind === "hard-dependency" || r.also?.includes("hard-dependency")).map((r) => r.number).filter((n) => !childNumbers.includes(n));
+    for (const ref of blockerNumbers.slice(childCap)) unknownReferences.push({ number: ref, kind: "hard-dependency", reason: "hard-dependency refs truncated by child cap; blocker evidence incomplete" });
+    for (const ref of blockerNumbers.slice(0, childCap)) {
+      const blockerRun = run(exec, "gh", ["issue", "view", String(ref), "--json", "number,title,state,assignees"], opts);
+      let blockerEntry = null;
+      let blockerReason = null;
+      if (!blockerRun.ok) blockerReason = blockerRun.reason;
+      else {
+        try {
+          const blocker = JSON.parse(blockerRun.stdout);
+          const rawAssignees = Array.isArray(blocker.assignees) ? blocker.assignees.map((a) => (typeof a === "string" ? a : (a !== null && typeof a === "object" && typeof a.login === "string" ? a.login : null))) : null;
+          if (blocker.number !== ref) blockerReason = "blocker issue response number does not match requested reference";
+          else if (typeof blocker.state !== "string" || (!OPEN_TICKET_STATES.has(blocker.state.toUpperCase()) && !CLOSED_TICKET_STATES.has(blocker.state.toUpperCase()))) blockerReason = "blocker issue response lacks a recognized state";
+          else if (typeof blocker.title !== "string" || blocker.title === "") blockerReason = "blocker issue response lacks a non-empty title";
+          else if (rawAssignees === null || rawAssignees.some((a) => a === null || a === "")) blockerReason = "blocker issue response lacks a proven assignees array; claim status not proven";
+          else blockerEntry = { number: blocker.number ?? ref, title: redactString(blocker.title), state: blocker.state, assignees: rawAssignees };
+        } catch { blockerReason = "blocker issue output unparseable"; }
+      }
+      if (blockerEntry !== null) extraFrontierTickets.push(blockerEntry);
+      else unknownReferences.push({ number: ref, kind: "hard-dependency", reason: blockerReason ?? "blocker lookup failed" });
+    }
+    unknownReferences.sort((a, b) => a.number - b.number || a.kind.localeCompare(b.kind));
+    //NOTE: truncation is measured on the same self-reference-filtered child refs the lookups use; counting the map's own number would mark an exactly-at-cap map truncated and discard a verified frontier.
+    const childRefsTruncated = childNumbers.length > childCap;
+    //NOTE: advisory/decision/research/cross-map/external refs are typed evidence and never fail the map; UNKNOWN is reserved for unresolved child/hard-dep refs, ambiguous external refs, truncation and lookup failures.
+    const mapStatus = children.some((c) => c.status === UNKNOWN) || childRefsTruncated || unknownReferences.length > 0 ? UNKNOWN : OK;
     maps.push({
       number: parsed.number ?? mapNumber,
       status: mapStatus,
-      ...(mapStatus === UNKNOWN ? { reason: unclassifiedRefs.length > 0 ? `unclassified issue references outside child sections: ${unclassifiedRefs.join(",")}; map child evidence is incomplete` : "a child lookup failed or child refs truncated; map child evidence is incomplete" } : {}),
+      ...(mapStatus === UNKNOWN ? { reason: unknownReferences.length > 0 ? `unresolved or ambiguous references: ${unknownReferences.map((r) => `#${r.number} (${r.kind}: ${r.reason})`).join(", ")}; map child evidence is incomplete` : "a child lookup failed or child refs truncated; map child evidence is incomplete" } : {}),
       title: redactString(String(parsed.title ?? "")),
       state: parsed.state ?? null,
       destinationGists: extractDestinationGists(parsed.body ?? ""),
+      references,
+      referenceSummary: referenceSummary(references),
+      unknownReferences,
       children,
       allChildren,
       childRefsTruncated,
     });
   }
 
+  //NOTE: early-exit UNKNOWN maps carry the same reference-evidence shape (empty) as classified maps.
+  for (const map of maps) {
+    map.references ??= [];
+    map.referenceSummary ??= referenceSummary(map.references);
+    map.unknownReferences ??= [];
+  }
   let frontierTickets = tickets;
   const crossMapConflicts = [];
   if (!Array.isArray(frontierTickets)) {
@@ -756,7 +978,7 @@ export function createSnapshot({
       redactString(String(entry.title ?? "")),
       (Array.isArray(entry.assignees) ? entry.assignees : []).map(String).sort(),
     ]);
-    const allMapEntries = maps.flatMap((m) => m.allChildren ?? m.children);
+    const allMapEntries = [...maps.flatMap((m) => m.allChildren ?? m.children), ...extraFrontierTickets];
     for (const child of allMapEntries) {
         const number = ticketNumber(child);
         if (number === null) {
@@ -772,7 +994,8 @@ export function createSnapshot({
     }
     frontierTickets = [...byNumber.values(), ...unnumbered];
   }
-  let frontier = computeFrontier({ tickets: frontierTickets, edges });
+  //NOTE: body-marker edges merge with injected `edges` (dedup inside computeFrontier) so a map-local cycle or blocker resolves against the same ticket pool.
+  let frontier = computeFrontier({ tickets: frontierTickets, edges: [...edges, ...markerEdges] });
   if (crossMapConflicts.length > 0) {
     const reason = `conflicting state for ticket(s) ${crossMapConflicts.map((n) => `#${n}`).join(", ")} across maps; frontier completeness is not proven`;
     frontier = { ...frontier, status: UNKNOWN, reason: frontier.reason ? `${reason}; ${frontier.reason}` : reason, unverified: true, frontier: [], blocked: [], claimed: [], closed: [] };
