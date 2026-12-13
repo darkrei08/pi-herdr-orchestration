@@ -1,0 +1,243 @@
+name: Reconcile Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag to reconcile (e.g. v1.2.0)'
+        required: true
+        type: string
+      mode:
+        description: 'Release mode used originally'
+        required: true
+        default: direct
+        type: choice
+        options:
+          - direct
+          - staged
+
+permissions:
+  contents: write
+
+concurrency:
+  group: reconcile-pi-herdr-orchestration-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  reconcile:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Bind peeled tag commit
+        id: release
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_MODE: ${{ inputs.mode }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-}"
+          test -n "$TAG" || {
+            echo "tag input is required; it is never synthesized" >&2
+            exit 1
+          }
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "release tag $TAG is not a strict vMAJOR.MINOR.PATCH tag" >&2
+            exit 1
+          fi
+          git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
+          VERSION="${TAG#v}"
+          PEELED_SHA=$(git rev-parse "$TAG^{commit}")
+          git checkout --detach "$PEELED_SHA"
+          test "$(git rev-parse HEAD)" = "$PEELED_SHA" || {
+            echo "checked out HEAD != peeled tag commit $PEELED_SHA" >&2
+            exit 1
+          }
+          PACKAGE=$(node -p "require('./package.json').name")
+          PACKAGE_VERSION=$(node -p "require('./package.json').version")
+          test "$PACKAGE_VERSION" = "$VERSION" || {
+            echo "package.json version $PACKAGE_VERSION != tag version $VERSION" >&2
+            exit 1
+          }
+          MODE="${INPUT_MODE:-direct}"
+          if [ "$MODE" != "direct" ] && [ "$MODE" != "staged" ]; then
+            echo "release mode $MODE is not direct or staged" >&2
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "peeled_sha=$PEELED_SHA" >> "$GITHUB_OUTPUT"
+          echo "package=$PACKAGE" >> "$GITHUB_OUTPUT"
+          echo "mode=$MODE" >> "$GITHUB_OUTPUT"
+          echo "Bound $TAG to peeled commit $PEELED_SHA (mode: $MODE)"
+
+      - name: Build tarball once and fingerprint it
+        id: artifact
+        env:
+          PEELED_SHA: ${{ steps.release.outputs.peeled_sha }}
+        run: |
+          set -euo pipefail
+          ARTIFACT_DIR="$RUNNER_TEMP/release-artifact"
+          mkdir -p "$ARTIFACT_DIR"
+          PACK_JSON=$(npm pack --json --pack-destination "$ARTIFACT_DIR")
+          export PACK_JSON
+          PACK_NAME=$(node --input-type=module -e "console.log(JSON.parse(process.env.PACK_JSON)[0].filename);")
+          case "$PACK_NAME" in
+            /*) TARBALL="$PACK_NAME" ;;
+            *) TARBALL="$ARTIFACT_DIR/$(basename "$PACK_NAME")" ;;
+          esac
+          test -f "$TARBALL" || { echo "packed tarball missing: $TARBALL" >&2; exit 1; }
+          node scripts/release-classify.mjs fingerprint "$TARBALL" > "$RUNNER_TEMP/fingerprint.json"
+          export FP_PATH="$RUNNER_TEMP/fingerprint.json"
+          LOCAL_SHA1=$(node --input-type=module -e "import { readFileSync } from 'node:fs'; console.log(JSON.parse(readFileSync(process.env.FP_PATH, 'utf8')).sha1);")
+          echo "tarball=$TARBALL" >> "$GITHUB_OUTPUT"
+          echo "local_sha1=$LOCAL_SHA1" >> "$GITHUB_OUTPUT"
+          {
+            echo "### ARTIFACT_BUILT"
+            echo "- sha1 (registry dist.shasum): \`$LOCAL_SHA1\`"
+            echo "- peeled commit: \`$PEELED_SHA\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Classify registry state without mutating npm
+        id: classify
+        env:
+          PACKAGE: ${{ steps.release.outputs.package }}
+          VERSION: ${{ steps.release.outputs.version }}
+          MODE: ${{ steps.release.outputs.mode }}
+          LOCAL_SHA1: ${{ steps.artifact.outputs.local_sha1 }}
+        run: |
+          set -euo pipefail
+          json_or_null() {
+            if [ -z "$1" ]; then printf 'null'; else printf '"%s"' "$1"; fi
+          }
+          set +e
+          VIEW_OUT=$(npm view "$PACKAGE@$VERSION" dist.shasum 2>"$RUNNER_TEMP/view.err")
+          VIEW_EXIT=$?
+          set -e
+          VIEW_SHASUM=$(printf '%s' "$VIEW_OUT" | tr -d '[:space:]')
+          VIEW_ERR_CODE=$(grep -oE 'E[0-9]{3}|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ENEEDAUTH' "$RUNNER_TEMP/view.err" | head -n 1 || true)
+          if [ "$VIEW_EXIT" -ne 0 ] && grep -qi 'oidc' "$RUNNER_TEMP/view.err" && [ -z "$VIEW_ERR_CODE" ]; then
+            VIEW_ERR_CODE="OIDC"
+          fi
+          printf '{"mode":"%s","viewExit":%s,"viewShasum":%s,"viewErrorCode":%s,"localSha1":"%s","submitKind":"none"}' \
+            "$MODE" "${VIEW_EXIT:-null}" "$(json_or_null "$VIEW_SHASUM")" \
+            "$(json_or_null "$VIEW_ERR_CODE")" "$LOCAL_SHA1" > "$RUNNER_TEMP/classify-input.json"
+          node scripts/release-classify.mjs classify "$RUNNER_TEMP/classify-input.json" > "$RUNNER_TEMP/classify-out.json"
+          export CLASSIFY_OUT="$RUNNER_TEMP/classify-out.json"
+          STATE=$(node --input-type=module -e "import { readFileSync } from 'node:fs'; console.log(JSON.parse(readFileSync(process.env.CLASSIFY_OUT, 'utf8')).state);")
+          REASON=$(node --input-type=module -e "import { readFileSync } from 'node:fs'; console.log(JSON.parse(readFileSync(process.env.CLASSIFY_OUT, 'utf8')).reason);")
+          echo "state=$STATE" >> "$GITHUB_OUTPUT"
+          echo "view_exit=$VIEW_EXIT" >> "$GITHUB_OUTPUT"
+          echo "view_shasum=$VIEW_SHASUM" >> "$GITHUB_OUTPUT"
+          echo "view_err_code=$VIEW_ERR_CODE" >> "$GITHUB_OUTPUT"
+          {
+            echo "### $STATE"
+            echo "- reason: $REASON"
+            echo "- mode: $MODE"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$STATE" = "PUBLICATION_REQUESTED" ]; then
+            if [ "$MODE" = "staged" ]; then
+              echo "::notice::AWAITING_OPERATOR_2FA: package is staged-or-missing; no GitHub Release will be created. This workflow never mutates npm."
+              echo "state=AWAITING_OPERATOR_2FA" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "::error::BLOCKED_UNVERIFIED: package is missing in direct mode; nothing was submitted by reconcile"
+            exit 1
+          fi
+          if [ "$STATE" != "NPM_PUBLISHED" ]; then
+            echo "::error::$STATE: $REASON"
+            exit 1
+          fi
+
+      - name: Verify artifact against registry shasum
+        id: verify
+        if: steps.classify.outputs.state == 'NPM_PUBLISHED'
+        env:
+          MODE: ${{ steps.release.outputs.mode }}
+          LOCAL_SHA1: ${{ steps.artifact.outputs.local_sha1 }}
+          VIEW_EXIT: ${{ steps.classify.outputs.view_exit }}
+          VIEW_SHASUM: ${{ steps.classify.outputs.view_shasum }}
+          VIEW_ERR_CODE: ${{ steps.classify.outputs.view_err_code }}
+        run: |
+          set -euo pipefail
+          json_or_null() {
+            if [ -z "$1" ]; then printf 'null'; else printf '"%s"' "$1"; fi
+          }
+          printf '{"mode":"%s","viewExit":%s,"viewShasum":%s,"viewErrorCode":%s,"localSha1":"%s","submitKind":"none","artifactVerified":true}' \
+            "$MODE" "${VIEW_EXIT:-null}" "$(json_or_null "$VIEW_SHASUM")" \
+            "$(json_or_null "$VIEW_ERR_CODE")" "$LOCAL_SHA1" > "$RUNNER_TEMP/classify-verify-input.json"
+          node scripts/release-classify.mjs classify "$RUNNER_TEMP/classify-verify-input.json" > "$RUNNER_TEMP/classify-verify-out.json"
+          export CLASSIFY_OUT="$RUNNER_TEMP/classify-verify-out.json"
+          VERIFY_STATE=$(node --input-type=module -e "import { readFileSync } from 'node:fs'; console.log(JSON.parse(readFileSync(process.env.CLASSIFY_OUT, 'utf8')).state);")
+          echo "state=$VERIFY_STATE" >> "$GITHUB_OUTPUT"
+          test "$VERIFY_STATE" = "ARTIFACT_VERIFIED" || {
+            echo "::error::verification classification is $VERIFY_STATE, expected ARTIFACT_VERIFIED"
+            exit 1
+          }
+          echo "### ARTIFACT_VERIFIED" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Extract changelog for tag
+        id: extract-changelog
+        if: steps.verify.outputs.state == 'ARTIFACT_VERIFIED'
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          NOTES_FILE="$RUNNER_TEMP/release-notes.md"
+          : > "$NOTES_FILE"
+          if [ -f "CHANGELOG.md" ]; then
+            awk -v ver="$VERSION" '
+              $0 ~ "^## \\[" ver "\\]" { flag=1; next }
+              flag && /^## \[/ { flag=0 }
+              flag { print }
+            ' "CHANGELOG.md" > "$NOTES_FILE"
+          fi
+          if [ ! -s "$NOTES_FILE" ]; then
+            echo "### Detailed Commit Log" > "$NOTES_FILE"
+            git log -10 --pretty=format:"* %s (%h)" >> "$NOTES_FILE"
+          fi
+          echo "notes_file=$NOTES_FILE" >> "$GITHUB_OUTPUT"
+
+      - name: Ensure GitHub Release after verification
+        if: steps.verify.outputs.state == 'ARTIFACT_VERIFIED'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.release.outputs.tag }}
+          NOTES_FILE: ${{ steps.extract-changelog.outputs.notes_file }}
+        run: |
+          set -euo pipefail
+          TITLE="$TAG: Multi-Agent Orchestration Release"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Updating existing GitHub Release $TAG"
+            gh release edit "$TAG" --title "$TITLE" --notes-file "$NOTES_FILE"
+          else
+            echo "Creating GitHub Release for $TAG"
+            gh release create "$TAG" --title "$TITLE" --notes-file "$NOTES_FILE"
+          fi
+          echo "### GITHUB_RELEASE_FINALIZED" >> "$GITHUB_STEP_SUMMARY"
+          echo "### RELEASE_COMPLETE" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Job summary
+        if: always()
+        env:
+          CLASSIFY_STATE: ${{ steps.classify.outputs.state }}
+          VERIFY_STATE: ${{ steps.verify.outputs.state }}
+          RELEASE_MODE: ${{ steps.release.outputs.mode }}
+        run: |
+          {
+            echo "## Reconcile classification"
+            echo "- mode: ${RELEASE_MODE:-unknown}"
+            echo "- registry: ${CLASSIFY_STATE:-n/a}"
+            echo "- verified: ${VERIFY_STATE:-n/a}"
+            if [ "${CLASSIFY_STATE:-}" = "NPM_PUBLISHED" ] && [ "${VERIFY_STATE:-}" = "ARTIFACT_VERIFIED" ]; then
+              echo "- final: RELEASE_COMPLETE"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
