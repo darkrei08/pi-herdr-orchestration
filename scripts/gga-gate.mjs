@@ -195,6 +195,14 @@ function configDigestOf(root, candidate) {
   return createHash("sha256").update("AGENTS.md\0").update(rules).update(`${REVIEW_PROFILE_PATH}\0`).update(profile).digest("hex");
 }
 
+// Windows rejects spawning .mjs/.cjs/.js directly (EINVAL); route node-script
+// verifiers (test fakes) through process.execPath, binaries/shims unchanged.
+function spawnPinned(command, args, opts) {
+  return /\.(mjs|cjs|js)$/i.test(command)
+    ? spawnSync(process.execPath, [command, ...args], opts)
+    : spawnSync(command, args, opts);
+}
+
 function runCheck(check, root) {
   if (typeof check?.run === "function") return check.run() ?? { status: 1 };
   const result = spawnSync(check.command, check.args ?? [], { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: check.timeoutMs ?? CHECK_TIMEOUT_MS });
@@ -260,7 +268,7 @@ function readAttestation(path, { candidate, expectedTask = null, expectedRun = n
 // Pinned-verifier identity: spawn `<cmd> --version` bounded at 30s. Any
 // failure (spawn error, non-zero exit, empty output) fails closed.
 function verifierVersionOf(command, root, env, timeoutMs) {
-  const result = spawnSync(command, ["--version"], {
+  const result = spawnPinned(command, ["--version"], {
     cwd: root,
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
@@ -359,7 +367,7 @@ export function runGate({ root = process.cwd(), candidate, base = null, task: ex
   // provider PASS). The verifier never writes the findings attestation:
   // no findings path is handed to it, and the file is re-digested after
   // the run so any mutation during the run BLOCKS the gate.
-  const run = spawnSync(command, ["run", "--ci", "--no-cache"], {
+  const run = spawnPinned(command, ["run", "--ci", "--no-cache"], {
     cwd: root,
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
