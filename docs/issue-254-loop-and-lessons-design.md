@@ -1,6 +1,6 @@
 # Issue #254 - Design: per-project brain and looped agent pipeline on Engram and PiWorkflow
 
-Status: design for review, no code changes.
+Status: historical-design (design for review, no code changes; ICM catalog 2026-12-13).
 Repository: `pi-herdr-orchestration`.
 Evidence base: integration branch `dev` at `7488838` (the branch where the run-budget work is merged).
 Checkout note: this session's checkout is `feat/production-lifecycle-transport` at `a364282`; it predates the

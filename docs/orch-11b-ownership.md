@@ -100,7 +100,7 @@ binding (`4b200ce`, `cc201f1`), E3/E5-lite/E6/E8-guard + F17 probe
 (`cec65cf`), deferred role pin + numeric `budgetVersion` (`63d5797`),
 E8 reviewer-report link + E9 bounded override (`8ec27ce`), graph
 stale-writer gate + backfill (ORCH-09, `6dc1853`), routing caps
-(`routing-templates.mjs`, PR #316). ORCH-10b (`docs/orch-10b-remeasure.md`)
+(`routing-templates.mjs`, PR #316). ORCH-10b (`docs/evidence/orch-10b-remeasure.md`)
 breached no 2× trigger; workflow admission 11.415s (n=1, 83.9% of trigger)
 and Node wall (+75.10%, 87.5% of trigger) are watch items, not ownership
 evidence, and change no row.

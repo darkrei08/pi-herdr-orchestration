@@ -9,7 +9,7 @@
 //   candidate-bound evidence) -> verifier closure from a DISTINCT verifier
 //   PEW run/session/agent (CLOSED). The evidence artifacts are synthesized
 //   in-process by this harness from git; distinct fixture identities do
-//   NOT prove real agent independence (see docs/orch-12-e2e-lifecycle.md).
+//   NOT prove real agent independence (see docs/evidence/orch-12-e2e-lifecycle.md).
 //   -> closure gate (CLOSED with fresh evidence)
 // plus a duplicate-execution refusal and the required stripped-provenance
 // negative case (role stamp removed from the journal snapshot): closure is

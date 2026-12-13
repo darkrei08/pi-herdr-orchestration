@@ -5,10 +5,10 @@ Read-only audit of the runtime installed on this host, recorded on 2026-12-03 ag
 probe of Pi 1.8.0. The managed Pi installation remained on 1.7.0; no project package,
 lockfile or Pi release was upgraded, and no third-party package was modified.
 
-This supersedes [compatibility-simulation-20261122.md](compatibility-simulation-20261122.md)
+This supersedes [compatibility-simulation-20261122.md](../evidence/compatibility-simulation-20261122.md)
 for the installed runtime; that file stays as the 2026-11-22 probe record. The raw command
 output behind this audit, the issue wave and the global install scan is recorded in
-[release-cycle-evidence-20261203.md](release-cycle-evidence-20261203.md).
+[release-cycle-evidence-20261203.md](../evidence/release-cycle-evidence-20261203.md).
 
 ## Installed baseline
 
