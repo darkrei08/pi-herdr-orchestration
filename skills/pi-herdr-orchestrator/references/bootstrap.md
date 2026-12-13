@@ -16,6 +16,7 @@ node skills/pi-herdr-orchestrator/scripts/bootstrap-dependencies.mjs
 node skills/pi-herdr-orchestrator/scripts/bootstrap-dependencies.mjs --apply
 
 # 3. Initialize and bootstrap one existing Git repository with origin/main
+node skills/pi-herdr-orchestrator/scripts/init-repository.mjs --check
 node skills/pi-herdr-orchestrator/scripts/init-repository.mjs
 node skills/pi-herdr-orchestrator/scripts/init-repository.mjs --apply --bootstrap
 
@@ -24,15 +25,15 @@ node scripts/init-repositories.mjs --parent /path/to/repos
 node scripts/init-repositories.mjs --parent /path/to/repos --apply --bootstrap
 ```
 
-The bootstrap defaults to a read-only dry run. `--apply` is required for mutations. It prints a compact plan, detects commands and configuration before installing, inherits stdio for real installers, and exits nonzero only for an apply-time command failure or required postcondition failure. It covers Gentle AI/Engram, Guardian Angel and Herdr in addition to the context and reduction tools. It refuses the full Wizard-AI setup when Gentle or PiWorkflow already owns an overlapping responsibility.
+The bootstrap defaults to a read-only dry run. `--apply` is required for mutations. `--check` is a read-only verification mode with deterministic exit codes (0 initialized-ok, 1 pending/conflicting/misconfigured, 2 blocked-unverified such as a missing `git` probe, an explicitly requested missing optional binary, a held/stale bootstrap lock, or an interrupted journal) and a `CODE:` line naming the reason. `--check` and dry-run are exempt from the Git-baseline block that still gates `--apply`, so both run from any task branch or linked worktree. Apply writes are journaled (`<git-common-dir>/bootstrap-journal.jsonl`), locked (`<git-common-dir>/bootstrap.lock`, stale dead-pid locks are stolen and the run resumes), and performed as temp-file plus rename; a leftover unfinished journal entry makes `--check` report `CODE INTERRUPTED` (exit 2) until an `--apply` rerun resumes it. Broken symlinks at any managed target path are a coded failure (`CODE BROKEN_SYMLINK`) in every mode and are never followed or overwritten; valid symlinks count as operator-managed and are never rewritten through. It prints a compact plan, detects commands and configuration before installing, inherits stdio for real installers, and exits nonzero only for an apply-time command failure or required postcondition failure. It covers Gentle AI/Engram, Guardian Angel and Herdr in addition to the context and reduction tools. It refuses the full Wizard-AI setup when Gentle or PiWorkflow already owns an overlapping responsibility.
 
 ## Mandatory Per-Repository Initialization
 
 Every repository managed by Pi Herdr Orchestrator must be initialized using `init-repository.mjs --apply`. This script provisions:
 
-- **Git Baseline:** A checkout is on the baseline when its branch is main, or its HEAD is detached at refs/remotes/origin/main; anything else is not the baseline and is refused before mutation. Non-Git directories are initialized on branch `main`; existing Git repositories report the actual branch or commit when refused. Creates `.worktrees/` after this baseline check.
+- **Git Baseline:** A checkout is on the baseline when its branch is main, or its HEAD is detached at refs/remotes/origin/main; anything else is not the baseline and is refused before mutation. That refusal gates `--apply`; dry-run prints the block and still reports the full plan, and `--check` ignores the block. Non-Git directories are initialized on branch `main`; existing Git repositories report the actual branch or commit when refused. Creates `.worktrees/` after this baseline check.
 - **Gitignore Policies:** Ensures `.worktrees/`, `.codegraph/`, and `.atl/` are excluded from Git.
-- **Engram Memory Identity:** Establishes `.git/engram-project-identity.json` with a dedicated UUID and project name so memories are strictly scoped.
+- **Engram Memory Identity:** Establishes `engram-project-identity.json` in the git common dir (`--git-common-dir`) with a dedicated UUID and project name so memories are strictly scoped and every linked worktree of the repository resolves the same identity. A per-worktree identity that differs from the canonical file is reported as `CODE IDENTITY_DIVERGENT` and is never created, overwritten or deleted automatically.
 - **Guardian Angel Gate:** Generates `.gga` configuration and baseline repository `AGENTS.md` guidelines.
 - **CodeGraph:** Optionally creates a worktree-local `.codegraph` index when explicitly requested.
 - **Token Compression:** Deploys local `sqz` and `rtk` hooks to compress terminal and tool outputs.

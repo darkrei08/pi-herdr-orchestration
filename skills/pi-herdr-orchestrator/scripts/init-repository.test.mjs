@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, join } from "node:path";
 import { test } from "node:test";
@@ -28,7 +28,8 @@ function snapshot(directory) {
     for (const entry of readdirSync(current, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
       const relative = join(prefix, entry.name);
       const path = join(current, entry.name);
-      if (entry.isDirectory()) visit(path, relative);
+      if (entry.isSymbolicLink()) files.push([relative, Buffer.from(`symlink:${readlinkSync(path)}`)]);
+      else if (entry.isDirectory()) visit(path, relative);
       else files.push([relative, readFileSync(path)]);
     }
   };
@@ -182,6 +183,9 @@ test("repository initialization blocks an existing Git repository outside the ap
     const dryRun = runInit(fixture, [], { apply: false });
     assert.equal(dryRun.status, 0, dryRun.stderr);
     assert.match(dryRun.stdout, /BLOCKED\s+git-baseline.*feature\/ticket/);
+    // #331 (T8): dry-run no longer stops at the baseline block; it reports the plan and writes nothing.
+    assert.match(dryRun.stdout, /PLAN:/);
+    assert.match(dryRun.stdout, /PENDING\s+gitignore/);
     assert.deepEqual(snapshot(fixture.dir), before);
   } finally {
     cleanup(fixture.dir);
@@ -720,6 +724,288 @@ test("Herdr rejects a same-label workspace belonging to another checkout before 
     assert.match(dryRun.stdout, new RegExp(`CONFLICT\\s+herdr.*${fixture.dir}.*${foreignPath}`));
     assert.deepEqual(snapshot(fixture.dir).filter(([path]) => path !== "herdr.log"), dryRunBefore);
     assert.deepEqual(invocations(fixture.herdrLogPath), ["workspace list", "workspace list"]);
+  } finally {
+    cleanup(fixture.dir);
+  }
+});
+
+// --- #331 B3 matrix (EAHG-04 section 3), mapped to this slice ---
+// T1 normal init, T2 already-initialized/idempotent, T3 linked worktree canonical
+// identity, T4 broken symlink, T5 missing dependency, T6 interrupted init
+// (journal/lock leftovers), T7 operator conflicts, T8 non-baseline branch.
+// NOT implemented here: T9 (husky core.hooksPath) and the aimem/graphify owner
+// steps (S2/S6/S9) — init-repository has no hooks step and calls no `aimem init`
+// in this slice, so there is no hooksPath or missing-aimem surface to probe;
+// T5 is therefore mapped through the git probe (--check) and an explicitly
+// requested --codegraph binary. T6 simulates a kill -9 via journal/lock
+// leftovers instead of timing a real SIGKILL mid-write.
+function runCheck(fixture, extraArgs = [], options = {}) {
+  return runInit(fixture, ["--check", ...extraArgs], { ...options, apply: false });
+}
+function snapshotWithoutJournal(directory) {
+  return snapshot(directory).filter(([path]) => !path.startsWith(join(".git", "bootstrap")));
+}
+
+test("B3 T1/T2: check fails before init, apply initializes, check passes, rerun is idempotent", () => {
+  const fixture = setup();
+  try {
+    const before = snapshot(fixture.dir);
+    const check1 = runCheck(fixture);
+    assert.equal(check1.status, 1, check1.stderr);
+    assert.match(check1.stdout, /CODE: NOT_INITIALIZED/);
+    assert.deepEqual(snapshot(fixture.dir), before);
+    assert.equal(existsSync(join(fixture.dir, ".git", "bootstrap.lock")), false);
+    assert.equal(existsSync(join(fixture.dir, ".git", "bootstrap-journal.jsonl")), false);
+
+    const applied = runInit(fixture);
+    assert.equal(applied.status, 0, applied.stderr);
+    const identityPath = join(fixture.dir, ".git", "engram-project-identity.json");
+    const identity = JSON.parse(readFileSync(identityPath, "utf8"));
+    assert.equal(identity.project, basename(fixture.dir));
+    assert.match(identity.id, /^[0-9a-f]{32}$/);
+    assert.equal(existsSync(join(fixture.dir, ".git", "bootstrap.lock")), false, "lock released after apply");
+    assert.match(readFileSync(join(fixture.dir, ".git", "bootstrap-journal.jsonl"), "utf8"), /"phase":"begin"/);
+    assert.deepEqual(readdirSync(fixture.dir).filter((name) => name.includes(".init-bootstrap-")), []);
+
+    const check2 = runCheck(fixture);
+    assert.equal(check2.status, 0, check2.stdout);
+    assert.match(check2.stdout, /CODE: OK/);
+    assert.match(check2.stdout, /initialized-ok/);
+
+    const initialized = snapshotWithoutJournal(fixture.dir);
+    const rerun = runInit(fixture);
+    assert.equal(rerun.status, 0, rerun.stderr);
+    assert.doesNotMatch(rerun.stdout, /WROTE /);
+    assert.deepEqual(snapshotWithoutJournal(fixture.dir), initialized);
+    assert.equal(readFileSync(identityPath, "utf8"), JSON.stringify(identity, null, 2) + "\n");
+  } finally {
+    cleanup(fixture.dir);
+  }
+});
+
+test("B3 T3: linked worktree resolves the same canonical identity and creates no per-worktree file", () => {
+  const fixture = setup();
+  const linked = join(fixture.dir, "linked-checkout");
+  try {
+    const applied = runInit(fixture);
+    assert.equal(applied.status, 0, applied.stderr);
+    writeFileSync(join(fixture.dir, ".worktrees", ".gitkeep"), "");
+    const addAll = spawnSync("git", ["add", "-A", "-f"], { cwd: fixture.dir, encoding: "utf8" });
+    assert.equal(addAll.status, 0, addAll.stderr);
+    const commit = spawnSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "-m", "initialized"], { cwd: fixture.dir, encoding: "utf8" });
+    assert.equal(commit.status, 0, commit.stderr);
+    const originMain = spawnSync("git", ["update-ref", "refs/remotes/origin/main", "HEAD"], { cwd: fixture.dir, encoding: "utf8" });
+    assert.equal(originMain.status, 0, originMain.stderr);
+    const worktree = spawnSync("git", ["worktree", "add", "--detach", linked, "HEAD"], { cwd: fixture.dir, encoding: "utf8" });
+    assert.equal(worktree.status, 0, worktree.stderr);
+
+    const identityPath = join(fixture.dir, ".git", "engram-project-identity.json");
+    const identityBefore = readFileSync(identityPath, "utf8");
+    const linkedFixture = { ...fixture, dir: linked };
+    const check = runCheck(linkedFixture);
+    assert.equal(check.status, 0, check.stdout);
+    assert.match(check.stdout, /CONFIGURED\s+engram.*project identity/);
+    const appliedLinked = runInit(linkedFixture);
+    assert.equal(appliedLinked.status, 0, appliedLinked.stderr);
+    assert.equal(readFileSync(identityPath, "utf8"), identityBefore, "canonical identity is not rewritten from a worktree");
+    const perWorktreeIdentity = readdirSync(join(fixture.dir, ".git", "worktrees"))
+      .some((name) => existsSync(join(fixture.dir, ".git", "worktrees", name, "engram-project-identity.json")));
+    assert.equal(perWorktreeIdentity, false, "no per-worktree identity file is created");
+  } finally {
+    spawnSync("git", ["worktree", "remove", "--force", linked], { cwd: fixture.dir, encoding: "utf8" });
+    cleanup(fixture.dir);
+  }
+});
+
+test("B3 T3b: a divergent per-worktree identity is reported, never created or overwritten", () => {
+  const fixture = setup();
+  const linked = join(fixture.dir, "linked-checkout");
+  try {
+    const commit = spawnSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "baseline"], { cwd: fixture.dir, encoding: "utf8" });
+    assert.equal(commit.status, 0, commit.stderr);
+    const originMain = spawnSync("git", ["update-ref", "refs/remotes/origin/main", "HEAD"], { cwd: fixture.dir, encoding: "utf8" });
+    assert.equal(originMain.status, 0, originMain.stderr);
+    const worktree = spawnSync("git", ["worktree", "add", "--detach", linked, "HEAD"], { cwd: fixture.dir, encoding: "utf8" });
+    assert.equal(worktree.status, 0, worktree.stderr);
+    const worktreeGitDir = readdirSync(join(fixture.dir, ".git", "worktrees"))[0];
+    const perWorktreePath = join(fixture.dir, ".git", "worktrees", worktreeGitDir, "engram-project-identity.json");
+    const divergent = `${JSON.stringify({ version: 1, id: "deadbeef", project: "someone-else" }, null, 2)}\n`;
+    writeFileSync(perWorktreePath, divergent);
+    const linkedFixture = { ...fixture, dir: linked };
+    for (const [label, result] of [["check", runCheck(linkedFixture)], ["apply", runInit(linkedFixture)], ["dry-run", runInit(linkedFixture, [], { apply: false })]]) {
+      assert.equal(result.status, 1, `${label}: ${result.stdout}`);
+      assert.match(result.stdout, /CODE IDENTITY_DIVERGENT/);
+      assert.match(result.stdout, /CODE: IDENTITY_DIVERGENT/);
+    }
+    assert.equal(readFileSync(perWorktreePath, "utf8"), divergent);
+    assert.equal(existsSync(join(fixture.dir, ".git", "engram-project-identity.json")), false, "no canonical file is silently created over a divergence");
+    assert.equal(existsSync(join(linked, ".gitignore")), false);
+  } finally {
+    spawnSync("git", ["worktree", "remove", "--force", linked], { cwd: fixture.dir, encoding: "utf8" });
+    cleanup(fixture.dir);
+  }
+});
+
+test("B3 T4: a broken .gga symlink is a coded failure in every mode and is never overwritten", { skip: shimSkip }, () => {
+  const fixture = setup();
+  const ggaPath = join(fixture.dir, ".gga");
+  try {
+    symlinkSync(join(fixture.dir, "no-such-target"), ggaPath);
+    const before = snapshot(fixture.dir);
+    for (const [label, result] of [["check", runCheck(fixture)], ["apply", runInit(fixture)], ["dry-run", runInit(fixture, [], { apply: false })]]) {
+      assert.equal(result.status, 1, `${label}: ${result.stdout}`);
+      assert.match(result.stdout, /BLOCKED\s+gga.*CODE BROKEN_SYMLINK/);
+      assert.match(result.stdout, /CODE: BROKEN_SYMLINK/);
+    }
+    assert.equal(readlinkSync(ggaPath), join(fixture.dir, "no-such-target"));
+    assert.deepEqual(snapshot(fixture.dir), before);
+    assert.equal(existsSync(join(fixture.dir, ".git", "bootstrap-journal.jsonl")), false);
+  } finally {
+    cleanup(fixture.dir);
+  }
+});
+
+test("B3 T4b: a valid .gga symlink counts as operator-managed and its target is untouched", { skip: shimSkip }, () => {
+  const fixture = setup();
+  const profile = join(fixture.dir, "profile.gga");
+  const content = 'PROVIDER="operator"\n';
+  try {
+    writeFileSync(profile, content);
+    symlinkSync(profile, join(fixture.dir, ".gga"));
+    const result = runInit(fixture);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /CONFIGURED\s+gga/);
+    assert.equal(readFileSync(profile, "utf8"), content);
+  } finally {
+    cleanup(fixture.dir);
+  }
+});
+
+test("B3 T5: --check without git on PATH is BLOCKED_UNVERIFIED (exit 2), and an explicitly requested missing --codegraph binary is too", () => {
+  const fixture = setup();
+  try {
+    const env = { ...process.env, PATH: fixture.binDir };
+    for (const key of Object.keys(env)) if (key.toLowerCase() === "path" && key !== "PATH") delete env[key];
+    env.PATH = fixture.binDir;
+    const noGit = spawnSync(process.execPath, [script, "--check", "--dir", fixture.dir], { env, encoding: "utf8" });
+    assert.equal(noGit.status, 2, noGit.stdout);
+    assert.match(noGit.stdout, /CODE MISSING_DEPENDENCY/);
+    assert.match(noGit.stdout, /CODE: MISSING_DEPENDENCY/);
+
+    const applied = runInit(fixture);
+    assert.equal(applied.status, 0, applied.stderr);
+    const withCodegraph = runCheck(fixture, [], { codegraph: true });
+    assert.equal(withCodegraph.status, 2, withCodegraph.stdout);
+    assert.match(withCodegraph.stdout, /CODE: BLOCKED_UNVERIFIED/);
+    assert.equal(runCheck(fixture).status, 0);
+  } finally {
+    cleanup(fixture.dir);
+  }
+});
+
+test("B3 T6: an interrupted journal makes --check exit 2 INTERRUPTED and --apply resumes to a clean check", () => {
+  const fixture = setup();
+  const journalPath = join(fixture.dir, ".git", "bootstrap-journal.jsonl");
+  const identityPath = join(fixture.dir, ".git", "engram-project-identity.json");
+  try {
+    const dangling = `${JSON.stringify({ ts: "2026-01-01T00:00:00.000Z", phase: "begin", step: "engram", target: identityPath, before: "absent", result: "planned" })}\n`;
+    writeFileSync(journalPath, dangling);
+    const before = snapshot(fixture.dir);
+    const check = runCheck(fixture);
+    assert.equal(check.status, 2, check.stdout);
+    assert.match(check.stdout, /CODE INTERRUPTED/);
+    assert.deepEqual(snapshot(fixture.dir), before);
+
+    const resumed = runInit(fixture);
+    assert.equal(resumed.status, 0, resumed.stderr);
+    assert.match(readFileSync(journalPath, "utf8"), /"phase":"resume"/);
+    assert.equal(existsSync(join(fixture.dir, ".git", "bootstrap.lock")), false);
+    assert.equal(runCheck(fixture).status, 0);
+    for (const jsonPath of [identityPath, join(fixture.dir, ".pi", "workflow-owner.json"), join(fixture.dir, ".pi", "pi-extensible-workflows", "settings.json")]) {
+      assert.doesNotThrow(() => JSON.parse(readFileSync(jsonPath, "utf8")), `${jsonPath} must not be truncated`);
+    }
+  } finally {
+    cleanup(fixture.dir);
+  }
+});
+
+test("B3 T6b: a held lock refuses apply with LOCK_HELD, a dead-pid lock is stolen and released", () => {
+  const fixture = setup();
+  const lockPath = join(fixture.dir, ".git", "bootstrap.lock");
+  try {
+    writeFileSync(lockPath, `${JSON.stringify({ pid: process.pid, ts: new Date().toISOString() })}\n`);
+    const before = snapshot(fixture.dir);
+    const held = runInit(fixture);
+    assert.equal(held.status, 1, held.stdout);
+    assert.match(held.stdout, /CODE: LOCK_HELD/);
+    assert.deepEqual(snapshot(fixture.dir), before);
+    const heldCheck = runCheck(fixture);
+    assert.equal(heldCheck.status, 2, heldCheck.stdout);
+    assert.match(heldCheck.stdout, /CODE: LOCK_HELD/);
+
+    writeFileSync(lockPath, `${JSON.stringify({ pid: 2147483647, ts: "2026-01-01T00:00:00.000Z" })}\n`);
+    const staleCheck = runCheck(fixture);
+    assert.equal(staleCheck.status, 2, staleCheck.stdout);
+    assert.match(staleCheck.stdout, /CODE: STALE_LOCK/);
+    const resumed = runInit(fixture);
+    assert.equal(resumed.status, 0, resumed.stderr);
+    assert.equal(existsSync(lockPath), false);
+    assert.equal(runCheck(fixture).status, 0);
+  } finally {
+    cleanup(fixture.dir);
+  }
+});
+
+test("B3 T7/T8: conflicts fail --check with codes and zero writes; check/dry-run are exempt from the baseline block", { skip: shimSkip }, () => {
+  const fixture = setup();
+  const ownerPath = join(fixture.dir, ".pi", "workflow-owner.json");
+  const existing = '{"workflowOwner":"other-orchestrator"}\n';
+  try {
+    mkdirSync(join(fixture.dir, ".pi"), { recursive: true });
+    writeFileSync(ownerPath, existing);
+    const before = snapshot(fixture.dir);
+    const conflictCheck = runCheck(fixture);
+    assert.equal(conflictCheck.status, 1, conflictCheck.stdout);
+    assert.match(conflictCheck.stdout, /CODE WORKFLOW_OWNER_CONFLICT/);
+    assert.deepEqual(snapshot(fixture.dir), before);
+    rmSync(ownerPath);
+
+    const applied = runInit(fixture);
+    assert.equal(applied.status, 0, applied.stderr);
+    const branch = spawnSync("git", ["switch", "-c", "feature/ticket-331"], { cwd: fixture.dir, encoding: "utf8" });
+    assert.equal(branch.status, 0, branch.stderr);
+    const exemptCheck = runCheck(fixture);
+    assert.equal(exemptCheck.status, 0, exemptCheck.stdout);
+    assert.match(exemptCheck.stdout, /BLOCKED\s+git-baseline.*feature\/ticket-331/);
+    assert.match(exemptCheck.stdout, /CODE: OK/);
+    const exemptDry = runInit(fixture, [], { apply: false });
+    assert.equal(exemptDry.status, 0, exemptDry.stderr);
+    assert.match(exemptDry.stdout, /BLOCKED\s+git-baseline/);
+
+    installFakeHerdr(fixture.binDir);
+    const foreign = { result: { workspaces: [{ label: basename(fixture.dir), workspace_id: "foreign", worktree: { repo_root: join(fixture.dir, "elsewhere") } }] } };
+    writeFileSync(fixture.herdrListPath, `${JSON.stringify(foreign)}\n`);
+    const beforeHerdr = snapshot(fixture.dir).filter(([path]) => path !== "herdr.log");
+    const herdrCheck = runCheck(fixture);
+    assert.equal(herdrCheck.status, 1, herdrCheck.stdout);
+    assert.match(herdrCheck.stdout, /CODE: HERDR_WORKSPACE_CONFLICT/);
+    assert.deepEqual(snapshot(fixture.dir).filter(([path]) => path !== "herdr.log"), beforeHerdr);
+  } finally {
+    cleanup(fixture.dir);
+  }
+});
+
+test("B3: --apply combined with --check is a usage error (exit 2) and --help writes nothing", () => {
+  const fixture = setup();
+  try {
+    const before = snapshot(fixture.dir);
+    const usage = runInit(fixture, ["--check"]);
+    assert.equal(usage.status, 2, usage.stdout);
+    assert.match(usage.stdout, /CODE: USAGE_ERROR/);
+    const help = spawnSync(process.execPath, [script, "--help", "--dir", fixture.dir], { encoding: "utf8" });
+    assert.equal(help.status, 0, help.stderr);
+    assert.match(help.stdout, /--check/);
+    assert.deepEqual(snapshot(fixture.dir), before);
   } finally {
     cleanup(fixture.dir);
   }
