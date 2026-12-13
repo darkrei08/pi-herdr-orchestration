@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import {
   canonicalJson,
+  classifyIssueRefs,
   computeFrontier,
   createSnapshot,
   extractDestinationGists,
@@ -254,14 +255,189 @@ test("child with unrecognized state fails the map closed UNKNOWN", () => {
   assert.equal(snap.frontier.status, "UNKNOWN");
 });
 
-test("references under non-child headings make the map UNKNOWN instead of silently dropped", () => {
-  //NOTE: refs outside child sections are unclassified evidence; the map must fail closed rather than report OK with those tickets missing.
-  assert.deepEqual(extractUnclassifiedIssueRefs("## Backlog\n- #301 Later\n## Children\n- #91 Child one\n"), [301]);
-  const exec = fakeExec({ mapBody: "## Children\n- #91 Child one\n## Backlog\n- #301 Later\n", childTitles: { 91: { number: 91, title: "Child one", state: "OPEN", assignees: [] } } });
+test("prose-only refs classify as advisory and do not UNKNOWN the frontier", () => {
+  //NOTE: unclassified prose refs are advisory (reason prose-mention), never unknown-child; only child/hard-dep resolution failures and cycles go UNKNOWN.
+  const classified = classifyIssueRefs("## Backlog\n- #301 Later\n## Children\n- #91 Child one\n## Notes\nSee #55 for context.\n");
+  assert.deepEqual(classified.references.filter((r) => r.kind === "child").map((r) => r.number), [91]);
+  assert.deepEqual(classified.references.filter((r) => r.kind === "advisory"), [
+    { number: 55, kind: "advisory", reason: "prose-mention" },
+    { number: 301, kind: "advisory", reason: "prose-mention" },
+  ]);
+  assert.deepEqual(extractUnclassifiedIssueRefs("## Backlog\n- #301 Later\n## Children\n- #91 Child one\n"), []);
+  const exec = fakeExec({ mapBody: "## Children\n- #91 Child one\n## Backlog\n- #301 Later\n## Notes\nAlso see #55.\n", childTitles: { 91: { number: 91, title: "Child one", state: "OPEN", assignees: [] } } });
+  const snap = createSnapshot({ repoDir: "/repo/example", exec, env: {}, now: NOW, mapIssues: [90] });
+  assert.equal(snap.maps[0].status, "OK");
+  assert.equal(snap.frontier.status, "OK");
+  assert.deepEqual(snap.frontier.frontier.map((t) => t.number), [91]);
+  assert.equal(snap.maps[0].referenceSummary.advisory, 2);
+  assert.equal(snap.maps[0].referenceSummary.child, 1);
+});
+
+test("classifyIssueRefs types decision-history, research-evidence, cross-map and external-repo refs", () => {
+  //NOTE: conservative typing: decision-history needs a same-line decision/adr/superseded word, research-evidence needs a links/research/evidence heading, cross-map needs the word map plus a known map id, external-repo is org/repo#N or a foreign /issues/ URL.
+  const body = [
+    "## Children",
+    "- #91 Child one",
+    "## Notes",
+    "Superseded by decision in #77; see map #283 and other-org/other-repo#88.",
+    "## Links",
+    "- https://github.com/example/example/issues/66 background",
+    "- #67 evidence note",
+    "## External references",
+    "- other-org/other-repo#88 duplicate",
+    "- #301 bare ref with no org",
+  ].join("\n");
+  const { references } = classifyIssueRefs(body, { ownerRepo: "example/example", knownMapIds: [283] });
+  const byKey = new Map(references.map((r) => [`${r.repo ?? ""}#${r.number}`, r]));
+  assert.equal(byKey.get("#91").kind, "child");
+  assert.equal(byKey.get("#77").kind, "decision-history");
+  assert.equal(byKey.get("#283").kind, "cross-map");
+  assert.deepEqual(byKey.get("other-org/other-repo#88"), { number: 88, kind: "external-repo", reason: "external-repo-ref", repo: "other-org/other-repo" });
+  assert.equal(byKey.get("#66").kind, "research-evidence");
+  assert.equal(byKey.get("#67").kind, "research-evidence");
+  assert.equal(byKey.get("#301").kind, "unknown");
+  assert.equal(byKey.get("#301").reason, "ambiguous-external-ref");
+  assert.deepEqual(extractUnclassifiedIssueRefs(body, "example/example"), [301]);
+  //NOTE: a same-repo URL under a research heading stays local (never external), and a same-repo org/repo#N in prose is a local advisory.
+  const local = classifyIssueRefs("See example/example#42 and https://github.com/example/example/issues/43.\n", { ownerRepo: "example/example" });
+  assert.deepEqual(local.references.map((r) => [r.number, r.kind]), [[42, "advisory"], [43, "advisory"]]);
+});
+
+test("hard-dependency markers are case-sensitive and produce blocker edges from the same-line child", () => {
+  //NOTE: exact patterns `Depends on #N` / `Blocked by #N` (case-sensitive); lowercase prose is not a marker.
+  const { references, edges } = classifyIssueRefs("## Children\n- #91 Alpha. Depends on #92\n- #93 Beta. Blocked by #91\n## Notes\ndepends on #55 is prose, not a marker\n");
+  assert.equal(references.find((r) => r.number === 92).kind, "hard-dependency");
+  assert.equal(references.find((r) => r.number === 55).kind, "advisory");
+  //NOTE: edges are sorted deterministically by (blocker, dependent).
+  assert.deepEqual(edges, [{ blocker: 91, dependent: 93 }, { blocker: 92, dependent: 91 }]);
+  const exec = fakeExec({
+    mapBody: "## Children\n- #91 Alpha. Depends on #92\n- #92 Beta\n",
+    childTitles: { 91: { number: 91, title: "Alpha", state: "OPEN", assignees: [] }, 92: { number: 92, title: "Beta", state: "OPEN", assignees: [] } },
+  });
+  const snap = createSnapshot({ repoDir: "/repo/example", exec, env: {}, now: NOW, mapIssues: [90] });
+  assert.equal(snap.frontier.status, "OK");
+  assert.deepEqual(snap.frontier.frontier.map((t) => t.number), [92]);
+  assert.deepEqual(snap.frontier.blocked, [{ number: 91, title: "Alpha", blockedBy: [92] }]);
+  assert.equal(snap.maps[0].referenceSummary["hard-dependency"], 1);
+});
+
+test("a dependency cycle among children/hard-deps is UNKNOWN and names the cycle members", () => {
+  const exec = fakeExec({
+    mapBody: "## Children\n- #91 Alpha. Depends on #92\n- #92 Beta. Blocked by #91\n",
+    childTitles: { 91: { number: 91, title: "Alpha", state: "OPEN", assignees: [] }, 92: { number: 92, title: "Beta", state: "OPEN", assignees: [] } },
+  });
+  const snap = createSnapshot({ repoDir: "/repo/example", exec, env: {}, now: NOW, mapIssues: [90] });
+  assert.equal(snap.frontier.status, "UNKNOWN");
+  assert.match(snap.frontier.reason, /cycle/);
+  assert.match(snap.frontier.reason, /#91/);
+  assert.match(snap.frontier.reason, /#92/);
+  assert.deepEqual(snap.frontier.frontier, []);
+  const direct = computeFrontier({ tickets: [{ number: 1, title: "A", state: "OPEN", assignees: [] }, { number: 2, title: "B", state: "OPEN", assignees: [] }], edges: [{ from: 2, to: 1 }, { from: 1, to: 2 }] });
+  assert.equal(direct.status, "UNKNOWN");
+  assert.match(direct.reason, /cycle detected among tickets: #1, #2/);
+});
+
+test("foreign hard-dependency markers (org/repo and URL forms) block the map and frontier", () => {
+  const orgForm = classifyIssueRefs("## Children\n- #91 Alpha. Depends on other-org/other-repo#92\n", { ownerRepo: "example/example", selfNumber: 90 });
+  const foreignRef = orgForm.references.find((r) => r.repo !== undefined);
+  assert.equal(foreignRef.kind, "hard-dependency");
+  assert.equal(foreignRef.repo, "other-org/other-repo");
+  assert.deepEqual(orgForm.edges, []);
+  const urlForm = classifyIssueRefs("## Children\n- #91 Alpha. Blocked by https://github.com/other-org/other-repo/issues/93\n", { ownerRepo: "example/example", selfNumber: 90 });
+  const urlRef = urlForm.references.find((r) => r.repo !== undefined);
+  assert.equal(urlRef.kind, "hard-dependency");
+  assert.equal(urlRef.repo, "other-org/other-repo");
+  assert.equal(urlRef.number, 93);
+  assert.deepEqual(urlForm.edges, []);
+  //NOTE: a same-repo URL marker stays a local edge, never a cross-repo unknown.
+  const localUrl = classifyIssueRefs("## Children\n- #91 Alpha. Blocked by https://github.com/example/example/issues/92\n", { ownerRepo: "example/example", selfNumber: 90 });
+  assert.deepEqual(localUrl.edges, [{ blocker: 92, dependent: 91 }]);
+  for (const [marker, number] of [["Depends on other-org/other-repo#92", 92], ["Blocked by https://github.com/other-org/other-repo/issues/92", 92]]) {
+    const exec = fakeExec({ mapBody: `## Children\n- #91 Alpha. ${marker}\n`, childTitles: { 91: { number: 91, title: "Alpha", state: "OPEN", assignees: [] }, 92: { number: 92, title: "Foreign-lookalike local", state: "OPEN", assignees: [] } } });
+    const snap = createSnapshot({ repoDir: "/repo/example", exec, env: {}, now: NOW, mapIssues: [90] });
+    assert.equal(snap.maps[0].status, "UNKNOWN", marker);
+    assert.deepEqual(snap.maps[0].unknownReferences, [{ number, kind: "hard-dependency", reason: "cross-repo-blocker-unresolved", repo: "other-org/other-repo" }], marker);
+    assert.equal(snap.frontier.status, "UNKNOWN", marker);
+    assert.deepEqual(snap.frontier.frontier, [], marker);
+  }
+});
+
+test("body self-loop marker is preserved as a cycle and UNKNOWNs the frontier", () => {
+  const { edges } = classifyIssueRefs("## Children\n- #91 Alpha. Depends on #91\n", { selfNumber: 90 });
+  assert.deepEqual(edges, [{ blocker: 91, dependent: 91 }]);
+  const exec = fakeExec({ mapBody: "## Children\n- #91 Alpha. Depends on #91\n", childTitles: { 91: { number: 91, title: "Alpha", state: "OPEN", assignees: [] } } });
+  const snap = createSnapshot({ repoDir: "/repo/example", exec, env: {}, now: NOW, mapIssues: [90] });
+  assert.equal(snap.frontier.status, "UNKNOWN");
+  assert.match(snap.frontier.reason, /cycle detected among tickets: #91/);
+  assert.deepEqual(snap.frontier.frontier, []);
+});
+
+test("multi-subject marker line edges every same-line child ref except the blocker", () => {
+  const { edges } = classifyIssueRefs("## Children\n- #91 Alpha #93 Gamma. Blocked by #92\n", { selfNumber: 90 });
+  assert.deepEqual(edges, [{ blocker: 92, dependent: 91 }, { blocker: 92, dependent: 93 }]);
+  const exec = fakeExec({
+    mapBody: "## Children\n- #91 Alpha #93 Gamma. Blocked by #92\n- #92 Beta\n",
+    childTitles: { 91: { number: 91, title: "Alpha", state: "OPEN", assignees: [] }, 92: { number: 92, title: "Beta", state: "OPEN", assignees: [] }, 93: { number: 93, title: "Gamma", state: "OPEN", assignees: [] } },
+  });
+  const snap = createSnapshot({ repoDir: "/repo/example", exec, env: {}, now: NOW, mapIssues: [90] });
+  assert.equal(snap.frontier.status, "OK");
+  assert.deepEqual(snap.frontier.frontier.map((t) => t.number), [92]);
+  assert.deepEqual(snap.frontier.blocked.map((t) => [t.number, t.blockedBy]), [[91, [92]], [93, [92]]]);
+});
+
+test("standalone marker (dependent is the map) is unresolved and never pooled as a frontier ticket", () => {
+  const base = fakeExec({ mapBody: "## Children\n- #91 Alpha\n## Notes\nDepends on #92\n", childTitles: { 91: { number: 91, title: "Alpha", state: "OPEN", assignees: [] }, 92: { number: 92, title: "Standalone blocker", state: "OPEN", assignees: [] } } });
+  const fetched = [];
+  const exec = (file, args, opts) => {
+    if (file === "gh" && args[0] === "issue" && args[1] === "view") fetched.push(String(args[2]));
+    return base(file, args, opts);
+  };
   const snap = createSnapshot({ repoDir: "/repo/example", exec, env: {}, now: NOW, mapIssues: [90] });
   assert.equal(snap.maps[0].status, "UNKNOWN");
-  assert.match(snap.maps[0].reason, /unclassified/);
+  assert.deepEqual(snap.maps[0].unknownReferences, [{ number: 92, kind: "hard-dependency", reason: "standalone-blocker-unresolved" }]);
+  assert.equal(fetched.includes("92"), false);
   assert.equal(snap.frontier.status, "UNKNOWN");
+  assert.deepEqual(snap.frontier.frontier, []);
+});
+
+test("reference ordering tie-break is codepoint, not locale", () => {
+  const { references } = classifyIssueRefs("Zebra/repo#5 and apple/repo#5\n", { ownerRepo: "example/example" });
+  assert.deepEqual(references.map((r) => r.repo), ["Zebra/repo", "apple/repo"]);
+});
+
+test("unresolved hard-dependency marker and ambiguous external ref produce UNKNOWN entries", () => {
+  const exec = fakeExec({
+    mapBody: "## Children\n- #91 Alpha. Depends on #99\n## External references\n- #301 bare\n",
+    childTitles: { 91: { number: 91, title: "Alpha", state: "OPEN", assignees: [] } },
+  });
+  const snap = createSnapshot({ repoDir: "/repo/example", exec, env: {}, now: NOW, mapIssues: [90] });
+  assert.equal(snap.maps[0].status, "UNKNOWN");
+  assert.deepEqual(snap.maps[0].unknownReferences.map((r) => [r.number, r.kind]), [[99, "hard-dependency"], [301, "unknown"]]);
+  assert.equal(snap.frontier.status, "UNKNOWN");
+  assert.deepEqual(snap.frontier.frontier, []);
+});
+
+test("external org/repo#N is not counted as a local child", () => {
+  const body = "## Children\n- #91 Local child\nProse: other-org/other-repo#91 and https://github.com/other-org/other-repo/issues/77\n";
+  const exec = fakeExec({ mapBody: body, childTitles: { 91: { number: 91, title: "Local child", state: "OPEN", assignees: [] } } });
+  const snap = createSnapshot({ repoDir: "/repo/example", exec, env: {}, now: NOW, mapIssues: [90] });
+  assert.deepEqual(snap.maps[0].children.map((c) => c.number), [91]);
+  assert.equal(snap.maps[0].referenceSummary["external-repo"], 2);
+  assert.equal(snap.maps[0].referenceSummary.child, 1);
+  assert.equal(snap.maps[0].status, "OK");
+  assert.deepEqual(snap.frontier.frontier.map((t) => t.number), [91]);
+});
+
+test("native sub-issue/blocked-by payload data classifies as child/hard-dependency", () => {
+  //NOTE: native relationship data present in the source payload (classifier opts / ticket.blockedBy) wins over prose; absent native data changes nothing.
+  const { references, edges } = classifyIssueRefs("No refs in prose #55.\n", { nativeChildren: [91], nativeBlockedBy: [92], selfNumber: 90 });
+  assert.equal(references.find((r) => r.number === 91).kind, "child");
+  assert.equal(references.find((r) => r.number === 92).kind, "hard-dependency");
+  assert.equal(references.find((r) => r.number === 55).kind, "advisory");
+  assert.deepEqual(edges, [{ blocker: 92, dependent: 90 }]);
+  const native = computeFrontier({ tickets: [{ number: 91, title: "A", state: "OPEN", assignees: [], blockedBy: [92] }, { number: 92, title: "B", state: "OPEN", assignees: [] }], edges: [] });
+  assert.equal(native.status, "OK");
+  assert.deepEqual(native.blocked.map((t) => t.number), [91]);
 });
 
 test("extractIssueRefs counts list items only under a child/frontier heading", () => {
