@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { classifyRelease } from "./release-classify.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const CLI = join(HERE, "pi-governance.mjs");
+const CLI = join(HERE, "pi-harness-governance.mjs");
 
 function git(cwd, args) {
   const result = spawnSync("git", ["-c", "user.email=t@example.com", "-c", "user.name=T", ...args], { cwd, encoding: "utf8" });
@@ -17,7 +17,7 @@ function git(cwd, args) {
 }
 
 function makeRepo(t) {
-  const dir = mkdtempSync(join(tmpdir(), "pi-governance-"));
+  const dir = mkdtempSync(join(tmpdir(), "pi-harness-governance-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   git(dir, ["init", "-b", "main", "-q"]);
   writeFileSync(join(dir, "package.json"), `${JSON.stringify({
@@ -162,7 +162,7 @@ test("companion --repo maps to --root unless caller passed --root", (t) => {
   const dir = makeRepo(t);
   const mapped = run(dir, ["companion", "status", "--existing-status", "none"]);
   assert.equal(jsonStdout(mapped).identity.root, realpathSync(dir));
-  const other = mkdtempSync(join(tmpdir(), "pi-governance-root-"));
+  const other = mkdtempSync(join(tmpdir(), "pi-harness-governance-root-"));
   t.after(() => rmSync(other, { recursive: true, force: true }));
   const explicit = run(dir, ["companion", "status", "--existing-status", "none", "--root", other]);
   assert.equal(jsonStdout(explicit).identity.root, realpathSync(other));
