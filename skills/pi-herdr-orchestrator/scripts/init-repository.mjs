@@ -2,9 +2,9 @@
 
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { bootstrapBaselineFailure, isBootstrapBaseline, readBootstrapBaseline, workspaceIdentityConflict, workspaceIdentityPaths, workspaceMatchesRepository } from "../../../scripts/first-session-bootstrap.mjs";
 
 const args = process.argv.slice(2);
@@ -177,8 +177,14 @@ function releaseLock() {
   try {
     const raw = JSON.parse(readFileSync(heldLockPath, "utf8"));
     if (raw.pid === process.pid) rmSync(heldLockPath, { force: true });
-  } catch { try { rmSync(heldLockPath, { force: true }); } catch {} }
+  } catch { /*NOTE: unparsable/missing lock is never force-deleted here; a parse failure must not delete a lock this process may no longer own. */ }
   heldLockPath = null;
+}
+function lockHeldExit(detail) {
+  status("bootstrap-lock", "blocked", `CODE LOCK_HELD ${detail}`);
+  console.log("CODE: LOCK_HELD");
+  console.log("\nResult: failed (1)");
+  process.exit(1);
 }
 function ensureLockJournal() {
   if (!apply) return false;
@@ -190,21 +196,36 @@ function ensureLockJournal() {
   if (pathPresent(lockPath)) {
     let pid = null;
     try { pid = JSON.parse(readFileSync(lockPath, "utf8")).pid ?? null; } catch {}
-    if (pidAlive(pid) && pid !== process.pid) {
-      status("bootstrap-lock", "blocked", `CODE LOCK_HELD pid ${pid} holds ${lockPath}`);
-      console.log("CODE: LOCK_HELD");
-      console.log("\nResult: failed (1)");
-      process.exit(1);
+    if (pidAlive(pid) && pid !== process.pid) lockHeldExit(`pid ${pid} holds ${lockPath}`);
+    //NOTE: claim the stale lock by atomically renaming the exact file inspected, then revalidating inode+pid on the claimed copy. A plain rm here would delete a fresh lock created in the gap (TOCTOU): two stealers could both proceed.
+    let stamp = null;
+    try { stamp = lstatSync(lockPath); } catch {}
+    const claimPath = `${lockPath}.steal-${process.pid}-${randomUUID()}`;
+    let claimed = false;
+    try {
+      renameSync(lockPath, claimPath);
+      claimed = true;
+    } catch (error) {
+      if (error.code !== "ENOENT") lockHeldExit(`${lockPath} could not be claimed: ${error.message}`);
+      // ENOENT: another stealer claimed it first; the wx create below arbitrates exactly one holder.
     }
-    rmSync(lockPath, { force: true });
+    if (claimed) {
+      let claimedPid;
+      let claimedIno = null;
+      try { claimedIno = lstatSync(claimPath).ino; claimedPid = JSON.parse(readFileSync(claimPath, "utf8")).pid ?? null; } catch {}
+      if (stamp && claimedIno === stamp.ino && claimedPid === pid) {
+        try { rmSync(claimPath, { force: true }); } catch {}
+      } else {
+        // Displaced a lock we did not inspect (fresh owner won the gap): restore it without overwriting any newer lock, then let the wx create below report LOCK_HELD.
+        try { linkSync(claimPath, lockPath); } catch {}
+        try { rmSync(claimPath, { force: true }); } catch {}
+      }
+    }
   }
   try {
     writeFileSync(lockPath, `${JSON.stringify({ pid: process.pid, ts: new Date().toISOString() })}\n`, { flag: "wx" });
   } catch {
-    status("bootstrap-lock", "blocked", `CODE LOCK_HELD ${lockPath} appeared concurrently`);
-    console.log("CODE: LOCK_HELD");
-    console.log("\nResult: failed (1)");
-    process.exit(1);
+    lockHeldExit(`${lockPath} appeared concurrently`);
   }
   heldLockPath = lockPath;
   heldJournalPath = journalPath;
@@ -213,9 +234,27 @@ function ensureLockJournal() {
   process.once("exit", releaseLock);
   return true;
 }
+function symlinkedParent(path) {
+  //NOTE: the leaf check alone is not enough: mkdir+temp-write+rename would write through a symlinked parent dir (e.g. `.pi` -> outside the repo). Check every ancestor strictly below targetDir.
+  const relDir = relative(targetDir, dirname(path));
+  if (relDir.startsWith(`..${sep}`) || relDir === "..") return isSymlink(dirname(path)) ? dirname(path) : null;
+  if (!relDir) return null;
+  let cur = targetDir;
+  for (const part of relDir.split(sep)) {
+    cur = join(cur, part);
+    if (isSymlink(cur)) return cur;
+  }
+  return null;
+}
 function writeTarget(step, path, content) {
   if (isSymlink(path)) {
     status(step, "blocked", `CODE SYMLINK_TARGET ${path} is a symlink; refusing to overwrite`);
+    failures += 1;
+    return false;
+  }
+  const badParent = symlinkedParent(path);
+  if (badParent) {
+    status(step, "blocked", `CODE SYMLINK_PARENT ${badParent} is a symlink; refusing to write through it`);
     failures += 1;
     return false;
   }

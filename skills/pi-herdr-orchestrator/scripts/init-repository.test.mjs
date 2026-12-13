@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, join } from "node:path";
@@ -878,6 +878,72 @@ test("B3 T4b: a valid .gga symlink counts as operator-managed and its target is 
     assert.equal(readFileSync(profile, "utf8"), content);
   } finally {
     cleanup(fixture.dir);
+  }
+});
+
+test("B3 T4c: a symlinked parent directory (.pi -> outside) blocks the write through it", { skip: shimSkip }, () => {
+  const fixture = setup();
+  const outside = join(fixture.dir, "..", `outside-${process.pid}-${Date.now()}`);
+  try {
+    mkdirSync(outside, { recursive: true });
+    writeFileSync(join(outside, "sentinel.txt"), "keep-me\n");
+    symlinkSync(outside, join(fixture.dir, ".pi"), "dir");
+    const result = runInit(fixture);
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stdout, /CODE SYMLINK_PARENT/);
+    assert.equal(readFileSync(join(outside, "sentinel.txt"), "utf8"), "keep-me\n");
+    assert.equal(existsSync(join(outside, "pi-extensible-workflows", "settings.json")), false, "rename must not write through the symlinked parent");
+  } finally {
+    cleanup(fixture.dir);
+    cleanup(outside);
+  }
+});
+
+test("B3 T6c: a second apply launched while the first holds a stolen stale lock is LOCK_HELD, with no claim leftovers", { skip: shimSkip }, async () => {
+  const fixture = setup();
+  const rawDir = join(fixture.dir, "..", `raw-${process.pid}-${Date.now()}`);
+  const shimBin = join(fixture.dir, "..", `gitshim-${process.pid}-${Date.now()}`);
+  try {
+    // Raw uninitialized repo (setup() fixture is pre-initialized and its apply path never takes the lock).
+    mkdirSync(rawDir, { recursive: true });
+    assert.equal(spawnSync("git", ["init", "-q", "-b", "main", rawDir], { encoding: "utf8" }).status, 0);
+    // Git shim that sleeps only for process A (env-gated) and only on git-common-dir, which the script re-resolves during the write phase too: A therefore holds the lock for seconds while fast process B reaches its lock check.
+    mkdirSync(shimBin, { recursive: true });
+    writeFileSync(join(shimBin, "git"), "#!/bin/sh\nif [ -n \"$SLOW_GIT_COMMON_DIR\" ]; then case \"$*\" in *git-common-dir*) sleep 3;; esac; fi\nexec /usr/bin/git \"$@\"\n");
+    chmodSync(join(shimBin, "git"), 0o755);
+    const deadPid = spawnSync(process.execPath, ["-e", ""]).pid;
+    const lockPath = join(rawDir, ".git", "bootstrap.lock");
+    writeFileSync(lockPath, `${JSON.stringify({ pid: deadPid, ts: "2026-01-01T00:00:00.000Z" })}\n`);
+    const env = { ...process.env };
+    for (const key of Object.keys(env)) if (key.toLowerCase() === "path") delete env[key];
+    env.PATH = `${shimBin}:${fixture.binDir}:/usr/bin:/bin`;
+    const run = (extraEnv) => new Promise((resolvePromise, rejectPromise) => {
+      const child = spawn(process.execPath, [script, "--apply", "--dir", rawDir], { env: { ...env, ...extraEnv }, encoding: "utf8" });
+      let stdout = "";
+      child.stdout.on("data", (chunk) => { stdout += chunk; });
+      child.stderr.on("data", (chunk) => { stdout += chunk; });
+      child.on("error", rejectPromise);
+      child.on("close", (status) => resolvePromise({ status, stdout }));
+    });
+    const aPromise = run({ SLOW_GIT_COMMON_DIR: "1" });
+    // Launch B only after A observably holds the lock (stolen stale lock now carries A's pid).
+    let holderPid = deadPid;
+    for (let attempt = 0; attempt < 600 && holderPid === deadPid; attempt += 1) {
+      try { holderPid = JSON.parse(readFileSync(lockPath, "utf8")).pid; } catch {}
+      if (holderPid === deadPid) await new Promise((resolvePromise) => setTimeout(resolvePromise, 25));
+    }
+    assert.notEqual(holderPid, deadPid, "process A never acquired the stolen lock");
+    const bPromise = run({});
+    const [a, b] = await Promise.all([aPromise, bPromise]);
+    assert.equal(a.status, 0, a.stdout);
+    assert.equal(b.status, 1, b.stdout);
+    assert.match(b.stdout, /LOCK_HELD/);
+    assert.equal(readdirSync(join(rawDir, ".git")).some((entry) => entry.includes(".steal-")), false, "no claim leftovers");
+    assert.equal(existsSync(lockPath), false, "winner released its lock on exit");
+  } finally {
+    cleanup(fixture.dir);
+    cleanup(rawDir);
+    cleanup(shimBin);
   }
 });
 
