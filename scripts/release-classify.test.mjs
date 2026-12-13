@@ -260,6 +260,16 @@ const cases = [
     state: "BLOCKED_UNVERIFIED",
   },
   {
+    name: "explicit null view without evidence is blocked",
+    input: { mode: "direct", viewExit: null },
+    state: "BLOCKED_UNVERIFIED",
+  },
+  {
+    name: "explicit null view with local fingerprint is artifact built",
+    input: { mode: "direct", viewExit: null, localSha1: SHA_A },
+    state: "ARTIFACT_BUILT",
+  },
+  {
     name: "published without local shasum cannot verify",
     input: { mode: "direct", viewExit: 0, viewShasum: SHA_A },
     state: "BLOCKED_UNVERIFIED",

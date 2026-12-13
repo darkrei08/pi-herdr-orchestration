@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { classifyRelease } from "./release-classify.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CLI = join(HERE, "pi-governance.mjs");
@@ -78,6 +79,28 @@ test("release verify passes on matching tag and fails on mismatch", (t) => {
   assert.ok(jsonStdout(bad).checks.some((c) => c.check === "version-tag-match" && c.status === "fail"));
 });
 
+test("release verify defaults tag to package version and fails when that tag is missing", (t) => {
+  const dir = makeRepo(t);
+  const result = run(dir, ["release", "verify"]);
+  assert.equal(result.status, 1, result.stderr);
+  const payload = jsonStdout(result);
+  assert.equal(payload.tag, "v1.2.3");
+  assert.equal(payload.ok, false);
+  assert.ok(payload.checks.some((c) => c.check === "tag-peeled-equals-head" && c.status === "fail"));
+});
+
+test("release verify unknown checks fail unless --allow-unknown", (t) => {
+  const dir = makeRepo(t);
+  writeFileSync(join(dir, "package.json"), `${JSON.stringify({ name: "fixture-pkg" }, null, 2)}\n`);
+  const blocked = run(dir, ["release", "verify"]);
+  assert.equal(blocked.status, 1);
+  assert.equal(jsonStdout(blocked).ok, false);
+  assert.ok(jsonStdout(blocked).checks.some((c) => c.status === "unknown"));
+  const allowed = run(dir, ["release", "verify", "--allow-unknown"]);
+  assert.equal(allowed.status, 0, allowed.stderr);
+  assert.equal(jsonStdout(allowed).ok, true);
+});
+
 test("unknown command is structured unavailable with exit 3", (t) => {
   const dir = makeRepo(t);
   const result = run(dir, ["nope"]);
@@ -118,6 +141,48 @@ test("gates and reconcile are read-only state reports", (t) => {
   const payload = jsonStdout(rec);
   assert.equal(payload.fetched, false);
   assert.ok(payload.refs);
+});
+
+test("companion --repo maps to --root unless caller passed --root", (t) => {
+  const dir = makeRepo(t);
+  const mapped = run(dir, ["companion", "status", "--existing-status", "none"]);
+  assert.equal(jsonStdout(mapped).identity.root, realpathSync(dir));
+  const other = mkdtempSync(join(tmpdir(), "pi-governance-root-"));
+  t.after(() => rmSync(other, { recursive: true, force: true }));
+  const explicit = run(dir, ["companion", "status", "--existing-status", "none", "--root", other]);
+  assert.equal(jsonStdout(explicit).identity.root, realpathSync(other));
+});
+
+test("release status and pending offline report classifier state verbatim", (t) => {
+  const dir = makeRepo(t);
+  const expected = classifyRelease({ mode: "direct", viewExit: null });
+  const status = run(dir, ["release", "status"]);
+  assert.equal(status.status, 0, status.stderr);
+  assert.deepEqual(jsonStdout(status).classification, expected);
+  git(dir, ["tag", "v1.2.3"]);
+  const pending = run(dir, ["release", "pending"]);
+  assert.equal(pending.status, 0, pending.stderr);
+  assert.equal(jsonStdout(pending).pending.length, 1);
+  assert.equal(jsonStdout(pending).pending[0].state, expected.state);
+  assert.equal(jsonStdout(pending).pending[0].reason, expected.reason);
+});
+
+test("unknown flags and extra positionals are usage errors exit 2", (t) => {
+  const dir = makeRepo(t);
+  for (const args of [["status", "--bogus"], ["status", "extra"], ["release", "status", "extra"], ["companion", "status", "--existing-status", "none", "--bogus", "x"], ["companion", "status", "stray"]]) {
+    const result = run(dir, args);
+    assert.equal(result.status, 2, `${args.join(" ")}: ${result.stdout} ${result.stderr}`);
+    assert.equal(JSON.parse(result.stderr).error, "usage");
+  }
+});
+
+test("missing --tarball is structured unavailable exit 3", (t) => {
+  const dir = makeRepo(t);
+  const result = run(dir, ["release", "status", "--tarball", "nope.tgz"]);
+  assert.equal(result.status, 3);
+  const payload = JSON.parse(result.stderr);
+  assert.equal(payload.error, "unavailable");
+  assert.match(payload.message, /nope\.tgz/);
 });
 
 test("usage error exits 2 with JSON on stderr", (t) => {

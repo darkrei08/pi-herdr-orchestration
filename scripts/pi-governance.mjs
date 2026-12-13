@@ -13,8 +13,11 @@ import { computeFrontier } from "../skills/pi-herdr-orchestrator/scripts/compani
 
 const COMMANDS = ["status", "doctor", "reconcile", "frontier", "gates", "release", "companion", "help"];
 const VALUE_FLAGS = new Set(["--repo", "--tag", "--tickets", "--edges", "--snapshot", "--input", "--tarball", "--timeout-ms"]);
+// Companion flags accepted by companion-controller runCli; anything else after `companion <verb>` is a usage error.
+const COMPANION_FLAGS = new Set(["--model-json", "--prior-requests-json", "--existing-status", "--last-seen-at", "--identity-name", "--owned", "--repo-slug", "--remote", "--root", "--lead-pane", "--request-id", "--command-json"]);
 
 class UsageError extends Error {}
+class UnavailableError extends Error {}
 
 function emit(payload, code) {
   process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
@@ -27,12 +30,17 @@ function emitError(payload, code) {
 }
 
 function parseArgs(argv) {
-  const opts = { repo: process.cwd(), registry: false };
+  const opts = { repo: process.cwd(), registry: false, allowUnknown: false, repoExplicit: false };
   const rest = [];
+  let companionMode = false;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--registry") {
       opts.registry = true;
+      continue;
+    }
+    if (arg === "--allow-unknown") {
+      opts.allowUnknown = true;
       continue;
     }
     if (VALUE_FLAGS.has(arg)) {
@@ -40,13 +48,36 @@ function parseArgs(argv) {
       if (typeof value !== "string" || value.startsWith("--")) throw new UsageError(`${arg} requires a value`);
       const key = arg.slice(2).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
       opts[key] = value;
+      if (arg === "--repo") opts.repoExplicit = true;
       i += 1;
       continue;
     }
+    if (arg.startsWith("-") && arg !== "-") {
+      if (companionMode) {
+        rest.push(arg);
+        continue;
+      }
+      if ((arg === "--help" || arg === "-h") && rest.length === 0) {
+        rest.push(arg);
+        continue;
+      }
+      throw new UsageError(`unknown flag: ${arg}`);
+    }
     rest.push(arg);
+    if (rest.length === 1 && arg === "companion") companionMode = true;
   }
   opts.repo = resolve(opts.repo);
   return { opts, rest };
+}
+
+function validateCompanionArgs(args) {
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (!arg.startsWith("--")) throw new UsageError(`unexpected companion argument: ${arg}`);
+    if (!COMPANION_FLAGS.has(arg)) throw new UsageError(`unknown flag: ${arg}`);
+    const next = args[i + 1];
+    if (typeof next === "string" && !next.startsWith("--")) i += 1;
+  }
 }
 
 function git(repo, args) {
@@ -215,27 +246,43 @@ async function registryView(repo, pkg, opts) {
   return { viewExit: result.status ?? 1, shasum, errorCode, timedOut: Boolean(result.error && result.error.code === "ETIMEDOUT") };
 }
 
+async function tarballSha1(repo, opts) {
+  if (typeof opts.tarball !== "string") return null;
+  const path = localPath(repo, opts.tarball);
+  if (!existsSync(path)) throw new UnavailableError(`tarball not found: ${opts.tarball}`);
+  try {
+    return (await fingerprintFile(path)).sha1;
+  } catch (error) {
+    throw new UnavailableError(`tarball unreadable: ${error.message}`);
+  }
+}
+
 async function releaseClassification(repo, pkg, opts) {
   const view = await registryView(repo, pkg, opts);
-  let localSha1 = null;
-  if (typeof opts.tarball === "string") {
-    const fingerprint = await fingerprintFile(localPath(repo, opts.tarball));
-    localSha1 = fingerprint.sha1;
-  }
+  const localSha1 = await tarballSha1(repo, opts);
   const classification = classifyRelease({ mode: "direct", viewExit: view.viewExit, viewShasum: view.shasum ?? undefined, viewErrorCode: view.errorCode ?? undefined, localSha1: localSha1 ?? undefined });
   return { view, localSha1, classification };
+}
+
+async function offlineClassification(repo, opts) {
+  const localSha1 = await tarballSha1(repo, opts);
+  return classifyRelease({ mode: "direct", viewExit: null, localSha1: localSha1 ?? undefined });
 }
 
 async function releasePayload(repo, opts, rest) {
   const sub = rest[1];
   if (typeof sub !== "string") throw new UsageError("release requires a subcommand: status | verify | pending");
+  if (["status", "verify", "pending"].includes(sub) && typeof opts.tarball === "string" && !existsSync(localPath(repo, opts.tarball))) {
+    throw new UnavailableError(`tarball not found: ${opts.tarball}`);
+  }
   const { dir, pkg } = packageJson(repo);
   const version = typeof pkg?.version === "string" ? pkg.version : null;
-  const tag = `v${version}`;
+  const tag = version !== null ? `v${version}` : null;
   const head = headOf(repo);
   if (sub === "status") {
+    if (rest.length > 2) throw new UsageError("release status takes no positional arguments");
     let registry = { attempted: false, reason: "offline by default; pass --registry to query npm" };
-    let classification = { state: "UNKNOWN_STAGED_CHECK_SKIPPED", reason: "registry not queried (offline)" };
+    let classification = await offlineClassification(repo, opts);
     if (opts.registry && pkg) {
       const result = await releaseClassification(repo, pkg, opts);
       registry = { attempted: true, exists: result.view.viewExit === 0, viewExit: result.view.viewExit, shasum: result.view.shasum, errorCode: result.view.errorCode, timedOut: result.view.timedOut };
@@ -245,7 +292,7 @@ async function releasePayload(repo, opts, rest) {
   }
   if (sub === "verify") {
     if (rest.length > 3) throw new UsageError("release verify takes at most one tag argument");
-    const wanted = rest[2] ?? opts.tag ?? null;
+    const wanted = rest[2] ?? opts.tag ?? tag;
     const checks = [];
     checks.push({
       check: "version-tag-match",
@@ -266,20 +313,22 @@ async function releasePayload(repo, opts, rest) {
     const changelog = existsSync(changelogPath) ? readFileSync(changelogPath, "utf8") : "";
     checks.push({
       check: "changelog-section",
-      status: version !== null && changelog.includes(`## [${version}]`) ? "pass" : "fail",
+      status: version === null ? "unknown" : changelog.includes(`## [${version}]`) ? "pass" : "fail",
       detail: version === null ? "no version in package.json" : `## [${version}] in CHANGELOG.md`,
     });
-    const failed = checks.some((c) => c.status === "fail");
+    const failed = checks.some((c) => c.status === "fail" || (c.status === "unknown" && !opts.allowUnknown));
     return { payload: { command: "release verify", version, tag: wanted, head, checks, ok: !failed }, code: failed ? 1 : 0 };
   }
   if (sub === "pending") {
+    if (rest.length > 2) throw new UsageError("release pending takes no positional arguments");
     const pending = [];
     const tagExists = resolveRef(repo, `refs/tags/${tag}`) !== null;
     if (opts.registry && pkg) {
       const result = await releaseClassification(repo, pkg, opts);
       if (result.view.viewExit !== 0) pending.push({ tag, version, state: result.classification.state, reason: result.classification.reason });
     } else if (tagExists) {
-      pending.push({ tag, version, state: "UNKNOWN_STAGED_CHECK_SKIPPED", reason: "tag exists locally but registry not queried; staged state unverified offline" });
+      const classification = await offlineClassification(repo, opts);
+      pending.push({ tag, version, state: classification.state, reason: classification.reason });
     }
     return { payload: { command: "release pending", version, offline: !opts.registry, pending }, code: 0 };
   }
@@ -292,8 +341,12 @@ async function main(argv) {
   const [command] = rest;
   if (typeof command !== "string") throw new UsageError(`command required; expected one of: ${COMMANDS.join(", ")}`);
   if (command === "help" || command === "--help" || command === "-h") {
+    if (rest.length > 1) throw new UsageError("help takes no positional arguments");
     emit({ command: "help", commands: COMMANDS }, 0);
     return;
+  }
+  if (["status", "doctor", "reconcile", "frontier", "gates"].includes(command) && rest.length > 1) {
+    throw new UsageError(`${command} takes no positional arguments`);
   }
   if (command === "status") return emit(statusPayload(opts.repo), 0);
   if (command === "doctor") {
@@ -317,7 +370,11 @@ async function main(argv) {
       emitError({ error: "unavailable", command: "companion" }, 3);
       return;
     }
-    const { payload, exitCode } = runCli(rest.slice(1), { currentSessionId: process.env.PI_SESSION_ID ?? null });
+    if (verb.startsWith("-")) throw new UsageError(`unknown flag: ${verb}`);
+    validateCompanionArgs(rest.slice(2));
+    const companionArgs = rest.slice(1);
+    if (opts.repoExplicit && !companionArgs.includes("--root")) companionArgs.push("--root", opts.repo);
+    const { payload, exitCode } = runCli(companionArgs, { currentSessionId: process.env.PI_SESSION_ID ?? null });
     emit(payload, exitCode);
     return;
   }
@@ -330,6 +387,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   } catch (error) {
     if (error instanceof UsageError) {
       emitError({ error: "usage", message: error.message, commands: COMMANDS }, 2);
+    } else if (error instanceof UnavailableError) {
+      emitError({ error: "unavailable", message: error.message }, 3);
     } else {
       emitError({ error: "internal", message: error.message }, 1);
     }
