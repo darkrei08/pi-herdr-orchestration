@@ -1,0 +1,128 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const CLI = join(HERE, "pi-governance.mjs");
+
+function git(cwd, args) {
+  const result = spawnSync("git", ["-c", "user.email=t@example.com", "-c", "user.name=T", ...args], { cwd, encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  return result.stdout.trim();
+}
+
+function makeRepo(t) {
+  const dir = mkdtempSync(join(tmpdir(), "pi-governance-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  git(dir, ["init", "-b", "main", "-q"]);
+  writeFileSync(join(dir, "package.json"), `${JSON.stringify({
+    name: "fixture-pkg",
+    version: "1.2.3",
+    scripts: { lint: "node scripts/lint.mjs", test: "node scripts/test-all.mjs", "review:gate": "node scripts/gga-gate.mjs" },
+  }, null, 2)}\n`);
+  writeFileSync(join(dir, "CHANGELOG.md"), "# Changelog\n\n## [1.2.3] - 2026-01-01\n\n- init\n");
+  git(dir, ["add", "-A"]);
+  git(dir, ["commit", "-qm", "init"]);
+  return dir;
+}
+
+function run(dir, args) {
+  return spawnSync(process.execPath, [CLI, ...args, "--repo", dir], { encoding: "utf8" });
+}
+
+function jsonStdout(result) {
+  return JSON.parse(result.stdout);
+}
+
+test("status reports deterministic repo summary", (t) => {
+  const dir = makeRepo(t);
+  const result = run(dir, ["status"]);
+  assert.equal(result.status, 0, result.stderr);
+  const payload = jsonStdout(result);
+  assert.equal(payload.command, "status");
+  assert.equal(payload.repo.branch, "main");
+  assert.match(payload.repo.head, /^[0-9a-f]{40}$/);
+  assert.equal(payload.repo.dirty, false);
+  assert.equal(payload.repo.version, "1.2.3");
+  assert.equal(payload.repo.name, "fixture-pkg");
+});
+
+test("doctor passes on a complete fixture and fails without baseline", (t) => {
+  const okDir = makeRepo(t);
+  mkdirSync(join(okDir, "scripts"), { recursive: true });
+  writeFileSync(join(okDir, "scripts", "test-count-baseline.json"), "{\"tests\":1}\n");
+  const ok = run(okDir, ["doctor"]);
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.ok(jsonStdout(ok).checks.every((c) => c.status === "pass"));
+
+  const badDir = makeRepo(t);
+  const bad = run(badDir, ["doctor"]);
+  assert.equal(bad.status, 1);
+  assert.ok(jsonStdout(bad).checks.some((c) => c.check === "baseline-file" && c.status === "fail"));
+});
+
+test("release verify passes on matching tag and fails on mismatch", (t) => {
+  const dir = makeRepo(t);
+  git(dir, ["tag", "v1.2.3"]);
+  git(dir, ["tag", "v9.9.9"]);
+  const ok = run(dir, ["release", "verify", "v1.2.3"]);
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.ok(jsonStdout(ok).checks.every((c) => c.status === "pass"));
+
+  const bad = run(dir, ["release", "verify", "v9.9.9"]);
+  assert.equal(bad.status, 1);
+  assert.ok(jsonStdout(bad).checks.some((c) => c.check === "version-tag-match" && c.status === "fail"));
+});
+
+test("unknown command is structured unavailable with exit 3", (t) => {
+  const dir = makeRepo(t);
+  const result = run(dir, ["nope"]);
+  assert.equal(result.status, 3);
+  const payload = JSON.parse(result.stderr);
+  assert.equal(payload.error, "unavailable");
+  assert.equal(payload.command, "nope");
+});
+
+test("companion plan without inputs surfaces structured blocked payload", (t) => {
+  const dir = makeRepo(t);
+  const result = run(dir, ["companion", "plan"]);
+  assert.equal(result.status, 2);
+  const payload = jsonStdout(result);
+  assert.equal(payload.status, "BLOCKED");
+  assert.match(payload.reason, /prior-requests/);
+});
+
+test("frontier without source is UNKNOWN exit 3, with injected tickets lists frontier", (t) => {
+  const dir = makeRepo(t);
+  const missing = run(dir, ["frontier"]);
+  assert.equal(missing.status, 3);
+  assert.equal(jsonStdout(missing).status, "UNKNOWN");
+
+  writeFileSync(join(dir, "tickets.json"), JSON.stringify([{ number: 7, title: "x", state: "OPEN", assignees: [] }]));
+  const ok = run(dir, ["frontier", "--tickets", "tickets.json"]);
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.deepEqual(jsonStdout(ok).frontier.map((e) => e.number), [7]);
+});
+
+test("gates and reconcile are read-only state reports", (t) => {
+  const dir = makeRepo(t);
+  const gates = run(dir, ["gates"]);
+  assert.equal(gates.status, 0, gates.stderr);
+  assert.equal(jsonStdout(gates).command, "gates");
+  const rec = run(dir, ["reconcile"]);
+  assert.equal(rec.status, 0, rec.stderr);
+  const payload = jsonStdout(rec);
+  assert.equal(payload.fetched, false);
+  assert.ok(payload.refs);
+});
+
+test("usage error exits 2 with JSON on stderr", (t) => {
+  const dir = makeRepo(t);
+  const result = spawnSync(process.execPath, [CLI, "release", "verify", "a", "b", "--repo", dir], { encoding: "utf8" });
+  assert.equal(result.status, 2);
+  assert.equal(JSON.parse(result.stderr).error, "usage");
+});
