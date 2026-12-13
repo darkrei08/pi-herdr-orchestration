@@ -83,7 +83,16 @@ export const STAGES = [
     kind: "real",
     run(ctx) {
       const top = git(ctx.fixture, ["rev-parse", "--show-toplevel"]);
-      check(resolve(top) === resolve(realpathSync(ctx.fixture)) || resolve(top) === resolve(ctx.fixture), `toplevel ${top} is not fixture ${ctx.fixture}`);
+      // Windows: git prints long-name forward-slash paths (C:/Users/runneradmin/…)
+      // while tmpdir() may carry the 8.3 short form (RUNNER~1) with backslashes.
+      // Canonicalize both sides (realpath expands 8.3) and compare case-folded.
+      const canon = (p) => {
+        const r = resolve(p);
+        let rp = r;
+        try { rp = realpathSync(r); } catch {}
+        return process.platform === "win32" ? rp.toLowerCase().replaceAll("\\", "/") : rp;
+      };
+      check(canon(top) === canon(ctx.fixture), `toplevel ${top} is not fixture ${ctx.fixture}`);
       return `toplevel=${top}`;
     },
   },
