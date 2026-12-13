@@ -97,7 +97,6 @@ jobs:
           PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number || github.event.inputs.pr_number }}
           REVIEW_OUTCOME: ${{ steps.pr-agent.outcome }}
           JOB_STATUS: ${{ job.status }}
-          WORKFLOW_CANCELLED: ${{ cancelled() }}
         run: |
           set -euo pipefail
           # On workflow_dispatch there is no workflow_run payload: bind to the reviewed PR head SHA via the API, never the dispatch ref tip.
@@ -108,7 +107,9 @@ jobs:
             ''|*[!0-9a-fA-F]*) printf 'invalid head SHA\n' >&2; exit 1 ;;
           esac
           if [ "${#HEAD_SHA}" -lt 7 ]; then printf 'head SHA too short\n' >&2; exit 1; fi
-          if [ "$WORKFLOW_CANCELLED" = "true" ] || [ "$JOB_STATUS" = "cancelled" ]; then
+          # NOTE: cancelled() is not allowed in step env (GitHub rejects the whole
+          # file at push validation); cancellation surfaces as job.status here.
+          if [ "$JOB_STATUS" = "cancelled" ]; then
             conclusion="cancelled"
             title="PR-Agent Review cancelled or timed out"
             summary="PR-Agent did not complete successfully (cancelled or timed out); the PR-Agent gate blocks this SHA."
