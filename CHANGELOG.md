@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.12.0] - 2026-12-13
+
+### Added
+
+- **Governance companion (`skills/pi-herdr-orchestrator/scripts/companion-snapshot.mjs`, `companion-controller.mjs`, `docs/architecture/adr-002-governance-companion.md`)**: deterministic, read-only governance snapshot over the five wayfinder maps (#283, #300, #138, #202, #90) with fail-closed UNKNOWN handling for unrecognized states, unproven claims, truncated child lists and unclassified references, plus a bounded read-only command controller (exact `--limit` integers, pathspec-magic refusal except containment-checked `:(literal)`, index-aware fingerprinting). Refs #283, #300, #138, #202, #90.
+
+### Fixed
+
+- **Pi runtime resolution after pnpm layout change (`capability-preflight.mjs`)**: the managed Pi runtime is now resolved by walking `node_modules` with realpath collapse (bin-only CLI declarations accepted) instead of `import.meta.resolve`, and stale role capability reports fail closed with the exact session-restart remedy. Fixes PiWorkflow role dispatch breaking after `pnpm update`. Refs #350.
+
 ## [1.11.1] - 2026-12-11
 
 ### Documentation
