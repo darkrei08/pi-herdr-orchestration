@@ -15,6 +15,7 @@ const COMMANDS = ["status", "doctor", "reconcile", "frontier", "gates", "release
 const VALUE_FLAGS = new Set(["--repo", "--tag", "--tickets", "--edges", "--snapshot", "--input", "--tarball", "--timeout-ms"]);
 // Companion flags accepted by companion-controller runCli; anything else after `companion <verb>` is a usage error.
 const COMPANION_FLAGS = new Set(["--model-json", "--prior-requests-json", "--existing-status", "--last-seen-at", "--identity-name", "--owned", "--repo-slug", "--remote", "--root", "--lead-pane", "--request-id", "--command-json"]);
+const TAG_RE = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
 
 class UsageError extends Error {}
 class UnavailableError extends Error {}
@@ -35,15 +36,18 @@ function parseArgs(argv) {
   let companionMode = false;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
-    if (arg === "--registry") {
+    // After `companion <verb>`, only --repo is intercepted here; every other
+    // (global) flag falls through to rest so validateCompanionArgs rejects it.
+    const afterCompanionVerb = companionMode && rest.length >= 2;
+    if (!afterCompanionVerb && arg === "--registry") {
       opts.registry = true;
       continue;
     }
-    if (arg === "--allow-unknown") {
+    if (!afterCompanionVerb && arg === "--allow-unknown") {
       opts.allowUnknown = true;
       continue;
     }
-    if (VALUE_FLAGS.has(arg)) {
+    if (VALUE_FLAGS.has(arg) && (!afterCompanionVerb || arg === "--repo")) {
       const value = argv[i + 1];
       if (typeof value !== "string" || value.startsWith("--")) throw new UsageError(`${arg} requires a value`);
       const key = arg.slice(2).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
@@ -76,7 +80,8 @@ function validateCompanionArgs(args) {
     if (!arg.startsWith("--")) throw new UsageError(`unexpected companion argument: ${arg}`);
     if (!COMPANION_FLAGS.has(arg)) throw new UsageError(`unknown flag: ${arg}`);
     const next = args[i + 1];
-    if (typeof next === "string" && !next.startsWith("--")) i += 1;
+    if (typeof next !== "string" || next.startsWith("--")) throw new UsageError(`${arg} requires a value`);
+    i += 1;
   }
 }
 
@@ -293,16 +298,17 @@ async function releasePayload(repo, opts, rest) {
   if (sub === "verify") {
     if (rest.length > 3) throw new UsageError("release verify takes at most one tag argument");
     const wanted = rest[2] ?? opts.tag ?? tag;
+    if (wanted !== null && !TAG_RE.test(wanted)) throw new UsageError(`invalid tag: ${wanted}; expected v-prefixed semver`);
     const checks = [];
     checks.push({
       check: "version-tag-match",
-      status: wanted === null ? "unknown" : wanted === tag || wanted === version ? "pass" : "fail",
+      status: wanted === null ? "unknown" : wanted === tag ? "pass" : "fail",
       detail: wanted === null ? "no tag supplied" : `tag ${wanted} vs version ${version}`,
     });
     if (wanted === null) {
       checks.push({ check: "tag-peeled-equals-head", status: "unknown", detail: "no tag supplied" });
     } else {
-      const peeled = resolveRef(repo, wanted);
+      const peeled = resolveRef(repo, `refs/tags/${wanted}`);
       checks.push({
         check: "tag-peeled-equals-head",
         status: peeled === null ? "fail" : peeled === head ? "pass" : "fail",

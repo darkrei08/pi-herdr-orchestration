@@ -89,6 +89,21 @@ test("release verify defaults tag to package version and fails when that tag is 
   assert.ok(payload.checks.some((c) => c.check === "tag-peeled-equals-head" && c.status === "fail"));
 });
 
+test("release verify resolves only refs/tags: branch named like tag fails, bare version is usage", (t) => {
+  const dir = makeRepo(t);
+  git(dir, ["checkout", "-qb", "v1.2.3"]);
+  const branched = run(dir, ["release", "verify", "v1.2.3"]);
+  assert.equal(branched.status, 1, branched.stderr);
+  assert.ok(jsonStdout(branched).checks.some((c) => c.check === "tag-peeled-equals-head" && c.status === "fail"));
+
+  const bare = run(dir, ["release", "verify", "1.2.3"]);
+  assert.equal(bare.status, 2, bare.stdout);
+  assert.equal(JSON.parse(bare.stderr).error, "usage");
+  const bareFlag = run(dir, ["release", "verify", "--tag", "1.2.3"]);
+  assert.equal(bareFlag.status, 2, bareFlag.stdout);
+  assert.equal(JSON.parse(bareFlag.stderr).error, "usage");
+});
+
 test("release verify unknown checks fail unless --allow-unknown", (t) => {
   const dir = makeRepo(t);
   writeFileSync(join(dir, "package.json"), `${JSON.stringify({ name: "fixture-pkg" }, null, 2)}\n`);
@@ -165,6 +180,21 @@ test("release status and pending offline report classifier state verbatim", (t) 
   assert.equal(jsonStdout(pending).pending.length, 1);
   assert.equal(jsonStdout(pending).pending[0].state, expected.state);
   assert.equal(jsonStdout(pending).pending[0].reason, expected.reason);
+});
+
+test("companion strict usage: global flags after verb and dangling flags are usage exit 2", (t) => {
+  const dir = makeRepo(t);
+  for (const args of [
+    ["companion", "status", "--tag", "x"],
+    ["companion", "status", "--allow-unknown"],
+    ["companion", "status", "--registry"],
+    ["companion", "status", "--existing-status"],
+    ["companion", "status", "--existing-status", "none", "--root"],
+  ]) {
+    const result = run(dir, args);
+    assert.equal(result.status, 2, `${args.join(" ")}: ${result.stdout} ${result.stderr}`);
+    assert.equal(JSON.parse(result.stderr).error, "usage");
+  }
 });
 
 test("unknown flags and extra positionals are usage errors exit 2", (t) => {
