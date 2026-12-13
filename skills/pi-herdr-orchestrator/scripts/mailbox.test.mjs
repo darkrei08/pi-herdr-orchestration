@@ -13,6 +13,31 @@ import { createGraphState, loadGraphState, persistGraphState } from "./graph-sup
 
 const now = Date.parse("2026-10-09T12:00:00Z");
 const min = 60_000;
+const PEW_RUN = "run-pew-2";
+const PEW_SESSION = "sess-reviewer";
+const PEW_RUN_VERIFIER = "run-pew-3";
+const PEW_SESSION_VERIFIER = "sess-verifier";
+//NOTE: D2 (#353) stub journal: completed reviewer/verifier runs with
+//lineage (parentRunId chain) and role stamps, so terminal reports join
+//claim+session and satisfy ORCH-03 distinctness (READY=reviewer run,
+//CLOSED=verifier successor run).
+const pewStubRecord = (id, label, session, parentRunId) => ({
+  id,
+  state: "completed",
+  parentRunId,
+  budget: { tokens: { soft: 100000, hard: 200000 }, agentLaunches: { hard: 32 } },
+  budgetVersion: 1,
+  worktrees: [{ path: process.cwd(), branch: null }],
+  agents: [{ id: `${id}:1`, name: label, label, state: "completed", parentId: null, structuralPath: [], model: { provider: "p", model: "m", thinking: "high" }, requestedModel: null, sessionId: session, sessionIds: [session] }],
+  agentConfigurations: [{ label, settingsRole: label }],
+});
+const pewStubReader = ({ runId }) => runId === PEW_RUN
+  ? pewStubRecord(PEW_RUN, "reviewer", PEW_SESSION, "run-pew-1")
+  : runId === PEW_RUN_VERIFIER
+    ? pewStubRecord(PEW_RUN_VERIFIER, "verifier", PEW_SESSION_VERIFIER, PEW_RUN)
+    : null;
+const stubReport = (providerVerifier = () => ({ status: "verified" })) =>
+  createMailboxSupervisor({ providerVerifier, pewRunReader: pewStubReader }).report;
 const entry = (state, agoMin = 0, extra = {}) => ({
   state,
   updated_at: new Date(now - agoMin * min).toISOString(),
@@ -91,7 +116,7 @@ const memoryEvidence = (dir, task, candidate, observation = "obs-test") => {
 };
 // F6 supervisor seam: terminal tests verify through a supervisor-constructed
 // mailbox, never through a per-report callback on the production report().
-const verifiedReport = () => createMailboxSupervisor({ providerVerifier: () => ({ status: "verified" }) }).report;
+const verifiedReport = () => createMailboxSupervisor({ providerVerifier: () => ({ status: "verified" }), pewRunReader: pewStubReader }).report;
 // E8 fixture: store a reviewer-report artifact bound to this review and
 // return the review carrying report_ref/report_digest.
 const reviewerReportLink = (dir, review) => {
@@ -304,19 +329,21 @@ test("validateEvidenceBinding blocks evidence from another task or candidate", (
 test("report keeps unavailable review or memory evidence blocked", () => {
   const dir = mkdtempSync(join(tmpdir(), "orch-evidence-binding-"));
   try {
-    const result = report({
+    const result = stubReport()({
       dir,
       run: "run-test",
       task: "I#107",
-      candidate: "commit-107",
+      pew_run_id: PEW_RUN,
+      session: PEW_SESSION,
+      candidate: candidateAtHead(),
       state: "READY",
       summary: "Review unavailable",
       evidence_binding: {
         task: "I#107",
         run: "run-test",
-        candidate: "commit-107",
-        review: { task: "I#107", run: "run-test", candidate: "commit-107", provider: "gga", status: "UNVERIFIED", reason: "GGA unavailable" },
-        memory: { task: "I#107", run: "run-test", candidate: "commit-107", provider: "engram", status: "PERSISTED", ref: "engram:obs-107" }
+        candidate: candidateAtHead(),
+        review: { task: "I#107", run: "run-test", candidate: candidateAtHead(), provider: "gga", status: "UNVERIFIED", reason: "GGA unavailable" },
+        memory: { task: "I#107", run: "run-test", candidate: candidateAtHead(), provider: "engram", status: "PERSISTED", ref: "engram:obs-107" }
       },
       silent: true,
       nonBlocking: true
@@ -351,11 +378,13 @@ test("terminal reports retain required checks from earlier reports", () => {
       silent: true,
       nonBlocking: true
     });
-    const result = report({
+    const result = stubReport()({
       dir,
       run: "run-test",
       task: "I#113",
-      candidate: "commit-113",
+      pew_run_id: PEW_RUN,
+      session: PEW_SESSION,
+      candidate: candidateAtHead(),
       state: "READY",
       checks: ["unit=PASS"],
       silent: true,
@@ -371,11 +400,13 @@ test("terminal reports retain required checks from earlier reports", () => {
 test("report blocks a candidate from becoming ready without evidence", () => {
   const dir = mkdtempSync(join(tmpdir(), "orch-evidence-binding-missing-"));
   try {
-    const result = report({
+    const result = stubReport()({
       dir,
       run: "run-test",
       task: "I#108",
-      candidate: "commit-108",
+      pew_run_id: PEW_RUN,
+      session: PEW_SESSION,
+      candidate: candidateAtHead(),
       state: "READY",
       summary: "Evidence missing",
       silent: true,
@@ -385,11 +416,13 @@ test("report blocks a candidate from becoming ready without evidence", () => {
     assert.equal(result.state, "BLOCKED");
     assert.equal(result.evidence_binding.status, "blocked");
     assert.match(result.evidence_binding.reason, /fresh evidence binding/);
-    const retried = report({
+    const retried = stubReport()({
       dir,
       run: "run-test",
       task: "I#108",
-      candidate: "commit-108",
+      pew_run_id: PEW_RUN,
+      session: PEW_SESSION,
+      candidate: candidateAtHead(),
       state: "READY",
       summary: "Evidence missing",
       silent: true,
@@ -418,6 +451,8 @@ test("report persists a verified evidence binding with the candidate", () => {
       dir,
       run: "run-test",
       task: "I#108",
+      pew_run_id: PEW_RUN,
+      session: PEW_SESSION,
       candidate,
       state: "READY",
       summary: "Evidence verified",
@@ -436,6 +471,8 @@ test("report persists a verified evidence binding with the candidate", () => {
       dir,
       run: "run-test",
       task: "I#108",
+      pew_run_id: PEW_RUN,
+      session: PEW_SESSION,
       candidate,
       state: "READY",
       summary: "Evidence verified",
@@ -447,6 +484,30 @@ test("report persists a verified evidence binding with the candidate", () => {
     });
     assert.equal(replay.state, "READY");
     assert.equal(replay.seq, result.seq);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("D2: unbound READY without a journal claim is refused fail-closed by default; legacy opt-out downgrades instead", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-d2-unbound-"));
+  try {
+    // Default (required): no claim, no session -> throw before persist.
+    assert.throws(
+      () => verifiedReport()({ dir, run: "run-test", task: "I#d2-a", state: "READY", summary: "self declared", checks: ["unit=PASS"], required_checks: ["unit"], silent: true, nonBlocking: true }),
+      /requires a PEW journal claim/,
+    );
+    assert.throws(() => readFileSync(join(dir, fileFor("I#d2-a")), "utf8"), /ENOENT/);
+    // Claim whose session joins no journal agent -> throw before persist.
+    assert.throws(
+      () => verifiedReport()({ dir, run: "run-test", task: "I#d2-b", pew_run_id: PEW_RUN, session: "sess-nobody", state: "READY", summary: "agentless", checks: ["unit=PASS"], required_checks: ["unit"], silent: true, nonBlocking: true }),
+      /requires a PEW journal claim joined to the reporter session/,
+    );
+    assert.throws(() => readFileSync(join(dir, fileFor("I#d2-b")), "utf8"), /ENOENT/);
+    // Legacy opt-out: same unbound READY downgrades to BLOCKED on write.
+    const legacy = createMailboxSupervisor({ providerVerifier: () => ({ status: "verified" }), pewRunReader: pewStubReader, terminalJournal: "legacy" }).report;
+    const downgraded = legacy({ dir, run: "run-test", task: "I#d2-c", state: "READY", summary: "self declared", checks: ["unit=PASS"], required_checks: ["unit"], silent: true, nonBlocking: true });
+    assert.equal(downgraded.state, "BLOCKED");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -497,6 +558,8 @@ test("F6 invariant 12: reporter callback and post-pin env cannot manufacture a t
       dir,
       run: "run-test",
       task: "I#288",
+      pew_run_id: PEW_RUN,
+      session: PEW_SESSION,
       candidate,
       state: "READY",
       summary: "Forged terminal attempt",
@@ -515,6 +578,7 @@ test("F6 invariant 12: reporter callback and post-pin env cannot manufacture a t
     // Env forge after the supervisor pinned its commands: env is never re-read.
     const pinnedReport = createMailboxSupervisor({
       verifierCommands: { gga: null, gentle: null, engram: null },
+      pewRunReader: pewStubReader,
     }).report;
     process.env.ORCH_GGA_VERIFY_COMMAND = "/tmp/fake-gga-forge";
     process.env.ORCH_ENGRAM_VERIFY_COMMAND = "/tmp/fake-engram-forge";
@@ -548,11 +612,14 @@ test("F6 invariant 12: supervisor-configured verification passes and records the
     const supervisor = createMailboxSupervisor({
       verifierCommands: { gga: binFile, gentle: null, engram: null },
       providerVerifier: () => ({ status: "verified" }),
+      pewRunReader: pewStubReader,
     });
     const result = supervisor.report({
       dir,
       run: "run-test",
       task: "I#289",
+      pew_run_id: PEW_RUN,
+      session: PEW_SESSION,
       candidate,
       state: "READY",
       summary: "Supervisor verified",
@@ -587,11 +654,14 @@ test("report retries the same blocked terminal message when provider verificatio
     };
     const supervisorReport = createMailboxSupervisor({
       providerVerifier: () => available ? ({ status: "verified" }) : undefined,
+      pewRunReader: pewStubReader,
     }).report;
     const result = supervisorReport({
       dir,
       run: "run-test",
       task: "I#109",
+      pew_run_id: PEW_RUN,
+      session: PEW_SESSION,
       candidate,
       state: "READY",
       summary: "Provider returned no result",
@@ -610,6 +680,8 @@ test("report retries the same blocked terminal message when provider verificatio
       dir,
       run: "run-test",
       task: "I#109",
+      pew_run_id: PEW_RUN,
+      session: PEW_SESSION,
       candidate,
       state: "READY",
       summary: "Provider returned no result",
@@ -663,6 +735,8 @@ test("report verifies merge candidates with complete changed-file coverage", () 
       dir: evidenceDir,
       run: "run-test",
       task: "I#merge",
+      pew_run_id: PEW_RUN,
+      session: PEW_SESSION,
       candidate,
       state: "READY",
       summary: "Merge evidence verified",
@@ -693,10 +767,12 @@ test("report blocks review hashes that do not match the immutable candidate", ()
     const fileHashes = { "skills/pi-herdr-orchestrator/scripts/mailbox.mjs": "a".repeat(64) };
     const review = { task: "I#110", run: "run-test", candidate, provider: "gga", status: "PASS", version: "2.10.1", config_digest: "b".repeat(64), output_digest: "c".repeat(64), file_hashes: fileHashes };
     const reviewRef = storeEvidence(dir, JSON.stringify(review));
-    const result = report({
+    const result = stubReport()({
       dir,
       run: "run-test",
       task: "I#110",
+      pew_run_id: PEW_RUN,
+      session: PEW_SESSION,
       candidate,
       state: "READY",
       summary: "Stale review",
@@ -903,6 +979,8 @@ test("report preserves uppercase state, adds derived lifecycle, and persists ato
       dir,
       run: "run-test",
       task: "I#101",
+      pew_run_id: PEW_RUN,
+      session: PEW_SESSION,
       candidate,
       state: "READY",
       lifecycle: "closed",
@@ -943,6 +1021,8 @@ test("CLOSED inherits a prior candidate when the master supplies fresh proof", (
       dir,
       run: "run-test",
       task: "I#118",
+      pew_run_id: PEW_RUN,
+      session: PEW_SESSION,
       candidate,
       state: "READY",
       summary: "Ready for master decision",
@@ -966,6 +1046,8 @@ test("CLOSED inherits a prior candidate when the master supplies fresh proof", (
       dir,
       run: "run-test",
       task: "I#118",
+      pew_run_id: PEW_RUN_VERIFIER,
+      session: PEW_SESSION_VERIFIER,
       state: "CLOSED",
       summary: "Master accepted the ready candidate",
       checks: ["unit=PASS"],
@@ -1064,6 +1146,8 @@ test("a failed review never becomes READY or CLOSED", () => {
         dir,
         run: "run-test",
         task: "I#122",
+        pew_run_id: state === "CLOSED" ? PEW_RUN_VERIFIER : PEW_RUN,
+        session: state === "CLOSED" ? PEW_SESSION_VERIFIER : PEW_SESSION,
         candidate,
         state,
         summary: `Review failed before ${state}`,
@@ -1138,6 +1222,8 @@ test("verified READY and CLOSED never authorize or perform push or merge", () =>
       dir,
       run: "run-test",
       task: "I#124",
+      pew_run_id: state === "CLOSED" ? PEW_RUN_VERIFIER : PEW_RUN,
+      session: state === "CLOSED" ? PEW_SESSION_VERIFIER : PEW_SESSION,
       candidate,
       state,
       summary: `${state} for delivery review`,
@@ -1216,7 +1302,8 @@ test("ask and reply update state and lifecycle consistently", () => {
     assert.equal(replyEntry.pending_ask, null);
     assert.equal(replyEntry.last_reply.answer, "Use v1 schema");
     const pending = ask({ dir, run: "run-test", task: "I#103", question: "Which schema version?", silent: true, nonBlocking: true });
-    const premature = report({ dir, run: "run-test", task: "I#103", state: "READY", summary: "Finished", silent: true, nonBlocking: true });
+    //NOTE: legacy supervisor for the pending-ask probe: no claim, so no binding is stamped and the later bare reply stays on the unbound path (D2 gate is exercised by the dedicated #353 tests).
+    const premature = createMailboxSupervisor({ providerVerifier: () => ({ status: "verified" }), pewRunReader: pewStubReader, terminalJournal: "legacy" }).report({ dir, run: "run-test", task: "I#103", state: "READY", summary: "Finished", silent: true, nonBlocking: true });
     assert.equal(premature.state, "BLOCKED");
     assert.deepEqual(premature.pending_ask, pending.pending_ask);
     const sameAnswerReply = reply({ dir, run: "run-test", task: "I#103", question_id: pending.pending_ask.message_id, answer: "Use v1 schema", silent: true, nonBlocking: true });
@@ -2064,7 +2151,7 @@ function e8Binding(dir, task) {
   const linked = reviewerReportLink(dir, { ...review, ref: storeEvidence(dir, JSON.stringify(review)) });
   return { candidate, binding: { task, run: "run-test", candidate, review: linked, memory: memoryEvidence(dir, task, candidate, `obs-${task.replace(/[^A-Za-z0-9-]/g, "")}`) } };
 }
-const terminalOpts = (dir, task, candidate, binding, extra = {}) => ({ dir, run: "run-test", task, candidate, state: "READY", summary: "residuals test", checks: ["unit=PASS"], required_checks: ["unit"], evidence_binding: binding, silent: true, nonBlocking: true, now, ...extra });
+const terminalOpts = (dir, task, candidate, binding, extra = {}) => ({ dir, run: "run-test", task, candidate, state: "READY", summary: "residuals test", checks: ["unit=PASS"], required_checks: ["unit"], evidence_binding: binding, pew_run_id: PEW_RUN, session: PEW_SESSION, silent: true, nonBlocking: true, now, ...extra });
 // Expiry is checked against the real clock (see mailbox.mjs E9 gate), so
 // fixtures must be relative to Date.now(), not the injected report clock.
 const futureExpiry = new Date(Date.now() + 60 * min).toISOString();
@@ -2107,13 +2194,14 @@ test("E9: a bounded override waives only provider-unverified, persists consumpti
   const dir = mkdtempSync(join(tmpdir(), "orch-e9-waive-"));
   try {
     const { candidate, binding } = e8Binding(dir, "I#e9-waive");
-    const unverifiedReport = createMailboxSupervisor({ providerVerifier: () => ({ status: "unverified", reason: "provider unavailable" }) }).report;
+    const unverifiedReport = createMailboxSupervisor({ providerVerifier: () => ({ status: "unverified", reason: "provider unavailable" }), pewRunReader: pewStubReader }).report;
     const override = { overrideId: "ov-1", reason: "provider outage accepted by master", scope: "provider_unverified", expires_at: futureExpiry, task: "I#e9-waive", run: "run-test" };
     assert.equal(unverifiedReport(terminalOpts(dir, "I#e9-waive", candidate, binding)).state, "BLOCKED");
     const waived = unverifiedReport(terminalOpts(dir, "I#e9-waive", candidate, binding, { override, summary: "waived terminal" }));
     assert.equal(waived.state, "READY");
     assert.equal(waived.overrides.length, 1);
     assert.equal(waived.overrides[0].overrideId, "ov-1");
+    assert.equal(waived.overrides[0].candidate, candidate);
     assert.ok(waived.overrides[0].consumedAt);
     assert.match(waived.evidence_binding.reason, /waived/);
     // Same overrideId on a fresh terminal attempt: one-shot spent, BLOCKED.
@@ -2127,7 +2215,7 @@ test("E9: malformed, expired, wrong-scope and identity-mismatch overrides never 
   const dir = mkdtempSync(join(tmpdir(), "orch-e9-deny-"));
   try {
     const { candidate, binding } = e8Binding(dir, "I#e9-deny");
-    const unverifiedReport = createMailboxSupervisor({ providerVerifier: () => ({ status: "unverified", reason: "provider unavailable" }) }).report;
+    const unverifiedReport = createMailboxSupervisor({ providerVerifier: () => ({ status: "unverified", reason: "provider unavailable" }), pewRunReader: pewStubReader }).report;
     const base = { overrideId: "ov-x", reason: "r", scope: "provider_unverified", expires_at: futureExpiry };
     for (const override of [
       { ...base, reason: "" },
@@ -2168,7 +2256,7 @@ test("E5: BLOCKED without fresh proof stays BLOCKED; the legal provider-recovery
   try {
     const { candidate, binding } = e8Binding(dir, "I#e5-blocked");
     let available = false;
-    const reportFn = createMailboxSupervisor({ providerVerifier: () => available ? ({ status: "verified" }) : ({ status: "unverified", reason: "provider unavailable" }) }).report;
+    const reportFn = createMailboxSupervisor({ providerVerifier: () => available ? ({ status: "verified" }) : ({ status: "unverified", reason: "provider unavailable" }), pewRunReader: pewStubReader }).report;
     const blocked = reportFn(terminalOpts(dir, "I#e5-blocked", candidate, binding));
     assert.equal(blocked.state, "BLOCKED");
     const stillBlocked = reportFn(terminalOpts(dir, "I#e5-blocked", candidate, binding, { summary: "retry without proof" }));

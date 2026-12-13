@@ -10,6 +10,23 @@ import { buildReviewScope } from "./review-contract.mjs";
 
 const PROFILE_PATH = "skills/pi-herdr-orchestrator/reviewer-profile.gga";
 
+//NOTE: D2 (#353) stub journal: completed reviewer run whose sole agent
+//carries the reviewer session, so terminal READY reports join
+//claim+session (worktreePath is the live cwd: tests chdir to the
+//candidate repo before reporting).
+const PEW_RUN = "run-pew-reviewer";
+const PEW_SESSION = "sess-reviewer";
+const pewStubReader = ({ runId }) => runId === PEW_RUN ? {
+  id: PEW_RUN,
+  state: "completed",
+  parentRunId: "run-pew-parent",
+  budget: { tokens: { soft: 100000, hard: 200000 }, agentLaunches: { hard: 32 } },
+  budgetVersion: 1,
+  worktrees: [{ path: process.cwd(), branch: null }],
+  agents: [{ id: `${PEW_RUN}:1`, name: "reviewer", label: "reviewer", state: "completed", parentId: null, structuralPath: [], model: { provider: "p", model: "m", thinking: "high" }, requestedModel: null, sessionId: PEW_SESSION, sessionIds: [PEW_SESSION] }],
+  agentConfigurations: [{ label: "reviewer", settingsRole: "reviewer" }],
+} : null;
+
 const git = (cwd, args) => spawnSync("git", args, { cwd, encoding: "utf8" });
 const cleanupScratch = (previousCwd, root, dir) => {
   process.chdir(previousCwd);
@@ -83,6 +100,8 @@ test("config digest binds the repository-tracked reviewer profile", () => {
       dir,
       run: "run-test",
       task,
+      pew_run_id: PEW_RUN,
+      session: PEW_SESSION,
       candidate,
       state: "READY",
       summary: "Profile digest verified",
@@ -93,7 +112,7 @@ test("config digest binds the repository-tracked reviewer profile", () => {
       nonBlocking: true,
     };
     process.chdir(root);
-    const supervisorReport = createMailboxSupervisor({ providerVerifier: () => ({ status: "verified" }) }).report;
+    const supervisorReport = createMailboxSupervisor({ providerVerifier: () => ({ status: "verified" }), pewRunReader: pewStubReader }).report;
     assert.equal(supervisorReport(options).state, "READY");
 
     const agentsOnly = makeReview(root, task, candidate, false);
@@ -212,11 +231,13 @@ test("the mailbox records the supplied scope digest in the persisted evidence bi
     memory.receipt = storeEvidence(dir, JSON.stringify(memory));
     const binding = { task, run: "run-test", candidate, review: reviewerReportLink(dir, review), memory };
     process.chdir(root);
-    const supervisorReport = createMailboxSupervisor({ providerVerifier: () => ({ status: "verified" }) }).report;
+    const supervisorReport = createMailboxSupervisor({ providerVerifier: () => ({ status: "verified" }), pewRunReader: pewStubReader }).report;
     const entry = supervisorReport({
       dir,
       run: "run-test",
       task,
+      pew_run_id: PEW_RUN,
+      session: PEW_SESSION,
       candidate,
       state: "READY",
       summary: "scope digest recorded",
