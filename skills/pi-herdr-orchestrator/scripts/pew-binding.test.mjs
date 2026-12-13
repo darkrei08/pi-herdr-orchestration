@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { ask, createMailboxSupervisor, fileFor, sameWorktreePath, validateEvidenceBinding } from "./mailbox.mjs";
+import { ask, createMailboxSupervisor, fileFor, fullCandidateCoverage, sameWorktreePath, validateEvidenceBinding } from "./mailbox.mjs";
 import { readPewRun } from "./pew-run-reader.mjs";
 
 const RUN_A = "11111111-1111-4111-8111-111111111111";
@@ -2052,5 +2052,209 @@ test("reader: state agents expose parent/session/model join fields, snapshot exp
     }
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// #360 D1: baseCommit is stamped at first bind (journal worktree base wins,
+// else bound-worktree HEAD) and survives in the persisted binding.
+test("#360 D1: bindTask stamps baseCommit from the journal worktree base, else bound-worktree HEAD", () => {
+  const repo = gitRepo();
+  try {
+    const dirA = mkdtempSync(join(tmpdir(), "orch-360-base-a-"));
+    const dirB = mkdtempSync(join(tmpdir(), "orch-360-base-b-"));
+    try {
+      const withBase = supervisorWith(new Map([[RUN_A, pewRun({ worktrees: [{ owner: "o", path: repo.dir, branch: "ticket/288-bound", base: repo.base }] })]]));
+      const boundA = withBase.bindTask({ dir: dirA, run: "r1", task: "I#360-a", pew_run_id: RUN_A });
+      assert.equal(boundA.pew_binding.baseCommit, repo.base);
+      assert.equal(readRecord(dirA, "I#360-a").pew_binding.baseCommit, repo.base);
+      const noBase = supervisorWith(new Map([[RUN_A, pewRun({ worktrees: [{ owner: "o", path: repo.dir, branch: "ticket/288-bound" }] })]]));
+      const boundB = noBase.bindTask({ dir: dirB, run: "r1", task: "I#360-b", pew_run_id: RUN_A });
+      assert.equal(boundB.pew_binding.baseCommit, repo.boundHead);
+    } finally {
+      rmSync(dirA, { recursive: true, force: true });
+      rmSync(dirB, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(repo.dir, { recursive: true, force: true });
+  }
+});
+
+// #360 residual: verification must resolve the candidate in the BOUND
+// worktree, never the process cwd fallback (cwd here is the harness repo).
+test("#360: candidate verification resolves in bound worktree, not process cwd", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-360-wt-cwd-"));
+  const git = (args, cwd = dir) => {
+    const r = spawnSync("git", args, { cwd, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+  try {
+    git(["init", "-q", "-b", "main"]);
+    git(["config", "user.email", "test@example.com"]);
+    git(["config", "user.name", "Test"]);
+    writeFileSync(join(dir, "file.txt"), "base\n");
+    git(["add", "."]);
+    git(["commit", "-qm", "base"]);
+    const base = git(["rev-parse", "HEAD"]);
+    const wt = join(dir, "linked");
+    git(["worktree", "add", "-q", "-b", "ticket/360-wt", wt]);
+    writeFileSync(join(wt, "file.txt"), "linked\n");
+    git(["commit", "-qam", "linked work"], wt);
+    const head = git(["rev-parse", "HEAD"], wt);
+    assert.notEqual(wt, process.cwd());
+    const sup = supervisorWith(new Map([[RUN_A, pewRun({ worktrees: [{ owner: "o", path: wt, branch: "ticket/360-wt", base }] })]]));
+    const bound = sup.bindTask({ dir, run: "r1", task: "I#360-wt", pew_run_id: RUN_A });
+    assert.equal(bound.pew_binding.baseCommit, base);
+    const ok = sup.report({ dir, run: "r1", task: "I#360-wt", state: "WORKING", pew_run_id: RUN_A, session: SESSION_A, candidate: head, summary: "bound worktree candidate", silent: true, nonBlocking: true });
+    assert.equal(ok.state, "WORKING");
+    // A candidate that is not the bound worktree HEAD is refused there,
+    // not resolved against the harness cwd repository.
+    assert.throws(
+      () => sup.report({ dir, run: "r1", task: "I#360-wt", state: "WORKING", pew_run_id: RUN_A, session: SESSION_A, candidate: base, summary: "stale candidate", silent: true, nonBlocking: true }),
+      /bound worktree HEAD is/,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// #360: every successor stamp site refuses a successor run with no typed
+// PEW budget (bindTask, report claim, interaction claim, sibling scan).
+test("#360 inv7: successor stamp sites refuse an untyped-budget successor run", () => {
+  const successor = (overrides = {}) => pewRun({ id: RUN_B, retry: { sourceRunId: RUN_A }, budget: null, ...overrides });
+  // bindTask successor site
+  {
+    const dir = mkdtempSync(join(tmpdir(), "orch-360-budget-bind-"));
+    try {
+      const runs = new Map([[RUN_A, pewRun()], [RUN_B, successor()]]);
+      const sup = supervisorWith(runs);
+      sup.bindTask({ dir, run: "r1", task: "I#360", pew_run_id: RUN_A });
+      runs.set(RUN_A, pewRun({ state: "failed" }));
+      const before = readRecord(dir, "I#360");
+      assert.throws(() => sup.bindTask({ dir, run: "r1", task: "I#360", pew_run_id: RUN_B }), /typed budget/);
+      assert.equal(readRecord(dir, "I#360").seq, before.seq);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+  // report successor-claim site
+  {
+    const dir = mkdtempSync(join(tmpdir(), "orch-360-budget-report-"));
+    try {
+      const runs = new Map([[RUN_A, pewRun()], [RUN_B, successor()]]);
+      const sup = supervisorWith(runs);
+      sup.bindTask({ dir, run: "r1", task: "I#360", pew_run_id: RUN_A });
+      sup.report({ dir, run: "r1", task: "I#360", state: "WORKING", pew_run_id: RUN_A, summary: "attempt 1", silent: true, nonBlocking: true });
+      runs.set(RUN_A, pewRun({ state: "failed" }));
+      const before = readRecord(dir, "I#360");
+      assert.throws(
+        () => sup.report({ dir, run: "r1", task: "I#360", state: "WORKING", pew_run_id: RUN_B, summary: "untyped successor", silent: true, nonBlocking: true }),
+        /typed budget/,
+      );
+      assert.equal(readRecord(dir, "I#360").seq, before.seq);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+  // interaction (ask) successor site
+  {
+    const dir = mkdtempSync(join(tmpdir(), "orch-360-budget-ask-"));
+    try {
+      const runs = new Map([[RUN_A, pewRun()], [RUN_B, successor()]]);
+      const sup = supervisorWith(runs);
+      sup.bindTask({ dir, run: "r1", task: "I#360", pew_run_id: RUN_A });
+      sup.report({ dir, run: "r1", task: "I#360", state: "WORKING", pew_run_id: RUN_A, summary: "attempt 1", silent: true, nonBlocking: true });
+      runs.set(RUN_A, pewRun({ state: "completed" }));
+      const before = readRecord(dir, "I#360");
+      assert.throws(
+        () => sup.ask({ dir, run: "r1", task: "I#360", question: "untyped successor?", pew_run_id: RUN_B, silent: true, nonBlocking: true }),
+        /typed budget/,
+      );
+      assert.equal(readRecord(dir, "I#360").seq, before.seq);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+  // sibling-scan successor site: holder in r1, successor claimed from r2
+  {
+    const root = mkdtempSync(join(tmpdir(), "orch-360-budget-sibling-"));
+    try {
+      const r1 = join(root, "orchestrator", "r1");
+      const r2 = join(root, "orchestrator", "r2");
+      const runs = new Map([[RUN_A, pewRun()], [RUN_B, successor()]]);
+      const sup = supervisorWith(runs);
+      sup.bindTask({ dir: r1, run: "r1", task: "I#360", pew_run_id: RUN_A });
+      sup.report({ dir: r1, run: "r1", task: "I#360", state: "WORKING", pew_run_id: RUN_A, summary: "holder", silent: true, nonBlocking: true });
+      runs.set(RUN_A, pewRun({ state: "failed" }));
+      assert.throws(
+        () => sup.report({ dir: r2, run: "r2", task: "I#360", state: "WORKING", pew_run_id: RUN_B, summary: "sibling successor", silent: true, nonBlocking: true }),
+        /typed budget/,
+      );
+      assert.throws(() => readRecord(r2, "I#360"), /ENOENT/);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }
+});
+
+// #360 CLOSED inventory: a bound task may close only from the verifier
+// inventory. A developer-stamped reporter in the bound run is refused
+// fail-closed (throw, nothing persisted) instead of the BLOCKED downgrade
+// that unbound legacy CLOSED reports keep.
+test("#360 CLOSED inventory: developer-stamped bound reporter cannot CLOSED; unbound CLOSED keeps BLOCKED downgrade", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-360-closed-"));
+  try {
+    const devRun = pewRun({ agentConfigurations: [{ label: "dev", settingsRole: "developer" }] });
+    const sup = supervisorWith(new Map([[RUN_A, devRun]]));
+    const bound = sup.bindTask({ dir, run: "r1", task: "I#360-closed", pew_run_id: RUN_A });
+    assert.equal(bound.pew_binding.expectedRole, "developer");
+    sup.report({ dir, run: "r1", task: "I#360-closed", state: "WORKING", pew_run_id: RUN_A, session: SESSION_A, summary: "dev work", silent: true, nonBlocking: true });
+    const before = readRecord(dir, "I#360-closed");
+    assert.throws(
+      () => sup.report({ dir, run: "r1", task: "I#360-closed", state: "CLOSED", pew_run_id: RUN_A, session: SESSION_A, summary: "dev self-close", checks: ["unit=PASS"], required_checks: ["unit"], silent: true, nonBlocking: true }),
+      /CLOSED inventory|CLOSED.*verifier|verifier.*CLOSED/,
+    );
+    assert.equal(readRecord(dir, "I#360-closed").seq, before.seq);
+    // Unbound legacy path (no pew_binding, no claim): CLOSED without
+    // candidate/evidence downgrades to BLOCKED, never throws here. The
+    // bound throw above is what distinguishes a pinned task: its reporter
+    // inventory is knowable, so ambiguity must fail closed, while an
+    // unbound record has no inventory to check against.
+    const legacy = sup.report({ dir, run: "r1", task: "I#360-unbound", state: "CLOSED", summary: "no code", checks: ["unit=PASS"], required_checks: ["unit"], silent: true, nonBlocking: true });
+    assert.equal(legacy.state, "BLOCKED");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// #360 D1: full-candidate coverage catches a commit-2 file the tip-only
+// (parent..candidate) reviewed set never attested.
+test("#360 D1: fullCandidateCoverage(base..candidate) catches uncovered earlier-commit file", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-360-fullcand-"));
+  const git = (args) => {
+    const r = spawnSync("git", args, { cwd: dir, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+  try {
+    git(["init", "-q", "-b", "main"]);
+    git(["config", "user.email", "test@example.com"]);
+    git(["config", "user.name", "Test"]);
+    writeFileSync(join(dir, "seed.txt"), "seed\n");
+    git(["add", "."]);
+    git(["commit", "-qm", "base"]);
+    const base = git(["rev-parse", "HEAD"]);
+    writeFileSync(join(dir, "commit1.txt"), "one\n");
+    git(["add", "."]);
+    git(["commit", "-qm", "commit1"]);
+    writeFileSync(join(dir, "commit2.txt"), "two\n");
+    git(["add", "."]);
+    git(["commit", "-qm", "commit2"]);
+    const candidate = git(["rev-parse", "HEAD"]);
+    // Tip-only reviewed set (parent..candidate): passes commit-level,
+    // fails the full-candidate gate on commit1.txt.
+    const tipOnly = fullCandidateCoverage({ baseCommit: base, candidate, dir, reviewedPaths: ["commit2.txt"] });
+    assert.equal(tipOnly.status, "blocked");
+    assert.deepEqual(tipOnly.uncoveredPaths, ["commit1.txt"]);
+    const full = fullCandidateCoverage({ baseCommit: base, candidate, dir, fileHashes: { "commit1.txt": "a".repeat(64), "commit2.txt": "b".repeat(64) } });
+    assert.equal(full.status, "verified");
+    assert.deepEqual(full.changedPaths, ["commit1.txt", "commit2.txt"]);
+    const missingBase = fullCandidateCoverage({ candidate, dir, reviewedPaths: ["commit1.txt", "commit2.txt"] });
+    assert.equal(missingBase.status, "blocked");
+    assert.match(missingBase.reason, /baseCommit/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -14,7 +14,8 @@ import { accessSync, appendFileSync, constants, existsSync, linkSync, mkdirSync,
 import { delimiter, basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { withLock } from "./lock.mjs";
-import { buildReviewScope, changedPaths as reviewChangedPaths, verifyFindings } from "./review-contract.mjs";
+import { buildReviewScope, changedPaths as reviewChangedPaths, fullCandidateCoverage as reviewFullCandidateCoverage, verifyFindings } from "./review-contract.mjs";
+export { changedPathsBetween } from "./review-contract.mjs";
 import { canonicalPath, parseWorktreeEntries } from "../../../scripts/worktree-factory.mjs";
 import { createPewRunReader } from "./pew-run-reader.mjs";
 
@@ -404,7 +405,7 @@ function sameFindings(left, right) {
   return JSON.stringify(normalize(left)) === JSON.stringify(normalize(right));
 }
 
-//NOTE (D1, #353 consultation): coverage is measured against the candidate commit's parent(s) by design — the E8 evidence contract attests the exact candidate commit, mirroring review-contract.mjs changedPaths/scope_digest. A mutable dev merge-base would be non-reproducible at replay and would reject valid per-commit GGA receipts. Branch-vs-dev completeness on multi-commit branches is a merge-gate property (pinned base + per-commit attestation chain), not a mailbox READY property.
+//NOTE (D1, #353 consultation; ADR-003): COMMIT-LEVEL verification is measured against the candidate commit's parent(s) by design — the E8 evidence contract attests the exact candidate commit, mirroring review-contract.mjs changedPaths/scope_digest, and mailbox READY keeps that attestation unchanged. FULL-CANDIDATE verification is the separate integration-gate contract: fullCandidateCoverage measures baseCommit..candidate (baseCommit stamped on the binding at bind time) and must cover every changed path before integration. Per-commit receipts plus the full-candidate gate were chosen over squash-only (ADR-003).
 function gitCandidateReview(candidate, fileHashes, deletedFiles = [], startCwd = null) {
   const repo = spawnSync("git", ["rev-parse", "--show-toplevel"], { cwd: startCwd ?? undefined, encoding: "utf8" });
   if (repo.status !== 0) return null;
@@ -771,11 +772,42 @@ export function sameWorktreePath(left, right) {
   return normalizeWorktreePath(left) === normalizeWorktreePath(right);
 }
 
-function bindingFromRecord(record, { branch = null, worktreePath = null, expectedRole = null, expectedAgentId = null, rolePinPending = false, predecessorSession = null } = {}) {
+// baseCommit stamp (#360 D1, ADR-003): pinned once at first bind and never
+// moved by refresh/successor stamps. Sound sources, in order: (1) the
+// journal worktree entry's own `base` (the commit the worktree was created
+// from), (2) HEAD of the bound worktree at bind time, (3) the bound branch
+// tip resolved only inside the journal-recorded cwd. A journal base is
+// accepted only when it resolves to that exact commit (content-addressed);
+// HEAD/branch sources never fall back to an unrelated process cwd.
+function resolveBaseCommit({ record = null, branch = null, worktreePath = null, base = null } = {}) {
+  const resolves = (value, cwd) => {
+    if (typeof value !== "string" || !/^[0-9a-f]{40,64}$/i.test(value)) return null;
+    const r = spawnSync("git", ["rev-parse", "--verify", `${value}^{commit}`], { cwd: cwd ?? undefined, encoding: "utf8" });
+    return r.status === 0 && r.stdout.trim().toLowerCase() === value.toLowerCase() ? r.stdout.trim() : null;
+  };
+  if (base) {
+    for (const cwd of [worktreePath && existsSync(worktreePath) ? worktreePath : null, record?.cwd ?? null, null]) {
+      const found = resolves(base, cwd);
+      if (found) return found;
+    }
+  }
+  if (worktreePath && existsSync(worktreePath)) {
+    const head = spawnSync("git", ["rev-parse", "HEAD"], { cwd: worktreePath, encoding: "utf8" });
+    if (head.status === 0 && /^[0-9a-f]{40,64}$/i.test(head.stdout.trim())) return head.stdout.trim();
+  }
+  if (branch && record?.cwd && existsSync(record.cwd)) {
+    const tip = spawnSync("git", ["rev-parse", "--verify", `${branch}^{commit}`], { cwd: record.cwd, encoding: "utf8" });
+    if (tip.status === 0) return tip.stdout.trim();
+  }
+  return null;
+}
+
+function bindingFromRecord(record, { branch = null, worktreePath = null, expectedRole = null, expectedAgentId = null, rolePinPending = false, predecessorSession = null, baseCommit = null } = {}) {
   const worktree = record.worktrees?.find((item) => branch && item.branch === branch)
     ?? record.worktrees?.find((item) => worktreePath && sameWorktreePath(item.path, worktreePath))
     ?? record.worktrees?.[0]
     ?? null;
+  const resolvedBaseCommit = baseCommit ?? resolveBaseCommit({ record, branch: branch ?? worktree?.branch ?? null, worktreePath: worktreePath ?? worktree?.path ?? null, base: worktree?.base ?? null });
   return {
     runId: record.id,
     parentRunId: record.parentRunId ?? null,
@@ -786,9 +818,38 @@ function bindingFromRecord(record, { branch = null, worktreePath = null, expecte
     owner: worktree?.owner ?? null,
     ...(expectedRole ? { expectedRole } : {}),
     ...(expectedAgentId ? { expectedAgentId } : {}),
+    ...(resolvedBaseCommit ? { baseCommit: resolvedBaseCommit } : {}),
     ...(rolePinPending ? { rolePinPending: true } : {}),
     ...(predecessorSession ? { predecessorSession } : {}),
   };
+}
+
+// Integration-gate contract (#360 D1, ADR-003): full-candidate coverage of
+// baseCommit..candidate. With {task, dir} the pinned baseCommit and the
+// reviewed set (stored evidence_binding review hashes/deleted files) are
+// read read-only from the bound mailbox record; explicit arguments win.
+// The repository is the bound worktree when the record names one, else
+// root/dir. Mailbox READY itself keeps commit-level attestation (above).
+export function fullCandidateCoverage({ baseCommit, candidate, dir, root, task, fileHashes, deletedFiles, reviewedPaths } = {}) {
+  let record = null;
+  if (task && dir) {
+    try { record = latestReport(dir, task); } catch { record = null; }
+  }
+  const binding = record?.pew_binding && typeof record.pew_binding === "object" ? record.pew_binding : null;
+  let hashes = fileHashes;
+  let deleted = deletedFiles;
+  if (reviewedPaths === undefined && hashes === undefined && deleted === undefined) {
+    const review = record?.evidence_binding?.review;
+    if (review) { hashes = review.file_hashes ?? {}; deleted = review.deleted_files ?? []; }
+  }
+  return reviewFullCandidateCoverage({
+    baseCommit: baseCommit ?? binding?.baseCommit ?? null,
+    candidate,
+    dir: root ?? binding?.worktreePath ?? dir,
+    fileHashes: hashes,
+    deletedFiles: deleted,
+    reviewedPaths,
+  });
 }
 
 function refreshBinding(binding, record) {
@@ -809,6 +870,9 @@ function refreshBinding(binding, record) {
     branch: binding.branch ?? identified.branch ?? null,
     worktreePath: binding.worktreePath ?? identified.worktreePath ?? null,
     owner: binding.owner ?? identified.owner ?? null,
+    // baseCommit is pinned at first bind: refresh fills it only when the
+    // stored binding lacks it, never moves a stamped value.
+    ...(binding.baseCommit || identified.baseCommit ? { baseCommit: binding.baseCommit ?? identified.baseCommit } : {}),
   };
 }
 
@@ -834,8 +898,11 @@ function successorBinding(record, bound, predecessorSession = null) {
     rolePinPending: true,
     predecessorSession,
   };
-  if (owned) return bindingFromRecord(record, { branch: owned.branch ?? bound.branch, worktreePath: owned.path ?? bound.worktreePath, ...expected });
-  return bindingFromRecord(record, { ...expected });
+  // The pinned baseCommit carries over to the successor: full-candidate
+  // coverage is measured from the original task base, not the successor's
+  // worktree HEAD. A successor of an unstamped binding derives its own.
+  if (owned) return bindingFromRecord(record, { branch: owned.branch ?? bound.branch, worktreePath: owned.path ?? bound.worktreePath, baseCommit: bound?.baseCommit ?? null, ...expected });
+  return bindingFromRecord(record, { baseCommit: bound?.baseCommit ?? null, ...expected });
 }
 
 function boundRunIsTerminal(reader, binding) {
@@ -1565,16 +1632,43 @@ function enforceAdmission({ prev, opts, candidate, reader, dir, file, terminal, 
   // D2 (#353): a transition into READY requires a journal-verified claim
   // joined to the reporter (session matched to a journal agent) or a
   // pinned role/agent binding; a bare run id with neither is not joined.
-  // Non-terminal states keep the legacy unbound path, CLOSED is the
-  // master's post-decision act (supervision.md) and stays ungated here,
-  // and same-state READY replays are grandfathered. Supervisor-pinned
-  // (terminalJournal); legacy mode only at known callsites (CLI main).
+  // Non-terminal states keep the legacy unbound path, and same-state READY
+  // replays are grandfathered. Supervisor-pinned (terminalJournal); legacy
+  // mode only at known callsites (CLI main). CLOSED is gated separately by
+  // the reporter inventory immediately below (#360), in every mode.
   if (terminalJournal === "required" && opts.state === "READY" && prev.state !== "READY" && prev.state !== "CLOSED") {
     const joined = Boolean(claimedRecord && supplied?.session
       && recordAgents(claimedRecord).some((agent) => agentSessionIdsOf(agent).includes(supplied.session)));
     const pinned = Boolean(resolvedEffective?.expectedRole || resolvedEffective?.expectedAgentId);
     if (!claimedRecord || (!joined && !pinned)) {
       throw new Error(`terminal READY report for task ${opts.task} requires a PEW journal claim joined to the reporter session or a pinned role/agent binding; unbound READY is refused fail-closed (#353 D2)`);
+    }
+  }
+  // CLOSED reporter inventory (#360): doctrine resolved — the default
+  // closure path is a verifier SUCCESSOR (the run that succeeds the worker
+  // run closes with its own verifier stamp); the master's post-decision act
+  // (supervision.md) remains only as the narrow master-act exception (c).
+  // A developer/same-run reporter can never close its own work. Bound tasks
+  // fail closed (throw, nothing persisted) outside the inventory; unbound
+  // records keep the legacy BLOCKED-downgrade path below because no pinned
+  // inventory exists to check them against. Allowed:
+  //   (a) the bound expectedRole is verifier-class ("verifier"), or
+  //   (b) the claimed successor record carries a verifier journal stamp, or
+  //   (c) master act: reporter session joins the bound expectedAgentId in
+  //       the claimed record AND a fresh evidence binding is present.
+  // Same-state CLOSED replays are not transitions and skip this gate.
+  if (opts.state === "CLOSED" && prev.state !== "CLOSED" && bound) {
+    const verifierClass = (role) => role === "verifier";
+    const masterActAgent = claimedRecord && resolvedEffective?.expectedAgentId
+      ? recordAgents(claimedRecord).find((agent) => agent.id === resolvedEffective.expectedAgentId) ?? null
+      : null;
+    const allowed = verifierClass(bound.expectedRole)
+      || Boolean(claimedRecord && claimed && claimed !== bound.runId
+        && journalStampedRole(claimedRecord, { session: supplied?.session ?? null }) === "verifier")
+      || Boolean(terminalEvidence && supplied?.session && masterActAgent
+        && agentSessionIdsOf(masterActAgent).includes(supplied.session));
+    if (!allowed) {
+      throw new Error(`CLOSED refused for task ${opts.task}: reporter is not in the CLOSED inventory (bound role ${bound.expectedRole ?? "unpinned"}, claimed run ${claimed ?? "none"}); close from a verifier-bound task, a verifier-stamped successor run, or as a master act joining the bound expectedAgentId session with a fresh evidence binding (#360)`);
     }
   }
   if (claimedRecord && (resolvedEffective || terminal)) {

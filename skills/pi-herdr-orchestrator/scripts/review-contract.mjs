@@ -79,6 +79,52 @@ export function changedPaths(root, candidate) {
   return [...new Set(paths)].sort();
 }
 
+// Full-candidate diff inventory (#360 D1): every path changed between the
+// pinned baseCommit and the candidate. Distinct from changedPaths, which
+// measures only parent(s)..candidate (tip-commit / commit-level scope).
+// Returns null when either side is not an immutable commit in root.
+export function changedPathsBetween(root, baseCommit, candidate) {
+  const base = resolveCandidate(root, baseCommit);
+  const commit = resolveCandidate(root, candidate);
+  if (!base || !commit) return null;
+  const ancestor = git(root, ["merge-base", "--is-ancestor", base, commit]);
+  if (ancestor.status !== 0) return null;
+  const result = git(root, ["diff", "--name-only", "-z", base, commit]);
+  if (result.status !== 0) return null;
+  return [...new Set(result.stdout.split("\0").filter(Boolean))].sort();
+}
+
+// Integration-gate contract (#360 D1, ADR-003): the reviewed set must cover
+// EVERY path in baseCommit..candidate, not only the tip commit. Mailbox READY
+// attestation stays commit-level (parent..candidate, unchanged); this check
+// is the whole-branch/merge-gate property a multi-commit candidate must pass
+// before integration. A missing baseCommit or reviewed set fails closed.
+export function fullCandidateCoverage({ baseCommit, candidate, dir, root, fileHashes, deletedFiles, reviewedPaths } = {}) {
+  const repoRoot = root ?? dir ?? process.cwd();
+  const blocked = (reason, changedPaths = [], uncoveredPaths = []) => ({
+    status: "blocked", reason, baseCommit: baseCommit ?? null, candidate: candidate ?? null, changedPaths, uncoveredPaths,
+  });
+  if (!baseCommit) return blocked("full-candidate coverage requires a pinned baseCommit stamp; re-bind the task or supply baseCommit");
+  const changedPaths = changedPathsBetween(repoRoot, baseCommit, candidate);
+  if (changedPaths === null) {
+    return blocked(`full-candidate diff ${baseCommit}..${candidate} is unavailable: baseCommit and candidate must be immutable commits in the repository, with baseCommit an ancestor of candidate`);
+  }
+  let reviewed = null;
+  if (reviewedPaths !== undefined) reviewed = [...reviewedPaths];
+  else if (fileHashes !== undefined || deletedFiles !== undefined) {
+    reviewed = [...Object.keys(fileHashes ?? {}), ...(deletedFiles ?? []).map((item) => item.path)];
+  }
+  if (reviewed === null) {
+    return blocked("full-candidate coverage requires a reviewed-path set (fileHashes/deletedFiles or reviewedPaths); no coverage was supplied", changedPaths, changedPaths);
+  }
+  const reviewedSet = new Set(reviewed);
+  const uncoveredPaths = changedPaths.filter((path) => !reviewedSet.has(path));
+  if (uncoveredPaths.length) {
+    return blocked(`full-candidate coverage incomplete: ${uncoveredPaths.join(", ")} changed between baseCommit and candidate but were not reviewed`, changedPaths, uncoveredPaths);
+  }
+  return { status: "verified", reason: "reviewed set covers every path changed between baseCommit and candidate", baseCommit, candidate, changedPaths, uncoveredPaths: [] };
+}
+
 export function candidateFileContent(root, candidate, path) {
   const commit = resolveCandidate(root, candidate);
   if (!commit || isUnsafePath(path)) return null;
