@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -171,6 +171,75 @@ test("a report without a pane identity still persists and only warns", async (t)
   assert.equal(warnings.length, 1);
   assert.match(warnings[0], /ORCH_PANE_LABEL_SKIPPED/);
   assert.equal(stored("I#85").state, "ASSIGNED");
+});
+
+// running-state variant of the stub journal: a WORKING claim on a
+// completed run is a zombie, so propagation probes need a live run.
+const pewRunningReader = ({ runId }) => runId === PEW_RUN ? {
+  id: PEW_RUN, state: "running", parentRunId: null,
+  budget: { tokens: { soft: 100000, hard: 200000 }, agentLaunches: { hard: 32 } }, budgetVersion: 1,
+  worktrees: [{ path: process.cwd(), branch: null }],
+  agents: [{ id: `${PEW_RUN}:1`, name: "reviewer", label: "reviewer", state: "running", parentId: null, structuralPath: [], model: { provider: "p", model: "m", thinking: "high" }, requestedModel: null, sessionId: PEW_SESSION, sessionIds: [PEW_SESSION] }],
+  agentConfigurations: [{ label: "reviewer", settingsRole: "reviewer" }],
+} : null;
+
+test("#360 orch_report propagates pew_run_id from the bound task record when the caller omits it", async (t) => {
+  const { run } = recorder();
+  const h = orchestrate(t, { run, pewRunReader: pewRunningReader });
+  const dir = join(process.env.ORCH_DIR, "pane-label-run");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, fileFor("I#360")), JSON.stringify({
+    task: "I#360", run: "pane-label-run", state: "WORKING", seq: 3,
+    message_id: "m360", summary: "held", checks: [], required_checks: [],
+    pew_binding: { runId: PEW_RUN, state: "running", branch: null, worktreePath: process.cwd() },
+    identity: { pane: "w7D:p1", session: PEW_SESSION },
+  }));
+  // No pew_run_id in the call: bound admission would throw "must claim"
+  // without propagation from the bound record.
+  await h.call({ task: "I#360", state: "WORKING", summary: "propagated claim", pane: "w7D:p1" });
+  const saved = h.stored("I#360");
+  assert.equal(saved.state, "WORKING");
+  assert.equal(saved.pew_binding.runId, PEW_RUN);
+});
+
+test("#360 orch_report keeps the caller pew_run_id when no binding exists (fail-open)", async (t) => {
+  const { run } = recorder();
+  const { call, stored } = orchestrate(t, { run, pewRunReader: pewRunningReader });
+  await call({ task: "I#361", state: "WORKING", pew_run_id: PEW_RUN, session: PEW_SESSION, summary: "caller claim", pane: "w7D:p1" });
+  assert.equal(stored("I#361").pew_binding.runId, PEW_RUN);
+  // No binding and no caller claim: legacy unbound progress still persists.
+  await call({ task: "I#362", state: "WORKING", summary: "unbound", pane: "w7D:p1" });
+  assert.equal(stored("I#362").state, "WORKING");
+  assert.equal(stored("I#362").pew_binding, undefined);
+});
+
+test("#360 orch_report propagates session only from host-injected deps, never invents one", async (t) => {
+  const { run } = recorder();
+  const clean = orchestrate(t, { run, pewRunReader: pewRunningReader });
+  await clean.call({ task: "I#363", state: "WORKING", pew_run_id: PEW_RUN, summary: "no session anywhere", pane: "w7D:p1" });
+  assert.equal(clean.stored("I#363").identity?.session, undefined);
+});
+
+test("#360 orch_report fills an omitted session from authoritative deps.sessionId", async (t) => {
+  cleanEnv(t);
+  const root = mkdtempSync(join(tmpdir(), "orch-360-session-"));
+  const previousDir = process.env.ORCH_DIR;
+  process.env.ORCH_DIR = root;
+  t.after(() => {
+    if (previousDir === undefined) delete process.env.ORCH_DIR;
+    else process.env.ORCH_DIR = previousDir;
+    rmSync(root, { recursive: true, force: true });
+  });
+  const tools = new Map();
+  const { run } = recorder();
+  registerExtension(
+    { registerTool: (tool) => tools.set(tool.name, tool), registerCommand: () => {} },
+    { run, warn: () => {}, pewRunReader: pewRunningReader, sessionId: PEW_SESSION },
+  );
+  const dir = join(root, "sess-run");
+  await tools.get("orch_report").execute("360-session", { run: "sess-run", task: "I#364", state: "WORKING", pew_run_id: PEW_RUN, summary: "deps session", pane: "w7D:p1" });
+  const saved = JSON.parse(readFileSync(join(dir, fileFor("I#364")), "utf8"));
+  assert.equal(saved.identity.session, PEW_SESSION);
 });
 
 test("a report with absent Herdr still persists and only warns", async (t) => {

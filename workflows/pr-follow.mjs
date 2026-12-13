@@ -11,7 +11,7 @@ import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { fileFor, runDir } from "../skills/pi-herdr-orchestrator/scripts/mailbox.mjs";
+import { fileFor, fullCandidateCoverage, latestReport, runDir } from "../skills/pi-herdr-orchestrator/scripts/mailbox.mjs";
 
 const SESSION_VERSION = "pi-herdr-orchestration/pr-follow/v1";
 // Three developer cycles is the cap: cycle 1 plus two finding-driven reworks.
@@ -152,7 +152,7 @@ async function poll({ phase, reason, read, emit, sleep, checks, limit = MAX_POLL
 
 export async function runPrFollow(input, ports) {
   const target = parseTarget(input);
-  const { github, agent, tools, sleep, store, answer } = ports ?? {};
+  const { github, agent, tools, sleep, store, answer, fullCoverage } = ports ?? {};
   if (!github || !agent || !tools?.orch_report || !tools?.orch_ask || !sleep || !store || !answer) {
     throw new TypeError("runPrFollow requires github, agent, tools.orch_report, tools.orch_ask, sleep, store and answer");
   }
@@ -301,6 +301,20 @@ export async function runPrFollow(input, ports) {
     store.save(session);
   }
 
+  // 3b. Full-candidate gate (ADR-003): when the production ports supply
+  // fullCoverage, the reviewed set must cover baseCommit..candidate with
+  // recomputed hashes; uncovered/mismatched fails closed before any merge
+  // decision. Legacy test ports without fullCoverage skip this phase.
+  if (typeof fullCoverage === "function" && !settled(session, "full-candidate")) {
+    const coverage = await fullCoverage(target.task);
+    if (!coverage || coverage.status !== "verified") {
+      await emit(PHASES.MERGE, "BLOCKED", `${REASON.MERGE_BLOCKED}: full-candidate coverage ${coverage?.reason ?? "unavailable"}`, ["merge=FAIL"]);
+      return finish("BLOCKED", REASON.MERGE_BLOCKED);
+    }
+    settle(session, "full-candidate");
+    store.save(session);
+  }
+
   // 4. Merging stays with the master unless the caller pre-authorizes it.
   if (input.merge !== "auto") {
     if (!settled(session, "decision")) {
@@ -395,6 +409,11 @@ function workflowPorts(context) {
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     store: createFileStore({ dir }),
     answer: mailboxAnswer({ dir }),
+    fullCoverage: (task) => {
+      let candidate = null;
+      try { candidate = latestReport(dir, task)?.candidate ?? null; } catch { candidate = null; }
+      return fullCandidateCoverage({ task, dir, candidate });
+    },
     run: context.run.runId,
   };
 }
