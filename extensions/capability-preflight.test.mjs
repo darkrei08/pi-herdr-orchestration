@@ -91,7 +91,9 @@ test("rejects a worktree agent option in the real preparation hook before any la
 });
 
 test("accepts an agent inside a real withWorktree scope, where cwd differs from the project root", async () => {
-  const prepare = await registeredPrepare();
+  //NOTE: inject a healthy current managed runtime; without it this test resolves the host Pi install and fails closed in CI where no current runtime exists.
+  const current = "/root/.pi/agent/install/releases/1.8.0/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js";
+  const prepare = await registeredPrepare({ managedPiRuntime: { currentVersion: "1.8.0", entrypoint: current, exists: () => true } });
   assert.doesNotThrow(() => prepare({ skills: ["!*"], extensions: ["!*"] }, preparationContext({ cwd: "/repo/.worktrees/issue-42", projectCwd: "/repo" })));
 });
 
