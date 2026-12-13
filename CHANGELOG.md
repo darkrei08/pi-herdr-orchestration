@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.12.1] - 2026-12-13
+
+### Fixed
+
+- **Mailbox terminal-journal gate (`mailbox.mjs`, #353)**: `READY` transitions now fail closed unless the report claims a PEW run joined to the reporter session or carries a pinned role/agent binding (`terminalJournal: "legacy"` is the explicit opt-out for pre-journal flows). CLOSED sibling inventory is no longer short-circuited by a bound stamp, and replies on CLOSED tasks are refused.
+- **macOS test paths (#350)**: capability-preflight fixtures realpath their temp roots so expected entrypoint paths match resolver output under the macOS `/var` -> `/private/var` symlink. Test-only change; CI green on ubuntu, macos, and windows.
+
 ## [1.12.0] - 2026-12-13
 
 ### Added
