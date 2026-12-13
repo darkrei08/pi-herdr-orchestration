@@ -337,6 +337,74 @@ test("a dependency cycle among children/hard-deps is UNKNOWN and names the cycle
   assert.match(direct.reason, /cycle detected among tickets: #1, #2/);
 });
 
+test("foreign hard-dependency markers (org/repo and URL forms) block the map and frontier", () => {
+  const orgForm = classifyIssueRefs("## Children\n- #91 Alpha. Depends on other-org/other-repo#92\n", { ownerRepo: "example/example", selfNumber: 90 });
+  const foreignRef = orgForm.references.find((r) => r.repo !== undefined);
+  assert.equal(foreignRef.kind, "hard-dependency");
+  assert.equal(foreignRef.repo, "other-org/other-repo");
+  assert.deepEqual(orgForm.edges, []);
+  const urlForm = classifyIssueRefs("## Children\n- #91 Alpha. Blocked by https://github.com/other-org/other-repo/issues/93\n", { ownerRepo: "example/example", selfNumber: 90 });
+  const urlRef = urlForm.references.find((r) => r.repo !== undefined);
+  assert.equal(urlRef.kind, "hard-dependency");
+  assert.equal(urlRef.repo, "other-org/other-repo");
+  assert.equal(urlRef.number, 93);
+  assert.deepEqual(urlForm.edges, []);
+  //NOTE: a same-repo URL marker stays a local edge, never a cross-repo unknown.
+  const localUrl = classifyIssueRefs("## Children\n- #91 Alpha. Blocked by https://github.com/example/example/issues/92\n", { ownerRepo: "example/example", selfNumber: 90 });
+  assert.deepEqual(localUrl.edges, [{ blocker: 92, dependent: 91 }]);
+  for (const [marker, number] of [["Depends on other-org/other-repo#92", 92], ["Blocked by https://github.com/other-org/other-repo/issues/92", 92]]) {
+    const exec = fakeExec({ mapBody: `## Children\n- #91 Alpha. ${marker}\n`, childTitles: { 91: { number: 91, title: "Alpha", state: "OPEN", assignees: [] }, 92: { number: 92, title: "Foreign-lookalike local", state: "OPEN", assignees: [] } } });
+    const snap = createSnapshot({ repoDir: "/repo/example", exec, env: {}, now: NOW, mapIssues: [90] });
+    assert.equal(snap.maps[0].status, "UNKNOWN", marker);
+    assert.deepEqual(snap.maps[0].unknownReferences, [{ number, kind: "hard-dependency", reason: "cross-repo-blocker-unresolved", repo: "other-org/other-repo" }], marker);
+    assert.equal(snap.frontier.status, "UNKNOWN", marker);
+    assert.deepEqual(snap.frontier.frontier, [], marker);
+  }
+});
+
+test("body self-loop marker is preserved as a cycle and UNKNOWNs the frontier", () => {
+  const { edges } = classifyIssueRefs("## Children\n- #91 Alpha. Depends on #91\n", { selfNumber: 90 });
+  assert.deepEqual(edges, [{ blocker: 91, dependent: 91 }]);
+  const exec = fakeExec({ mapBody: "## Children\n- #91 Alpha. Depends on #91\n", childTitles: { 91: { number: 91, title: "Alpha", state: "OPEN", assignees: [] } } });
+  const snap = createSnapshot({ repoDir: "/repo/example", exec, env: {}, now: NOW, mapIssues: [90] });
+  assert.equal(snap.frontier.status, "UNKNOWN");
+  assert.match(snap.frontier.reason, /cycle detected among tickets: #91/);
+  assert.deepEqual(snap.frontier.frontier, []);
+});
+
+test("multi-subject marker line edges every same-line child ref except the blocker", () => {
+  const { edges } = classifyIssueRefs("## Children\n- #91 Alpha #93 Gamma. Blocked by #92\n", { selfNumber: 90 });
+  assert.deepEqual(edges, [{ blocker: 92, dependent: 91 }, { blocker: 92, dependent: 93 }]);
+  const exec = fakeExec({
+    mapBody: "## Children\n- #91 Alpha #93 Gamma. Blocked by #92\n- #92 Beta\n",
+    childTitles: { 91: { number: 91, title: "Alpha", state: "OPEN", assignees: [] }, 92: { number: 92, title: "Beta", state: "OPEN", assignees: [] }, 93: { number: 93, title: "Gamma", state: "OPEN", assignees: [] } },
+  });
+  const snap = createSnapshot({ repoDir: "/repo/example", exec, env: {}, now: NOW, mapIssues: [90] });
+  assert.equal(snap.frontier.status, "OK");
+  assert.deepEqual(snap.frontier.frontier.map((t) => t.number), [92]);
+  assert.deepEqual(snap.frontier.blocked.map((t) => [t.number, t.blockedBy]), [[91, [92]], [93, [92]]]);
+});
+
+test("standalone marker (dependent is the map) is unresolved and never pooled as a frontier ticket", () => {
+  const base = fakeExec({ mapBody: "## Children\n- #91 Alpha\n## Notes\nDepends on #92\n", childTitles: { 91: { number: 91, title: "Alpha", state: "OPEN", assignees: [] }, 92: { number: 92, title: "Standalone blocker", state: "OPEN", assignees: [] } } });
+  const fetched = [];
+  const exec = (file, args, opts) => {
+    if (file === "gh" && args[0] === "issue" && args[1] === "view") fetched.push(String(args[2]));
+    return base(file, args, opts);
+  };
+  const snap = createSnapshot({ repoDir: "/repo/example", exec, env: {}, now: NOW, mapIssues: [90] });
+  assert.equal(snap.maps[0].status, "UNKNOWN");
+  assert.deepEqual(snap.maps[0].unknownReferences, [{ number: 92, kind: "hard-dependency", reason: "standalone-blocker-unresolved" }]);
+  assert.equal(fetched.includes("92"), false);
+  assert.equal(snap.frontier.status, "UNKNOWN");
+  assert.deepEqual(snap.frontier.frontier, []);
+});
+
+test("reference ordering tie-break is codepoint, not locale", () => {
+  const { references } = classifyIssueRefs("Zebra/repo#5 and apple/repo#5\n", { ownerRepo: "example/example" });
+  assert.deepEqual(references.map((r) => r.repo), ["Zebra/repo", "apple/repo"]);
+});
+
 test("unresolved hard-dependency marker and ambiguous external ref produce UNKNOWN entries", () => {
   const exec = fakeExec({
     mapBody: "## Children\n- #91 Alpha. Depends on #99\n## External references\n- #301 bare\n",

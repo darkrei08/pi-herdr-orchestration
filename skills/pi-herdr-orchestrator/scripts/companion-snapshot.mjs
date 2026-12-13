@@ -182,8 +182,9 @@ export function extractDestinationGists(body) {
 const CHILD_SECTION = /child|frontier|sub-?issue|sub-?task|\btasks?\b|ticket/i;
 const RESEARCH_SECTION = /research|evidence|links/i;
 const EXTERNAL_SECTION = /external/i;
-//NOTE: hard-dependency markers are the exact case-sensitive patterns `Depends on #N` / `Blocked by #N` (optional colon after the phrase, optional org/repo prefix). Lowercase prose is never a marker.
+//NOTE: hard-dependency markers are the exact case-sensitive patterns `Depends on #N` / `Blocked by #N` (optional colon after the phrase, optional org/repo prefix) or the same phrase before a github.com /issues/N URL. Lowercase prose is never a marker.
 const HARD_DEP_MARKER = /(Depends on|Blocked by)(?:\s|:)?\s*(?:([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+))?#(\d+)\b/g;
+const HARD_DEP_MARKER_URL = /(Depends on|Blocked by)(?:\s|:)?\s*https?:\/\/github\.com\/([^/\s)]+)\/([^/\s)]+)\/issues\/(\d+)\b/g;
 const DECISION_CONTEXT = /\b(decision|adr|superseded)\b/i;
 const MAP_CONTEXT = /\bmap\b/i;
 const KIND_PRECEDENCE = { "hard-dependency": 6, unknown: 5, child: 4, "cross-map": 3, "decision-history": 2, "research-evidence": 2, advisory: 1, "external-repo": 4 };
@@ -203,7 +204,7 @@ function nativeNumberList(list) {
 // Kinds (a ref mentioned in several ways keeps the strongest: hard-dependency > unknown > child/external-repo > cross-map > decision-history/research-evidence > advisory):
 // - child: only under an explicit child/frontier/sub-issue/tasks/ticket heading (deeper subsections inherit it), or nativeChildren payload data.
 // - hard-dependency: only a HARD_DEP_MARKER line occurrence, or nativeBlockedBy payload data.
-// - external-repo: org/repo#N or a github.com /issues/N URL naming a DIFFERENT repository than ownerRepo (any org/repo#N when ownerRepo is unknown); same-repo forms stay local.
+// - external-repo: org/repo#N or a github.com /issues/N URL naming a DIFFERENT repository than ownerRepo (any org/repo#N when ownerRepo is unknown); same-repo forms stay local. Exception: a hard-dependency marker overrides this, keeping kind hard-dependency with the foreign repo as target.
 // - cross-map: bare #N whose number is in knownMapIds AND the same line contains the word "map".
 // - decision-history: same-line decision/adr/superseded word only (never a heading alone).
 // - research-evidence: under a research/evidence/links heading.
@@ -228,8 +229,8 @@ export function classifyIssueRefs(body, { ownerRepo = null, knownMapIds = [], na
   const knownMaps = new Set(nativeNumberList(knownMapIds));
   const nativeChildSet = new Set(nativeNumberList(nativeChildren));
   const nativeBlockedSet = new Set(nativeNumberList(nativeBlockedBy));
-  const addEdge = (blocker, dependent) => {
-    if (!Number.isInteger(blocker) || !Number.isInteger(dependent) || blocker <= 0 || dependent <= 0 || blocker === dependent) return;
+  const addEdge = (blocker, dependent, allowSelf = false) => {
+    if (!Number.isInteger(blocker) || !Number.isInteger(dependent) || blocker <= 0 || dependent <= 0 || (!allowSelf && blocker === dependent)) return;
     edgesByKey.set(`${blocker}->${dependent}`, { blocker, dependent });
   };
   for (const n of nativeBlockedSet) if (selfNumber !== null) addEdge(n, selfNumber);
@@ -273,15 +274,25 @@ export function classifyIssueRefs(body, { ownerRepo = null, knownMapIds = [], na
       const foreign = repo !== null && (ownerLower === null || repo.toLowerCase() !== ownerLower);
       addOccurrence(hashIndex, Number.parseInt(m[4], 10), foreign ? repo : null, m[1]);
     }
+    for (const m of line.matchAll(HARD_DEP_MARKER_URL)) {
+      const urlIndex = m.index + m[0].indexOf("http");
+      const repo = `${m[2]}/${m[3]}`;
+      const foreign = ownerLower === null || repo.toLowerCase() !== ownerLower;
+      addOccurrence(urlIndex, Number.parseInt(m[4], 10), foreign ? repo : null, m[1]);
+    }
     const occurrences = [...byIndex.values()].sort((a, b) => a.index - b.index).filter((o) => Number.isInteger(o.number) && o.number > 0);
-    //NOTE: a marker occurrence pointing at a foreign repo is external evidence, never a local blocker; a local marker's dependent is the same-line child ref (else selfNumber).
+    //NOTE: a marker occurrence pointing at a foreign repo stays a hard-dependency with an external target (never a local edge); a local marker edges every same-line child ref except the blocker (else selfNumber, or a self-loop when the only same-line child is the blocker).
     const lineChildNumbers = occurrences.filter((o) => o.repo === null && o.markerWord === null && (section.child || nativeChildSet.has(o.number))).map((o) => o.number);
     for (const occ of occurrences) {
       let kind;
       let reason;
       let repo;
-      if (occ.repo !== null) { kind = "external-repo"; reason = "external-repo-ref"; repo = occ.repo; }
-      else if (occ.markerWord !== null) { kind = "hard-dependency"; reason = occ.markerWord === "Depends on" ? "depends-on-marker" : "blocked-by-marker"; }
+      if (occ.markerWord !== null) {
+        kind = "hard-dependency";
+        reason = occ.markerWord === "Depends on" ? "depends-on-marker" : "blocked-by-marker";
+        if (occ.repo !== null) repo = occ.repo;
+      }
+      else if (occ.repo !== null) { kind = "external-repo"; reason = "external-repo-ref"; repo = occ.repo; }
       else if (nativeBlockedSet.has(occ.number)) { kind = "hard-dependency"; reason = "native-blocked-by"; }
       else if (selfNumber !== null && occ.number === selfNumber) { kind = "advisory"; reason = "self-reference"; }
       else if (nativeChildSet.has(occ.number)) { kind = "child"; reason = "native-sub-issue"; }
@@ -292,8 +303,10 @@ export function classifyIssueRefs(body, { ownerRepo = null, knownMapIds = [], na
       else if (section.research) { kind = "research-evidence"; reason = "research-section"; }
       else { kind = "advisory"; reason = "prose-mention"; }
       if (kind === "hard-dependency" && occ.repo === null) {
-        const dependent = lineChildNumbers.find((n) => n !== occ.number) ?? selfNumber;
-        if (dependent !== null) addEdge(occ.number, dependent);
+        const dependents = lineChildNumbers.filter((n) => n !== occ.number);
+        if (dependents.length > 0) for (const dependent of dependents) addEdge(occ.number, dependent);
+        else if (lineChildNumbers.includes(occ.number)) addEdge(occ.number, occ.number, true);
+        else if (selfNumber !== null) addEdge(occ.number, selfNumber, occ.number === selfNumber);
       }
       mergeEntry(repo === undefined ? { number: occ.number, kind, reason } : { number: occ.number, kind, reason, repo });
     }
@@ -304,7 +317,7 @@ export function classifyIssueRefs(body, { ownerRepo = null, knownMapIds = [], na
   const references = [...referencesByKey.values()].map(({ entry, kinds }) => {
     const also = [...kinds].filter((k) => k !== entry.kind && (k === "child" || k === "hard-dependency")).sort((a, b) => (KIND_PRECEDENCE[b] ?? 0) - (KIND_PRECEDENCE[a] ?? 0));
     return also.length > 0 ? { ...entry, also } : entry;
-  }).sort((a, b) => a.number - b.number || (a.repo ?? "").localeCompare(b.repo ?? ""));
+  }).sort((a, b) => a.number - b.number || ((a.repo ?? "") < (b.repo ?? "") ? -1 : (a.repo ?? "") > (b.repo ?? "") ? 1 : 0));
   const edges = [...edgesByKey.values()].sort((a, b) => a.blocker - b.blocker || a.dependent - b.dependent);
   return { references, edges };
 }
@@ -917,9 +930,13 @@ export function createSnapshot({
         children.push({ number: ref, title: null, state: null, status: UNKNOWN, reason: "child issue output unparseable" });
       }
     }
-    //NOTE: hard-dependency blockers that are not children are fetched to resolve the marker (bounded by the same child cap; excess is an UNKNOWN entry, never a silent drop). Resolved blockers join the frontier ticket pool but never the map's children list; an unresolvable blocker fails the map UNKNOWN.
+    //NOTE: local hard-dependency blockers that are not children are fetched to resolve the marker (bounded by the same child cap; excess is an UNKNOWN entry, never a silent drop). Cross-repo and standalone (dependent is the map) blockers are never fetched or pooled: they surface as unknownReferences and fail the map UNKNOWN. Resolved local blockers join the frontier ticket pool but never the map's children list; an unresolvable blocker fails the map UNKNOWN.
     const unknownReferences = references.filter((r) => r.kind === "unknown").map((r) => ({ number: r.number, kind: r.kind, reason: r.reason }));
-    const blockerNumbers = references.filter((r) => r.kind === "hard-dependency" || r.also?.includes("hard-dependency")).map((r) => r.number).filter((n) => !childNumbers.includes(n));
+    for (const r of references.filter((r) => r.repo !== undefined && (r.kind === "hard-dependency" || r.also?.includes("hard-dependency")))) unknownReferences.push({ number: r.number, kind: "hard-dependency", reason: "cross-repo-blocker-unresolved", repo: r.repo });
+    const standaloneBlockers = [...new Set(classified.edges.filter((e) => e.dependent === mapNumber).map((e) => e.blocker))];
+    for (const ref of standaloneBlockers) unknownReferences.push({ number: ref, kind: "hard-dependency", reason: "standalone-blocker-unresolved" });
+    const standaloneSet = new Set(standaloneBlockers);
+    const blockerNumbers = references.filter((r) => r.repo === undefined && (r.kind === "hard-dependency" || r.also?.includes("hard-dependency"))).map((r) => r.number).filter((n) => !childNumbers.includes(n) && !standaloneSet.has(n));
     for (const ref of blockerNumbers.slice(childCap)) unknownReferences.push({ number: ref, kind: "hard-dependency", reason: "hard-dependency refs truncated by child cap; blocker evidence incomplete" });
     for (const ref of blockerNumbers.slice(0, childCap)) {
       const blockerRun = run(exec, "gh", ["issue", "view", String(ref), "--json", "number,title,state,assignees"], opts);
@@ -940,7 +957,7 @@ export function createSnapshot({
       if (blockerEntry !== null) extraFrontierTickets.push(blockerEntry);
       else unknownReferences.push({ number: ref, kind: "hard-dependency", reason: blockerReason ?? "blocker lookup failed" });
     }
-    unknownReferences.sort((a, b) => a.number - b.number || a.kind.localeCompare(b.kind));
+    unknownReferences.sort((a, b) => a.number - b.number || (a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0));
     //NOTE: truncation is measured on the same self-reference-filtered child refs the lookups use; counting the map's own number would mark an exactly-at-cap map truncated and discard a verified frontier.
     const childRefsTruncated = childNumbers.length > childCap;
     //NOTE: advisory/decision/research/cross-map/external refs are typed evidence and never fail the map; UNKNOWN is reserved for unresolved child/hard-dep refs, ambiguous external refs, truncation and lookup failures.
