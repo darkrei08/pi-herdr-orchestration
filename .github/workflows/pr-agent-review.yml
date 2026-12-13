@@ -37,6 +37,7 @@ jobs:
       cancel-in-progress: true
     steps:
       - name: Run PR-Agent
+        id: pr-agent
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           OPENAI_KEY: ${{ secrets.PR_AGENT_API_KEY }}
@@ -87,3 +88,83 @@ jobs:
             -e CONFIG__LOG_LEVEL=INFO \
             pragent/pr-agent@sha256:efc0620032694a336ab3d66720fed59507f5098c0a403244e200b1d976538007 \
             --pr_url="https://github.com/darkrei08/pi-herdr-orchestration/pull/$pr_number" review
+      - name: Publish PR-Agent Review check-run
+        if: always()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+          REVIEW_OUTCOME: ${{ steps.pr-agent.outcome }}
+          JOB_STATUS: ${{ job.status }}
+          WORKFLOW_CANCELLED: ${{ cancelled() }}
+        run: |
+          set -euo pipefail
+          case "$HEAD_SHA" in
+            ''|*[!0-9a-fA-F]*) printf 'invalid head SHA\n' >&2; exit 1 ;;
+          esac
+          if [ "${#HEAD_SHA}" -lt 7 ]; then printf 'head SHA too short\n' >&2; exit 1; fi
+          if [ "$WORKFLOW_CANCELLED" = "true" ] || [ "$JOB_STATUS" = "cancelled" ]; then
+            conclusion="cancelled"
+            title="PR-Agent Review cancelled or timed out"
+            summary="PR-Agent did not complete successfully (cancelled or timed out); the PR-Agent gate blocks this SHA."
+          elif [ "$REVIEW_OUTCOME" = "success" ]; then
+            conclusion="success"
+            title="PR-Agent Review succeeded"
+            summary="PR-Agent review execution completed successfully; the PR-Agent gate evaluator decides eligibility."
+          else
+            conclusion="failure"
+            title="PR-Agent Review failed"
+            summary="PR-Agent review execution failed; the PR-Agent gate blocks this SHA."
+          fi
+          payload_file="$(mktemp)"
+          trap 'rm -f "$payload_file"' EXIT
+          printf '{"name":"PR-Agent Review","head_sha":"%s","status":"completed","conclusion":"%s","output":{"title":"%s","summary":"%s"}}' "$HEAD_SHA" "$conclusion" "$title" "$summary" > "$payload_file"
+          gh api "repos/${GH_REPO}/check-runs" --method POST --input "$payload_file"
+  gate:
+    needs: review
+    if: |
+      always() &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.event == 'pull_request' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        github.event.workflow_run.pull_requests[0].number != null))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      checks: write
+    steps:
+      # workflow_run executes this default-branch definition; checkout the
+      # default branch explicitly so PR-head code is never executed here.
+      - name: Check out trusted workflow definition
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Evaluate PR-Agent Review gate
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+        run: |
+          set -euo pipefail
+          case "$HEAD_SHA" in
+            ''|*[!0-9a-fA-F]*) printf 'invalid head SHA\n' >&2; exit 1 ;;
+          esac
+          if [ "${#HEAD_SHA}" -lt 7 ]; then printf 'head SHA too short\n' >&2; exit 1; fi
+          checks_file="$(mktemp)"
+          verdict_file="$(mktemp)"
+          trap 'rm -f "$checks_file" "$verdict_file"' EXIT
+          gh api "repos/${GH_REPO}/commits/${HEAD_SHA}/check-runs?per_page=100" --paginate --jq '.check_runs[]' | jq -s '.' > "$checks_file"
+          set +e
+          node scripts/pr-agent-gate.mjs --head-sha "$HEAD_SHA" "$checks_file" > "$verdict_file"
+          gate_status=$?
+          set -e
+          {
+            printf '## PR-Agent gate verdict\n\n'
+            printf '```json\n'
+            cat "$verdict_file"
+            printf '```\n'
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat "$verdict_file"
+          exit "$gate_status"
