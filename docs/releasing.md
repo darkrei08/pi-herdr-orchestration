@@ -95,7 +95,7 @@ The integration branch is `dev` and the release branch is `main`. A release is t
    git push origin "v$VERSION"
    ```
 
-6. The workflow validates the tag/version pair, creates or updates the GitHub Release, and runs `npm publish --access public --provenance` using GitHub OIDC. No `NPM_TOKEN` secret or local publish is used for steady-state releases.
+6. The workflow binds the peeled tag commit, builds the tarball once, and fingerprints it (sha1/sha512 via `scripts/release-classify.mjs`). It submits with `npm publish <tarball> --access public --provenance` (direct mode) or `npm stage publish <tarball> --access public --provenance` (staged mode, selected by the dispatch `mode` input or the `RELEASE_MODE` repository variable on tag push), then classifies the registry state with the same module. The GitHub Release is created or updated only after the package is published and its `dist.shasum` matches the local tarball. In staged mode the run ends with an `AWAITING_OPERATOR_2FA` notice and no GitHub Release; a maintainer approves the staged package, then the `reconcile.yml` workflow (tag + mode inputs, no npm mutation) finalizes the release. Re-running staged publish before approval is idempotent: an npm `E409` conflict (`submitOutcome: "conflict"`) with an `E404` registry view still ends in `AWAITING_OPERATOR_2FA` with no GitHub Release, while a non-`E404` view failure (5xx/auth/network) blocks as `BLOCKED_UNVERIFIED` even when the stage submit succeeded. No `NPM_TOKEN` secret or local publish is used for steady-state releases.
 7. Verify the public package:
 
    ```bash
@@ -130,8 +130,10 @@ The project's workflow must also contain:
 
 ```yaml
 permissions:
-  contents: read
+  contents: write
   id-token: write
+
+environment: npm-publish
 
 - uses: actions/setup-node@v4
   with:
@@ -139,7 +141,9 @@ permissions:
     registry-url: https://registry.npmjs.org
 
 - run: npm install --global 'npm@^11.15.0'
-- run: npm publish --access public --provenance
+- run: npm publish <tarball> --access public --provenance
 ```
+
+Classify the registry state (including the `dist.shasum` gate) before creating any GitHub Release, and support a staged mode that exits awaiting operator 2FA instead of treating a staged package as published.
 
 Keep the one-time bootstrap separate from normal releases. Never commit `.npmrc`, tokens, OTPs, or credentials. Never paste them into issues, logs, or chat.
