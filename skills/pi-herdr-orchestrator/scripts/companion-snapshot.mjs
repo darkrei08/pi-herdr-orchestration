@@ -313,7 +313,7 @@ export function computeFrontier({ tickets = [], edges = [] } = {}) {
         malformedReasons.push(`malformed ticket at index ${index}: missing/invalid number`);
         continue;
       }
-      if (ticket.state == null && ticket.status == null) {
+      if ((ticket.state === null || ticket.state === undefined) && (ticket.status === null || ticket.status === undefined)) {
         malformedReasons.push(`malformed ticket #${number}: missing state`);
       }
       if (byNumber.has(number)) {
@@ -411,8 +411,8 @@ export function createSnapshot({
 } = {}) {
   //NOTE: repoDir scopes every read to the explicit Lead repository. Without it, git/gh would run in the process cwd and snapshot an unintended repo, so it is required (TypeError, never a guessed workspace).
   if (typeof repoDir !== "string" || repoDir === "") throw new TypeError("createSnapshot requires a non-empty repoDir string");
-  //NOTE: an invalid cap (Infinity, negative, non-integer) falls back to the default so lookups stay bounded.
-  const childCap = Number.isInteger(maxChildrenPerMap) && maxChildrenPerMap > 0 ? maxChildrenPerMap : DEFAULT_MAX_CHILDREN_PER_MAP;
+  //NOTE: an invalid cap (Infinity, negative, non-integer) falls back to the default, and any valid cap is clamped to the default maximum so one map can never trigger unbounded child lookups.
+  const childCap = Number.isInteger(maxChildrenPerMap) && maxChildrenPerMap > 0 ? Math.min(maxChildrenPerMap, DEFAULT_MAX_CHILDREN_PER_MAP) : DEFAULT_MAX_CHILDREN_PER_MAP;
   const prCap = Number.isInteger(prLimit) && prLimit > 0 ? prLimit : DEFAULT_PR_LIMIT;
   const opts = { cwd: repoDir, maxOutputBytes: DEFAULT_MAX_OUTPUT_BYTES };
   const generatedAt = now instanceof Date ? now.toISOString() : new Date(now).toISOString();
@@ -468,7 +468,10 @@ export function createSnapshot({
       return Buffer.from(bytes).toString("utf8");
     };
     const splitRename = (raw) => {
-      if (!raw.startsWith('"')) { const parts = raw.split(" -> "); return parts.length === 2 ? unquote(parts[1].trim()) : unquote(raw); }
+      if (!raw.startsWith('"')) {
+        const parts = raw.split(" -> ");
+        return parts.length === 2 ? unquote(parts[1].trim()) : unquote(raw);
+      }
       //NOTE: the closing quote is the first UNESCAPED one; an old filename containing \" must not terminate the quoted side early.
       let closing = -1;
       for (let i = 1; i < raw.length; i += 1) { if (raw[i] === "\\") { i += 1; continue; } if (raw[i] === '"') { closing = i; break; } }
@@ -483,7 +486,10 @@ export function createSnapshot({
       if (xy.includes("R") || xy.includes("C")) path = splitRename(path.trim());
       else path = unquote(path);
       if (xy === "??") untracked.push(path);
-      else { tracked.push(path); if (xy.includes("D")) deleted.add(path); }
+      else {
+        tracked.push(path);
+        if (xy.includes("D")) deleted.add(path);
+      }
     }
     //NOTE: git diff HEAD does not encode content inside a dirty submodule, so a tracked submodule path (a directory carrying its own .git) fails closed below instead of hashing a marker that two different contents share.
     const submodulePath = tracked.find((path) => existsSync(join(resolve(repoDir, path), ".git"))) ?? null;
@@ -498,7 +504,8 @@ export function createSnapshot({
       for (const path of tracked) {
         //NOTE: a deleted tracked file has no worktree bytes, but its STAGED content still varies independently; fingerprint DELETED plus every index blob so restaging a deleted path also invalidates the fingerprint.
         if (deleted.has(path)) {
-          const idxRun = run(exec, "git", ["ls-files", "-s", "--", path], opts);
+          //NOTE: :(literal) makes the path a literal filename: without it, glob characters ([ ]) in a tracked name match nothing and exit 0, silently unfingerprinting staged content.
+          const idxRun = run(exec, "git", ["ls-files", "-s", "--", `:(literal)${path}`], opts);
           if (!idxRun.ok) { if (diffFailedReason === null) diffFailedReason = `ls-files failed for deleted path ${path}: ${idxRun.reason}`; }
           const blobs = idxRun.ok ? idxRun.stdout.split(/\r?\n/).filter((l) => l.trim() !== "").map((l) => l.trim().split(/\s+/)[1] ?? "?").join(",") : "?";
           trackedHashes.set(path, `${createHash("sha256").update("DELETED", "utf8").digest("hex")}\0${blobs}`);
@@ -514,12 +521,17 @@ export function createSnapshot({
             if (!stat.isFile() || stat.size > DEFAULT_MAX_OUTPUT_BYTES) throw new Error("over cap or not a file");
             const buf = Buffer.alloc(DEFAULT_MAX_OUTPUT_BYTES + 1);
             let total = 0;
-            for (;;) { const n = readSync(fd, buf, total, buf.length - total, null); if (n === 0) break; total += n; if (total > DEFAULT_MAX_OUTPUT_BYTES) break; }
+            for (;;) {
+              const n = readSync(fd, buf, total, buf.length - total, null);
+              if (n === 0) break;
+              total += n;
+              if (total > DEFAULT_MAX_OUTPUT_BYTES) break;
+            }
             if (total > DEFAULT_MAX_OUTPUT_BYTES) throw new Error("over cap");
             trackedHashes.set(path, createHash("sha256").update(buf.subarray(0, total)).digest("hex"));
           } finally { try { closeSync(fd); } catch { /*NOTE: close failure does not change the fail-closed verdict. */ } }
           //NOTE: staged content lives in the index, not the working tree: every `git ls-files -s` blob id (all conflict stages, sorted as git emits them) joins the fingerprint so restaging different bytes (same worktree) still invalidates it. A failed ls-files makes staged content unproven: fail closed below, never a NOINDEX marker under OK.
-          const idxRun = run(exec, "git", ["ls-files", "-s", "--", path], opts);
+          const idxRun = run(exec, "git", ["ls-files", "-s", "--", `:(literal)${path}`], opts);
           if (!idxRun.ok) throw new Error(`ls-files failed: ${idxRun.reason}`);
           const blobs = idxRun.stdout.split(/\r?\n/).filter((l) => l.trim() !== "").map((l) => l.trim().split(/\s+/)[1] ?? "?").join(",");
           trackedHashes.set(path, `${trackedHashes.get(path) ?? UNKNOWN}\0${blobs}`);
@@ -659,9 +671,9 @@ export function createSnapshot({
       maps.push({ number: mapNumber, status: UNKNOWN, reason: "gh issue view output lacks a string body; child evidence is not proven", title: null, destinationGists: [], children: [] });
       continue;
     }
-    //NOTE: a map without a non-empty title or a string state carries unproven facts; it fails closed UNKNOWN instead of OK with empty/null fields.
-    if (typeof parsed.title !== "string" || parsed.title === "" || typeof parsed.state !== "string") {
-      maps.push({ number: mapNumber, status: UNKNOWN, reason: "map issue response lacks a non-empty title or a string state; map facts not proven", title: null, destinationGists: [], children: [] });
+    //NOTE: a map without a non-empty title or a recognized string state carries unproven facts; it fails closed UNKNOWN instead of OK with empty/null fields or a malformed state presented as verified.
+    if (typeof parsed.title !== "string" || parsed.title === "" || typeof parsed.state !== "string" || (!OPEN_TICKET_STATES.has(parsed.state.toUpperCase()) && !CLOSED_TICKET_STATES.has(parsed.state.toUpperCase()))) {
+      maps.push({ number: mapNumber, status: UNKNOWN, reason: "map issue response lacks a non-empty title or a recognized state; map facts not proven", title: null, destinationGists: [], children: [] });
       continue;
     }
     const refs = extractIssueRefs(parsed.body ?? "", ownerRepo).filter((n) => n !== mapNumber).slice(0, childCap);
@@ -683,6 +695,11 @@ export function createSnapshot({
         const childState = child.state ?? null;
         if (typeof childState !== "string") {
           children.push({ number: child.number ?? ref, title: null, state: null, status: UNKNOWN, reason: "child issue response lacks state" });
+          continue;
+        }
+        //NOTE: a state outside the recognized open/closed sets (e.g. MERGED on a PR-shaped child) is unproven evidence: the child fails closed UNKNOWN so the map and frontier go UNKNOWN instead of leaving sibling children actionable.
+        if (!OPEN_TICKET_STATES.has(childState.toUpperCase()) && !CLOSED_TICKET_STATES.has(childState.toUpperCase())) {
+          children.push({ number: child.number ?? ref, title: null, state: childState, status: UNKNOWN, reason: `child issue response carries unrecognized state: ${childState}` });
           continue;
         }
         //NOTE: a child without a non-empty title has unproven identity evidence; it fails closed UNKNOWN instead of an empty title on an OK map.

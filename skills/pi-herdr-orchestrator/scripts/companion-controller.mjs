@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstatSync, realpathSync } from "node:fs";
+import { lstatSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -26,7 +26,11 @@ export function deriveIdentity({ repoSlug: _repoSlug, remote, root, leadPaneId }
   let rootKey = typeof root === "string" && root !== "" ? root : "unknown-root";
   if (rootKey !== "unknown-root") {
     //NOTE: an unresolvable root (nonexistent/dangling) degrades to unknown-root, never the raw string: evaluatePlan treats unknown-root as UNKNOWN exit 3, so a plan can never authorize launch for a workspace that cannot be proven.
-    try { rootKey = realpathSync(rootKey); } catch { rootKey = "unknown-root"; }
+    //NOTE: a resolvable path that is not a directory (e.g. a regular file) is not a workspace root: degrade to unknown-root so evaluatePlan/status/inspect fail closed UNKNOWN instead of OK.
+    try {
+      const real = realpathSync(rootKey);
+      rootKey = statSync(real).isDirectory() ? real : "unknown-root";
+    } catch { rootKey = "unknown-root"; }
   }
   const slug = slugify(typeof remote === "string" && remote !== "" ? remote : rootKey);
   const remoteKey = typeof remote === "string" && remote !== "" ? remote : "unknown-remote";
@@ -128,7 +132,12 @@ function resolveStrict(input) {
 function hasNestedGitBoundary(resolvedParent, resolvedTarget) {
   let current = resolvedTarget;
   while (current !== resolvedParent) {
-    try { lstatSync(join(current, ".git")); return true; } catch { /*NOTE: no .git entry at this level; keep walking toward repoDir. */ }
+    try {
+      lstatSync(join(current, ".git"));
+      return true;
+    } catch {
+      //NOTE: no .git entry at this level; keep walking toward repoDir.
+    }
     const parent = dirname(current);
     if (parent === current) return false;
     current = parent;
@@ -194,7 +203,13 @@ export function validateCommand(argv, { repoDir = null, maxOutputBytes = DEFAULT
     if (dashDash !== -1 && rest.length > dashDash + 1) {
       if (!hasRepoDir) return refuseNoRepoDir();
       for (const candidate of rest.slice(dashDash + 1)) {
-        //NOTE: Git pathspec magic (:(top), :/, :(exclude), ...) is interpreted by Git, not as a filesystem path: `:(top)secret` resolves lexically inside repoDir yet reads from the worktree top. Refuse every `:`-prefixed pathspec after --.
+        //NOTE: Git pathspec magic (:(top), :/, :(exclude), ...) is interpreted by Git, not as a filesystem path: `:(top)secret` resolves lexically inside repoDir yet reads from the worktree top. Refuse every `:`-prefixed pathspec after --, with one exception: `:(literal)` disables magic interpretation, so the remainder is a plain path and is containment-checked as such.
+        if (candidate.startsWith(":(literal)")) {
+          const literal = candidate.slice(":(literal)".length);
+          if (literal === "") return refuse("empty :(literal) pathspec refused after --");
+          if (!isInside(repoDir, resolve(repoDir, literal))) return refuse(`path escapes repoDir: ${candidate}`);
+          continue;
+        }
         if (candidate.startsWith(":")) return refuse(`pathspec magic refused after --: ${candidate}`);
         if (!isInside(repoDir, resolve(repoDir, candidate))) return refuse(`path escapes repoDir: ${candidate}`);
       }
@@ -524,8 +539,14 @@ export function runCli(args, { now = Date.now(), currentSessionId = null } = {})
     const reuse = flags.leadPane === undefined && existing !== null
       ? { state: "incompatible", decision: "blocked", reason: "identity unverified: --lead-pane is required to derive the companion identity" }
       : decideReuse(existing, { now, identity });
-    const exitCode = reuse.decision === "blocked" || reuse.decision === "busy" || reuse.decision === "manual" || reuse.decision === "relaunch" ? EXIT_BLOCKED : EXIT_OK;
-    return emit({ schema: CONTROLLER_SCHEMA, identity, reuse, status: exitCode === EXIT_OK ? "OK" : "BLOCKED" }, exitCode);
+    let exitCode = reuse.decision === "blocked" || reuse.decision === "busy" || reuse.decision === "manual" || reuse.decision === "relaunch" ? EXIT_BLOCKED : EXIT_OK;
+    let status = exitCode === EXIT_OK ? "OK" : "BLOCKED";
+    //NOTE: like evaluatePlan, status never reports OK on unverified identity evidence: an unresolvable root or unknown Lead pane downgrades even a `none` (launch) verdict to UNKNOWN exit 3.
+    if (exitCode === EXIT_OK && (identity.root === "unknown-root" || !identity.leadKnown)) {
+      status = "UNKNOWN";
+      exitCode = EXIT_UNKNOWN;
+    }
+    return emit({ schema: CONTROLLER_SCHEMA, identity, reuse, status }, exitCode);
   }
   if (verb === "inspect") {
     const identity = deriveIdentity({ repoSlug: flags.repoSlug, remote: flags.remote, root: flags.root, leadPaneId: flags.leadPane });
@@ -545,6 +566,11 @@ export function runCli(args, { now = Date.now(), currentSessionId = null } = {})
     } else if (modelGate.status === "BLOCKED") {
       status = "BLOCKED";
       exitCode = EXIT_BLOCKED;
+    }
+    //NOTE: like plan/status, inspect never reports OK on unverified identity evidence: a missing/unresolvable root or unknown Lead pane downgrades an otherwise-allowed command to UNKNOWN exit 3.
+    if (exitCode === EXIT_OK && (identity.root === "unknown-root" || !identity.leadKnown)) {
+      status = "UNKNOWN";
+      exitCode = EXIT_UNKNOWN;
     }
     return emit({ schema: CONTROLLER_SCHEMA, identity, commandCheck: check, modelGate, status }, exitCode);
   }

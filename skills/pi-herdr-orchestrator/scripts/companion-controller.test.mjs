@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import {
   canCloseSession,
@@ -41,6 +42,10 @@ test("identity is collision-safe across repos with the same slug and lead pane",
   assert.equal(deriveIdentity({ ...BASE, repoSlug: "other-slug" }).name, a.name);
   //NOTE: an unresolvable root degrades to unknown-root (never the raw spelling), so evaluatePlan returns UNKNOWN exit 3 instead of OK for a workspace that cannot be proven.
   assert.equal(deriveIdentity({ ...BASE, root: "/nonexistent/companion-root-xyz" }).root, "unknown-root");
+  //NOTE: a regular file is resolvable but is not a workspace root; it degrades to unknown-root like a nonexistent path.
+  const fileRoot = join(linkBase, "afile");
+  writeFileSync(fileRoot, "x");
+  assert.equal(deriveIdentity({ ...BASE, root: fileRoot }).root, "unknown-root");
 });
 
 test("reuse decision table covers eligible, busy, stale, incompatible, operator-owned and none", () => {
@@ -206,6 +211,9 @@ test("paths after -- must stay inside repoDir", () => {
   //NOTE: Git pathspec magic after -- is interpreted by Git (:(top) climbs to the worktree top), so `:`-prefixed pathspecs are refused even when they resolve lexically inside repoDir.
   assert.equal(validateCommand(["git", "diff", "--stat", "--no-ext-diff", "--no-textconv", "--", ":(top)secret.txt"], { repoDir: base }).allowed, false);
   assert.equal(validateCommand(["git", "status", "--porcelain", "--", ":/secret.txt"], { repoDir: base }).allowed, false);
+  //NOTE: :(literal) is the one safe magic: it disables pathspec interpretation, so glob-char filenames match literally; containment still applies to the remainder.
+  assert.equal(validateCommand(["git", "ls-files", "-s", "--", ":(literal)src/[odd].mjs"], { repoDir: base }).allowed, true);
+  assert.equal(validateCommand(["git", "ls-files", "-s", "--", ":(literal)../outside"], { repoDir: base }).allowed, false);
   //NOTE: without repoDir, containment cannot be proven, so path args after -- are refused rather than admitted.
   for (const missing of [null, ""]) {
     const refused = validateCommand(["git", "diff", "--stat", "--no-ext-diff", "--no-textconv", "--", "src/a.mjs"], { repoDir: missing });
@@ -355,12 +363,20 @@ test("CLI plan/status/inspect print JSON with deterministic exit codes", () => {
   assert.match(plan.payload.identity.name, /^companion-example-/);
   const blocked = runCli(["plan", "--repo-slug", "example", "--lead-pane", "pane-1", "--model-json", JSON.stringify({ role: "companion", model: "x/y", source: "pi-model-fit", evidenceFresh: false })]);
   assert.equal(blocked.exitCode, 2);
+  //NOTE: status none without a resolvable root or Lead pane is unverified identity evidence, never OK.
+  const noneUnverified = runCli(["status", "--existing-status", "none"]);
+  assert.equal(noneUnverified.payload.status, "UNKNOWN");
+  assert.equal(noneUnverified.exitCode, 3);
   const unknown = runCli(["status"]);
   assert.equal(unknown.exitCode, 3);
   const inspect = runCli(["inspect", "--repo-slug", "example", "--lead-pane", "pane-1", "--root", cliRoot, "--command-json", JSON.stringify(["git", "status", "--porcelain"]), "--model-json", modelJson]);
   assert.equal(inspect.exitCode, 0);
   const inspectBlocked = runCli(["inspect", "--repo-slug", "example", "--lead-pane", "pane-1", "--command-json", JSON.stringify(["git", "push"])]);
   assert.equal(inspectBlocked.exitCode, 2);
+  //NOTE: inspect of an allowed command without a resolvable root is UNKNOWN exit 3, never OK, like plan/status.
+  const inspectNoRoot = runCli(["inspect", "--repo-slug", "example", "--lead-pane", "pane-1", "--command-json", JSON.stringify(["git", "status", "--porcelain"]), "--model-json", modelJson]);
+  assert.equal(inspectNoRoot.payload.status, "UNKNOWN");
+  assert.equal(inspectNoRoot.exitCode, 3);
   const expectedName = expectedNameFor(cliBase);
   const reusePlan = runCli(["plan", "--repo-slug", "example", "--remote", BASE.remote, "--root", cliRoot, "--lead-pane", "pane-1", "--existing-status", "eligible", "--identity-name", expectedName, "--owned", "true", "--prior-requests-json", "[]", "--request-id", "req-reuse", "--model-json", modelJson]);
   assert.equal(reusePlan.exitCode, 0, JSON.stringify(reusePlan.payload));
@@ -378,7 +394,8 @@ test("CLI plan/status/inspect print JSON with deterministic exit codes", () => {
 });
 
 test("CLI process exits 2 on a blocked plan and 3 on an unknown status", () => {
-  const script = new URL("./companion-controller.mjs", import.meta.url).pathname;
+  //NOTE: URL.pathname keeps a leading slash on Windows (/D:/...), which Node cannot open; fileURLToPath yields the native path on every platform.
+  const script = fileURLToPath(new URL("./companion-controller.mjs", import.meta.url));
   let blockedCode = 0;
   try {
     execFileSync(process.execPath, [script, "plan", "--repo-slug", "example", "--lead-pane", "pane-1", "--existing-status", "busy"], { encoding: "utf8" });

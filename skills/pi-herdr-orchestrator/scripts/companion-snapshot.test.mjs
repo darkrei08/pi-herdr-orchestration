@@ -201,7 +201,7 @@ test("redaction removes credential-looking strings", () => {
   assert.equal(redactString("see https://user:pass@host/r and https://tok@host/r done"), "see https://[REDACTED]@host/r and https://[REDACTED]@host/r done");
   assert.equal(redactString("https://tok@host/r").includes("tok@"), false);
   assert.equal(redactString("Bearer abcdefgh12345678"), "Bearer [REDACTED]");
-  assert.equal(redactString("Authorization: Basic dXNlcjpwYXNzd29yZA=="), "Authorization: Basic [REDACTED]");
+  assert.equal(redactString("Authorization: Basic dXNlcjpwYXNzd29yZA" + "=".repeat(2)), "Authorization: Basic [REDACTED]");
   assert.equal(redactString("password: abc=def done"), "password:[REDACTED] done");
   assert.equal(redactString("password: abc=def").includes("abc"), false);
   //NOTE: quoted multi-word values must redact whole, not stop at first space.
@@ -234,6 +234,24 @@ test("map issues expose destination gists and children by name", () => {
   assert.equal(noBody.maps[0].status, "UNKNOWN");
   assert.match(noBody.maps[0].reason, /body/);
   assert.equal(noBody.frontier.status, "UNKNOWN");
+});
+
+test("map with unrecognized state fails closed UNKNOWN", () => {
+  //NOTE: a map response whose state is outside the recognized open/closed sets is malformed evidence, never an OK map.
+  const base = fakeExec({ mapBody: "## Children\n- #91 Child one\n", childTitles: { 91: { number: 91, title: "Child one", state: "OPEN", assignees: [] } } });
+  const exec = (file, args, opts) => (file === "gh" && args[0] === "issue" && args[2] === "90" ? { stdout: JSON.stringify({ number: 90, title: "Map", body: "## Children\n- #91 Child one\n", state: "WEIRD" }), status: 0 } : base(file, args, opts));
+  const snap = createSnapshot({ repoDir: "/repo/example", exec, env: {}, now: NOW, mapIssues: [90] });
+  assert.equal(snap.maps[0].status, "UNKNOWN");
+  assert.match(snap.maps[0].reason, /recognized state/);
+});
+
+test("child with unrecognized state fails the map closed UNKNOWN", () => {
+  //NOTE: a state outside the recognized open/closed sets (MERGED here) is unproven: the child is UNKNOWN and siblings are not left actionable on an OK map.
+  const exec = fakeExec({ mapBody: "## Children\n- #91 Child one\n- #92 Child two\n", childTitles: { 91: { number: 91, title: "Child one", state: "OPEN", assignees: [] }, 92: { number: 92, title: "Child two", state: "MERGED", assignees: [] } } });
+  const snap = createSnapshot({ repoDir: "/repo/example", exec, env: {}, now: NOW, mapIssues: [90] });
+  assert.equal(snap.maps[0].status, "UNKNOWN");
+  assert.equal(snap.maps[0].children.some((c) => c.number === 92 && c.status === "UNKNOWN"), true);
+  assert.equal(snap.frontier.status, "UNKNOWN");
 });
 
 test("references under non-child headings make the map UNKNOWN instead of silently dropped", () => {
@@ -362,7 +380,8 @@ test("invalid maxChildrenPerMap falls back to the bounded default cap", () => {
   const body = `## Children\n${refs.map((n) => `- #${n} Child ${n}`).join("\n")}\n`;
   const childTitles = Object.fromEntries(refs.map((n) => [n, { number: n, title: `Child ${n}`, state: "OPEN" }]));
   const exec = fakeExec({ mapBody: body, childTitles });
-  for (const cap of [Infinity, -1, 0, 2.5, "60"]) {
+  //NOTE: an oversized positive cap is clamped to the default maximum (50), never honored as thousands of lookups.
+  for (const cap of [Infinity, -1, 0, 2.5, "60", 100000]) {
     const snap = createSnapshot({ repoDir: "/repo/example", exec, env: {}, now: NOW, mapIssues: [90], maxChildrenPerMap: cap });
     assert.equal(snap.maps[0].children.length, 50, String(cap));
     assert.equal(snap.maps[0].childRefsTruncated, true);
@@ -382,7 +401,10 @@ test("map self-reference does not count toward the child truncation cap", () => 
 test("snapshot git invocations carry -c core.optionalLocks=false and -c core.fsmonitor=false", () => {
   const base = fakeExec();
   const calls = [];
-  const exec = (file, args, opts) => { calls.push([file, ...args]); return base(file, args, opts); };
+  const exec = (file, args, opts) => {
+    calls.push([file, ...args]);
+    return base(file, args, opts);
+  };
   const snap = createSnapshot({ repoDir: "/repo/example", exec, env: {}, now: NOW });
   assert.equal(snap.repo.root.status, "OK");
   const gitCalls = calls.filter(([file]) => file === "git");
