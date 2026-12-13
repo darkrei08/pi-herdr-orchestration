@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { test } from "node:test";
@@ -170,6 +170,9 @@ test("reports every worktree problem at once and stays silent when not requested
   assert.deepEqual(inspectWorktreeCapability(), { status: "not-requested", layer: null, problems: [] });
 });
 
+//NOTE: realpath the temp root so expected paths match resolver output on macOS (/var -> /private/var).
+const tmpRoot = (prefix) => realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+
 const STALE_ENTRYPOINT = "/root/.pi/agent/install/releases/1.6.0/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js";
 // The production resolver joins with path.join, so expected paths use the platform separator.
 const platformPath = (posixPath) => posixPath.split("/").join(sep);
@@ -236,7 +239,7 @@ test("resolves the managed install root and current version the way the launcher
   assert.equal(managedInstallRoot({ env: { PI_MANAGED_INSTALL_ROOT: "/managed" }, homeDir: "/home/op" }), "/managed");
   assert.equal(managedInstallRoot({ env: { PI_CODING_AGENT_DIR: "/agent" }, homeDir: "/home/op" }), join("/agent", "install"));
   assert.equal(managedInstallRoot({ env: {}, homeDir: "/home/op" }), join("/home/op", ".pi", "agent", "install"));
-  const root = mkdtempSync(join(tmpdir(), "orch-managed-pi-"));
+  const root = tmpRoot("orch-managed-pi-");
   try {
     writeFileSync(join(root, "current-version"), "1.8.0\n");
     assert.equal(readManagedCurrentVersion(root), "1.8.0");
@@ -255,7 +258,7 @@ test("resolves the managed install root and current version the way the launcher
 });
 
 test("derives the Pi entrypoint from the resolved package bin.pi, not a hardcoded release path", () => {
-  const root = mkdtempSync(join(tmpdir(), "orch-pi-pkg-"));
+  const root = tmpRoot("orch-pi-pkg-");
   try {
     const pkgRoot = join(root, "releases", "9.9.9", "node_modules", "@earendil-works", "pi-coding-agent");
     mkdirSync(join(pkgRoot, "dist", "bundle"), { recursive: true });
@@ -283,7 +286,7 @@ test("rejects a worktree passed as an agent option instead of a scope", () => {
 // #350 regressions: Pi 1.9.1 (bin-only CLI, exports "." without main),
 // pnpm symlink layout, and the stale-session BLOCKED receipt.
 test("#350 finds a bin-only Pi package via node_modules walk-up without exports resolution", () => {
-  const root = mkdtempSync(join(tmpdir(), "orch350-binonly-"));
+  const root = tmpRoot("orch350-binonly-");
   try {
     const pkgRoot = join(root, "node_modules", "@earendil-works", "pi-coding-agent");
     mkdirSync(join(pkgRoot, "dist", "bundle"), { recursive: true });
@@ -301,7 +304,7 @@ test("#350 finds a bin-only Pi package via node_modules walk-up without exports 
 });
 
 test("#350 piEntrypointFromNodeModules fails closed when a wrong-version candidate is present", () => {
-  const root = mkdtempSync(join(tmpdir(), "orch350-entrywrong-"));
+  const root = tmpRoot("orch350-entrywrong-");
   try {
     const validRoot = join(root, "node_modules", "@earendil-works", "pi-coding-agent");
     writePiPackage(validRoot, { version: "1.9.1" });
@@ -313,7 +316,7 @@ test("#350 piEntrypointFromNodeModules fails closed when a wrong-version candida
 });
 
 test("#350 resolveManagedPiRuntime falls back to node_modules when import.meta.resolve fails (exports without main)", () => {
-  const root = mkdtempSync(join(tmpdir(), "orch350-resolve-"));
+  const root = tmpRoot("orch350-resolve-");
   try {
     const pkgRoot = join(root, "node_modules", "@earendil-works", "pi-coding-agent");
     mkdirSync(join(pkgRoot, "dist", "bundle"), { recursive: true });
@@ -349,7 +352,7 @@ function writeManagedInstall(root, version) {
 const noResolve = () => { throw new Error("No exports main defined"); };
 
 test("#350 release root itself is the package root (package.json + bin.pi)", () => {
-  const root = mkdtempSync(join(tmpdir(), "orch350-relroot-"));
+  const root = tmpRoot("orch350-relroot-");
   try {
     const installRoot = writeManagedInstall(root, "1.9.1");
     const releaseRoot = join(installRoot, "releases", "1.9.1");
@@ -363,7 +366,7 @@ test("#350 release root itself is the package root (package.json + bin.pi)", () 
 });
 
 test("#350 managed release lockfile root resolves node_modules package at current version", () => {
-  const root = mkdtempSync(join(tmpdir(), "orch350-lockroot-"));
+  const root = tmpRoot("orch350-lockroot-");
   try {
     const installRoot = writeManagedInstall(root, "1.10.0");
     const releaseRoot = join(installRoot, "releases", "1.10.0");
@@ -376,7 +379,7 @@ test("#350 managed release lockfile root resolves node_modules package at curren
 });
 
 test("#350 resolves a real pnpm symlink into the .pnpm store (no flat bridge needed)", () => {
-  const root = mkdtempSync(join(tmpdir(), "orch350-pnpm-"));
+  const root = tmpRoot("orch350-pnpm-");
   try {
     const storePkg = join(root, "node_modules", ".pnpm", "@earendil-works+pi-coding-agent@1.9.1_ws@8.23.2", "node_modules", "@earendil-works", "pi-coding-agent");
     writePiPackage(storePkg, { version: "1.9.1" });
@@ -390,7 +393,7 @@ test("#350 resolves a real pnpm symlink into the .pnpm store (no flat bridge nee
 });
 
 test("#350 finds the package in the .pnpm store when the flat bridge is absent", () => {
-  const root = mkdtempSync(join(tmpdir(), "orch350-pnpmstore-"));
+  const root = tmpRoot("orch350-pnpmstore-");
   try {
     const storePkg = join(root, "node_modules", ".pnpm", "@earendil-works+pi-coding-agent@1.10.0", "node_modules", "@earendil-works", "pi-coding-agent");
     writePiPackage(storePkg, { version: "1.10.0" });
@@ -400,7 +403,7 @@ test("#350 finds the package in the .pnpm store when the flat bridge is absent",
 });
 
 test("#350 missing bin.pi entrypoint file fails closed with evidence, never a directory", () => {
-  const root = mkdtempSync(join(tmpdir(), "orch350-noentry-"));
+  const root = tmpRoot("orch350-noentry-");
   try {
     const installRoot = writeManagedInstall(root, "1.9.1");
     writePiPackage(join(installRoot, "releases", "1.9.1"), { version: "1.9.1", cliFile: false });
@@ -412,7 +415,7 @@ test("#350 missing bin.pi entrypoint file fails closed with evidence, never a di
 });
 
 test("#350 bin.pi pointing at a directory fails closed (entrypoint must be a file)", () => {
-  const root = mkdtempSync(join(tmpdir(), "orch350-direntry-"));
+  const root = tmpRoot("orch350-direntry-");
   try {
     const installRoot = writeManagedInstall(root, "1.9.1");
     const releaseRoot = join(installRoot, "releases", "1.9.1");
@@ -425,7 +428,7 @@ test("#350 bin.pi pointing at a directory fails closed (entrypoint must be a fil
 });
 
 test("#350 string-valued bin without a bin.pi declaration fails closed (not a pi CLI)", () => {
-  const root = mkdtempSync(join(tmpdir(), "orch350-stringbin-"));
+  const root = tmpRoot("orch350-stringbin-");
   try {
     const installRoot = writeManagedInstall(root, "1.9.1");
     const releaseRoot = join(installRoot, "releases", "1.9.1");
@@ -438,7 +441,7 @@ test("#350 string-valued bin without a bin.pi declaration fails closed (not a pi
 });
 
 test("#350 wrong-version managed package is never substituted for the current release", () => {
-  const root = mkdtempSync(join(tmpdir(), "orch350-wrongver-"));
+  const root = tmpRoot("orch350-wrongver-");
   try {
     const installRoot = writeManagedInstall(root, "1.10.0");
     writePiPackage(join(installRoot, "releases", "1.10.0"), { version: "1.9.1" });
@@ -450,7 +453,7 @@ test("#350 wrong-version managed package is never substituted for the current re
 });
 
 test("#350 two distinct validated packages at the current version are ambiguous and fail closed", () => {
-  const root = mkdtempSync(join(tmpdir(), "orch350-ambig-"));
+  const root = tmpRoot("orch350-ambig-");
   try {
     const installRoot = writeManagedInstall(root, "1.10.0");
     writePiPackage(join(installRoot, "releases", "1.10.0"), { version: "1.10.0" });
@@ -463,7 +466,7 @@ test("#350 two distinct validated packages at the current version are ambiguous 
 });
 
 test("#350 stale loaded runtime (argv release pruned) surfaces BLOCKED with restart instruction", () => {
-  const root = mkdtempSync(join(tmpdir(), "orch350-stale-"));
+  const root = tmpRoot("orch350-stale-");
   try {
     const installRoot = writeManagedInstall(root, "1.8.0");
     const resolved = resolveManagedPiRuntime({ env: { PI_MANAGED_INSTALL_ROOT: installRoot }, argv: ["node", STALE_ENTRYPOINT], startDir: root });
@@ -472,7 +475,7 @@ test("#350 stale loaded runtime (argv release pruned) surfaces BLOCKED with rest
 });
 
 test("#350 loaded argv runtime is validated against the managed current version", () => {
-  const root = mkdtempSync(join(tmpdir(), "orch350-argvver-"));
+  const root = tmpRoot("orch350-argvver-");
   try {
     const installRoot = writeManagedInstall(root, "1.10.0");
     const pkgRoot = join(installRoot, "releases", "1.9.1", "node_modules", "@earendil-works", "pi-coding-agent");
@@ -486,7 +489,7 @@ test("#350 loaded argv runtime is validated against the managed current version"
 });
 
 test("#350 loaded argv runtime from a differently named release fails closed even when its manifest version is current", () => {
-  const root = mkdtempSync(join(tmpdir(), "orch350-release-mismatch-"));
+  const root = tmpRoot("orch350-release-mismatch-");
   try {
     const installRoot = writeManagedInstall(root, "1.9.1");
     const pkgRoot = join(installRoot, "releases", "1.8.0", "node_modules", "@earendil-works", "pi-coding-agent");
@@ -500,7 +503,7 @@ test("#350 loaded argv runtime from a differently named release fails closed eve
 });
 
 test("#350 loaded argv runtime outside the install root without a manifest fails closed", () => {
-  const root = mkdtempSync(join(tmpdir(), "orch350-argvoutside-"));
+  const root = tmpRoot("orch350-argvoutside-");
   try {
     const installRoot = writeManagedInstall(root, "1.9.1");
     const loaded = join(root, "elsewhere", "releases", "1.9.1", "cli.js");
@@ -515,7 +518,7 @@ test("#350 loaded argv runtime outside the install root without a manifest fails
 });
 
 test("#350 import.meta.resolve fallback is reachable when managed sources are absent", () => {
-  const root = mkdtempSync(join(tmpdir(), "orch350-resolvefallback-"));
+  const root = tmpRoot("orch350-resolvefallback-");
   try {
     const installRoot = writeManagedInstall(root, "1.9.1");
     const pkgRoot = join(root, "resolved-pkg");
@@ -532,7 +535,7 @@ test("#350 import.meta.resolve fallback is reachable when managed sources are ab
 });
 
 test("#350 a wrong-version candidate blocks even when another candidate is valid", () => {
-  const root = mkdtempSync(join(tmpdir(), "orch350-validpluswrong-"));
+  const root = tmpRoot("orch350-validpluswrong-");
   try {
     const installRoot = writeManagedInstall(root, "1.9.1");
     const releaseRoot = join(installRoot, "releases", "1.9.1");
@@ -547,7 +550,7 @@ test("#350 a wrong-version candidate blocks even when another candidate is valid
 });
 
 test("#350 regression: one valid candidate does not override a blocking wrong-version candidate", () => {
-  const root = mkdtempSync(join(tmpdir(), "orch350-validpluswrong-regression-"));
+  const root = tmpRoot("orch350-validpluswrong-regression-");
   try {
     const installRoot = writeManagedInstall(root, "1.9.1");
     writePiPackage(join(installRoot, "releases", "1.9.1"), { version: "1.8.0" });
@@ -561,7 +564,7 @@ test("#350 regression: one valid candidate does not override a blocking wrong-ve
 });
 
 test("#350 wrong-version pnpm store candidate is blocking evidence, not silently skipped", () => {
-  const root = mkdtempSync(join(tmpdir(), "orch350-storewrong-"));
+  const root = tmpRoot("orch350-storewrong-");
   try {
     const installRoot = writeManagedInstall(root, "1.9.1");
     writePiPackage(join(root, "node_modules", "@earendil-works", "pi-coding-agent"), { version: "1.9.1" });
@@ -575,7 +578,7 @@ test("#350 wrong-version pnpm store candidate is blocking evidence, not silently
 });
 
 test("#350 relative startDir walks absolute ancestors", () => {
-  const root = mkdtempSync(join(tmpdir(), "orch350-relstart-"));
+  const root = tmpRoot("orch350-relstart-");
   const previousCwd = process.cwd();
   try {
     const pkgRoot = join(root, "node_modules", "@earendil-works", "pi-coding-agent");
@@ -624,7 +627,7 @@ test("#350 pi list local source after an incomplete npm entry is not its path", 
 });
 
 test("#350 loaded argv runtime without a managed current-version fails closed", () => {
-  const root = mkdtempSync(join(tmpdir(), "orch350-argvnocur-"));
+  const root = tmpRoot("orch350-argvnocur-");
   try {
     const installRoot = join(root, "install");
     const pkgRoot = join(installRoot, "releases", "1.9.1");
@@ -638,7 +641,7 @@ test("#350 loaded argv runtime without a managed current-version fails closed", 
 });
 
 test("#350 argv walk-up continues past an enclosing non-Pi manifest to the Pi root", () => {
-  const root = mkdtempSync(join(tmpdir(), "orch350-argvenclosing-"));
+  const root = tmpRoot("orch350-argvenclosing-");
   try {
     const installRoot = writeManagedInstall(root, "1.9.1");
     const releaseRoot = join(installRoot, "releases", "1.9.1");
@@ -654,7 +657,7 @@ test("#350 argv walk-up continues past an enclosing non-Pi manifest to the Pi ro
 });
 
 test("#350 startDir resolution without a managed current-version is unverified and fails closed", () => {
-  const root = mkdtempSync(join(tmpdir(), "orch350-unverified-"));
+  const root = tmpRoot("orch350-unverified-");
   try {
     const storePkg = join(root, "node_modules", ".pnpm", "@earendil-works+pi-coding-agent@1.10.0", "node_modules", "@earendil-works", "pi-coding-agent");
     writePiPackage(storePkg, { version: "1.10.0" });
@@ -666,7 +669,7 @@ test("#350 startDir resolution without a managed current-version is unverified a
 });
 
 test("#350 rejected resolved fallback retains wrong-version evidence", () => {
-  const root = mkdtempSync(join(tmpdir(), "orch350-resolvewrong-"));
+  const root = tmpRoot("orch350-resolvewrong-");
   try {
     const installRoot = writeManagedInstall(root, "1.9.1");
     const pkgRoot = join(root, "resolved-pkg");
