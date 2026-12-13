@@ -14,7 +14,7 @@ import { accessSync, appendFileSync, constants, existsSync, linkSync, mkdirSync,
 import { delimiter, basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { withLock } from "./lock.mjs";
-import { buildReviewScope, verifyFindings } from "./review-contract.mjs";
+import { buildReviewScope, changedPaths as reviewChangedPaths, verifyFindings } from "./review-contract.mjs";
 import { canonicalPath, parseWorktreeEntries } from "../../../scripts/worktree-factory.mjs";
 import { createPewRunReader } from "./pew-run-reader.mjs";
 
@@ -262,6 +262,7 @@ function normalizeOverride(raw, expected) {
   if (!Number.isFinite(expiresMs)) return null;
   if (isPresent(raw.task) && raw.task !== expected.task) return null;
   if (isPresent(raw.run) && raw.run !== expected.run) return null;
+  if (isPresent(raw.candidate) && raw.candidate !== expected.candidate) return null;
   if (!isPresent(raw.overrideId)) return null;
   return {
     overrideId: String(raw.overrideId),
@@ -271,6 +272,7 @@ function normalizeOverride(raw, expected) {
     expiresMs,
     task: expected.task,
     run: expected.run ?? null,
+    candidate: expected.candidate ?? null,
   };
 }
 
@@ -281,6 +283,7 @@ function overrideRecord(normalized, nowIso) {
     scope: normalized.scope,
     task: normalized.task,
     run: normalized.run,
+    candidate: normalized.candidate,
     expires_at: normalized.expires_at,
     consumedAt: nowIso,
   };
@@ -401,8 +404,9 @@ function sameFindings(left, right) {
   return JSON.stringify(normalize(left)) === JSON.stringify(normalize(right));
 }
 
-function gitCandidateReview(candidate, fileHashes, deletedFiles = []) {
-  const repo = spawnSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" });
+//NOTE (D1, #353 consultation): coverage is measured against the candidate commit's parent(s) by design — the E8 evidence contract attests the exact candidate commit, mirroring review-contract.mjs changedPaths/scope_digest. A mutable dev merge-base would be non-reproducible at replay and would reject valid per-commit GGA receipts. Branch-vs-dev completeness on multi-commit branches is a merge-gate property (pinned base + per-commit attestation chain), not a mailbox READY property.
+function gitCandidateReview(candidate, fileHashes, deletedFiles = [], startCwd = null) {
+  const repo = spawnSync("git", ["rev-parse", "--show-toplevel"], { cwd: startCwd ?? undefined, encoding: "utf8" });
   if (repo.status !== 0) return null;
   const root = repo.stdout.trim();
   const resolved = spawnSync("git", ["rev-parse", "--verify", `${candidate}^{commit}`], { cwd: root, encoding: "utf8" });
@@ -414,16 +418,8 @@ function gitCandidateReview(candidate, fileHashes, deletedFiles = []) {
   const parents = spawnSync("git", ["rev-list", "--parents", "-n", "1", commit], { cwd: root, encoding: "utf8" });
   if (parents.status !== 0) return { status: "blocked", reason: "candidate parent inventory is unavailable" };
   const parentIds = parents.stdout.trim().split(/\s+/).slice(1);
-  const changedCommands = parentIds.length
-    ? parentIds.map((parent) => ["diff", "--name-only", "-z", parent, commit])
-    : [["diff-tree", "--root", "--no-commit-id", "--name-only", "-z", "-r", commit]];
-  const changedPaths = [];
-  for (const args of changedCommands) {
-    const changed = spawnSync("git", args, { cwd: root, encoding: "utf8", maxBuffer: GIT_MAX_BUFFER });
-    if (changed.status !== 0) return { status: "blocked", reason: "candidate changed-file inventory is unavailable" };
-    changedPaths.push(...changed.stdout.split("\0").filter(Boolean));
-  }
-  const uniqueChangedPaths = [...new Set(changedPaths)].sort();
+  const uniqueChangedPaths = reviewChangedPaths(root, commit);
+  if (uniqueChangedPaths === null) return { status: "blocked", reason: "candidate changed-file inventory is unavailable" };
   const normalizedDeleted = normalizeDeletedFiles(deletedFiles);
   const reviewedPaths = [...Object.keys(fileHashes), ...normalizedDeleted.map((item) => item.path)].sort();
   if (JSON.stringify(uniqueChangedPaths) !== JSON.stringify(reviewedPaths)) {
@@ -475,8 +471,8 @@ function gitCandidateReview(candidate, fileHashes, deletedFiles = []) {
   }
 }
 
-function verifyReviewContract(candidate, review) {
-  const repo = spawnSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" });
+function verifyReviewContract(candidate, review, startCwd = null) {
+  const repo = spawnSync("git", ["rev-parse", "--show-toplevel"], { cwd: startCwd ?? undefined, encoding: "utf8" });
   if (repo.status !== 0) {
     return { status: "unverified", reason: "candidate repository is unavailable for review scope verification" };
   }
@@ -528,8 +524,11 @@ export function resolvePinnedVerifierCommands(env = process.env) {
   });
 }
 
-function verifyExternalEvidence(binding, verifierCommands) {
-  const repo = spawnSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" });
+function verifyExternalEvidence(binding, verifierCommands, worktreePath = null) {
+  // Verify in the bound task worktree when one is supplied: HEAD/clean
+  // checks and the provider run target that checkout, not the process
+  // cwd (which for a master-side replay is the master worktree).
+  const repo = spawnSync("git", ["rev-parse", "--show-toplevel"], { cwd: worktreePath ?? undefined, encoding: "utf8" });
   if (repo.status !== 0) return { status: "unverified", reason: "candidate repository is unavailable for provider verification" };
   const root = repo.stdout.trim();
   const head = spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" });
@@ -541,7 +540,7 @@ function verifyExternalEvidence(binding, verifierCommands) {
     return { status: "unverified", reason: "the provider requires a clean worktree for immutable candidate verification" };
   }
   const provider = binding.review.provider;
-  const candidateEvidence = gitCandidateReview(binding.candidate, binding.review.file_hashes, binding.review.deleted_files);
+  const candidateEvidence = gitCandidateReview(binding.candidate, binding.review.file_hashes, binding.review.deleted_files, root);
   if (!candidateEvidence || candidateEvidence.status !== "verified"
     || candidateEvidence.configDigest !== binding.review.config_digest
     || !sameFileHashes(candidateEvidence.fileHashes, binding.review.file_hashes)
@@ -601,7 +600,7 @@ function verifyExternalEvidence(binding, verifierCommands) {
     || !sameDeletedFiles(providerReceipt.deleted_files, binding.review.deleted_files)) {
     return { status: "unverified", reason: "provider receipt does not match the claimed candidate-bound review" };
   }
-  const contract = verifyReviewContract(binding.candidate, binding.review);
+  const contract = verifyReviewContract(binding.candidate, binding.review, root);
   if (contract.status !== "verified") return contract;
 
   if (!verifierCommands?.engram) {
@@ -637,19 +636,19 @@ function verifyExternalEvidence(binding, verifierCommands) {
   }
 }
 
-function verifyProviderEvidence(binding, providerVerifier) {
+function verifyProviderEvidence(binding, providerVerifier, worktreePath = null) {
   if (typeof providerVerifier !== "function") {
     return { status: "unverified", reason: "provider verification requires a supervisor-configured verifier" };
   }
   try {
-    const result = providerVerifier({ binding });
+    const result = providerVerifier({ binding, worktreePath });
     return result ?? { status: "unverified", reason: "provider verification returned no result" };
   } catch {
     return { status: "unverified", reason: "provider verification failed" };
   }
 }
 
-function validateStoredReviewEvidence(dir, binding, result) {
+function validateStoredReviewEvidence(dir, binding, result, worktreePath = null) {
   if (result.status !== "verified") return result;
   try {
     const content = readEvidence(dir, binding.review.ref);
@@ -701,7 +700,7 @@ function validateStoredReviewEvidence(dir, binding, result) {
       || reviewerReport.scope_digest !== review.scope_digest) {
       return { status: "blocked", reason: "reviewer report does not match the candidate-bound review identity" };
     }
-    const candidateReview = gitCandidateReview(review.candidate, review.file_hashes, review.deleted_files);
+    const candidateReview = gitCandidateReview(review.candidate, review.file_hashes, review.deleted_files, worktreePath);
     if (!candidateReview) return { status: "blocked", reason: "review candidate is not an immutable Git commit" };
     if (candidateReview.status === "blocked") return candidateReview;
     if (!sameFileHashes(candidateReview.fileHashes, review.file_hashes)
@@ -709,7 +708,7 @@ function validateStoredReviewEvidence(dir, binding, result) {
       || candidateReview.configDigest !== review.config_digest) {
       return { status: "blocked", reason: "review evidence hashes or configuration digest do not match the candidate" };
     }
-    const contract = verifyReviewContract(review.candidate, review);
+    const contract = verifyReviewContract(review.candidate, review, worktreePath);
     if (contract.status !== "verified") return contract;
     const memory = binding.memory;
     const receipt = JSON.parse(readEvidence(dir, memory.receipt));
@@ -999,7 +998,8 @@ function scanSiblings({ task, dir, file, reader, effectiveClaimed, claimedRecord
         if (!canSupersede(reader, sibBound, claimedRecord)) {
           throw new Error(`second active execution for task ${task}: bound in another mailbox run to PEW run ${sibBound.runId}, claimed ${effectiveClaimed}`);
         }
-        const candidateStamp = successorBinding(claimedRecord, sibBound);
+        assertTypedPewBudget(claimedRecord);
+        const candidateStamp = successorBinding(claimedRecord, sibBound, normalizeIdentity(sib.identity)?.session ?? null);
         assertWorktreeFreeForTask(dir, task, candidateStamp, reader);
         siblingStamp ??= candidateStamp;
         continue;
@@ -1285,6 +1285,7 @@ function enforceInteractionAdmission({ prev, opts, reader, dir, file }) {
       }
     }
     else if (canSupersede(reader, bound, claimedRecord)) {
+      assertTypedPewBudget(claimedRecord);
       stamp = successorBinding(claimedRecord, bound, normalizeIdentity(prev.identity)?.session ?? null);
       assertWorktreeFreeForTask(dir, opts.task, stamp, reader);
     }
@@ -1332,14 +1333,19 @@ function enforceInteractionAdmission({ prev, opts, reader, dir, file }) {
     ? resolveDeferredRolePin(effectiveBinding, claimedRecord, interactionSession)
     : effectiveBinding;
   if (claimedRecord && resolvedBinding) {
-    assertE3Join({ record: claimedRecord, binding: resolvedBinding, session: opts.session ?? null, task: opts.task });
+    // Master ask/reply interactions carry no worker session: the E3
+    // role/agent pin join applies only to a supplied reporter session.
+    // Without one, keep the journal graph check and skip the pin join so
+    // an ordinary master reply to a pinned task is not refused.
+    if (opts.session) assertE3Join({ record: claimedRecord, binding: resolvedBinding, session: opts.session, task: opts.task });
+    else assertAgentGraph(claimedRecord);
   }
   return resolvedBinding !== effectiveBinding ? resolvedBinding : stamp ?? siblingStamp;
 }
 
 // Runs inside the task lock before persist; throws (record untouched) on any
 // E1/E2/E4 violation. Returns the pew_binding to stamp, or the previous one.
-function enforceAdmission({ prev, opts, candidate, reader, dir, file, terminal }) {
+function enforceAdmission({ prev, opts, candidate, reader, dir, file, terminal, terminalJournal = "required" }) {
   const bound = prev.pew_binding && typeof prev.pew_binding === "object" ? prev.pew_binding : null;
   const active = ACTIVE_STATES.has(prev.state);
   const claimed = claimedRunIdOf(opts);
@@ -1378,6 +1384,7 @@ function enforceAdmission({ prev, opts, candidate, reader, dir, file, terminal }
         assertWorktreeFreeForTask(dir, opts.task, stamp, reader);
       }
     } else if (canSupersede(reader, bound, claimedRecord)) {
+      assertTypedPewBudget(claimedRecord);
       stamp = successorBinding(claimedRecord, bound, normalizeIdentity(prev.identity)?.session ?? null);
       assertWorktreeFreeForTask(dir, opts.task, stamp, reader);
     } else {
@@ -1417,20 +1424,15 @@ function enforceAdmission({ prev, opts, candidate, reader, dir, file, terminal }
     throw new Error(`second active execution for task ${opts.task}: session ${supplied.session} conflicts with bound identity session ${previousIdentity.session}`);
   }
   const effectiveClaimed = claimed ?? stamp?.runId ?? bound?.runId ?? null;
-  if (stamp) {
-    // A bound stamp short-circuits the sibling scan below; CLOSED in a
-    // sibling run is irreversible and must still refuse here.
-    for (const sibling of siblingTaskEntries(dir, file)) {
-      if (sibling.entry.task === opts.task && sibling.entry.state === "CLOSED") {
-        throw new Error(`task ${opts.task} is CLOSED in another mailbox run; CLOSED is irreversible and cannot be bound or reported again`);
-      }
-    }
-  } else {
-    stamp = scanSiblings({
-      task: opts.task, dir, file, reader, effectiveClaimed, claimedRecord,
-      localBound: bound, suppliedSession: supplied?.session ?? null,
-    });
-  }
+  // The sibling scan runs even when this run already produced a stamp:
+  // a bound holder here must still refuse a second active binding in a
+  // sibling run (scanSiblings itself throws on a CLOSED sibling, and
+  // exempts this run only when the local binding is the holder).
+  const siblingStamp = scanSiblings({
+    task: opts.task, dir, file, reader, effectiveClaimed, claimedRecord,
+    localBound: bound, suppliedSession: supplied?.session ?? null,
+  });
+  stamp ??= siblingStamp;
   // First claim on an unbound task stamps its journal-identified binding
   // and passes the cross-task worktree check, instead of persisting an
   // unowned claim another task (or another run for the same task) could
@@ -1514,7 +1516,7 @@ function enforceAdmission({ prev, opts, candidate, reader, dir, file, terminal }
       }
       const boundSuccessor = Boolean(bound && claimed === bound.runId && predecessorRunId && predecessorRunId !== bound.runId);
       const successorContinuing = Boolean(boundSuccessor && boundRole && reporterRoles[0] === boundRole && roleForState);
-      // Direct successor report (claimed run != bound run): distinctness
+      // Direct successor report (claimed run differs from bound run): distinctness
       // is against the predecessor's persisted role. The deferred pin
       // above already resolved the successor binding to the reporter's
       // own role, so comparing against boundRole there would refuse
@@ -1553,11 +1555,27 @@ function enforceAdmission({ prev, opts, candidate, reader, dir, file, terminal }
     }
   }
   // No-session bypass: with no pinned role assertE3Join cannot refuse
-  // on role grounds, so a state-changing same-run terminal report with
-  // evidence and no reporter session is refused here fail-closed; a
-  // distinct successor must be verified through its reporter session.
-  if (claimedRecord && resolvedEffective && terminalEvidence && !supplied?.session && bound && prev.state !== opts.state && !resolvedEffective.expectedRole) {
+  // on role grounds, so any bound-run terminal report with evidence
+  // (state-changing or same-state) and no reporter session is refused
+  // here fail-closed; a distinct successor must be verified through its
+  // reporter session. With a pinned role assertE3Join below owns it.
+  if (claimedRecord && resolvedEffective && terminalEvidence && !supplied?.session && bound && !resolvedEffective.expectedRole) {
     throw new Error(`self-review refused for task ${opts.task}: terminal evidence reporter session is missing in PEW run ${claimedRecord.id}, with no pinned role stamp to verify; a distinct reviewer/verifier run, agent and session are required (ORCH-03)`);
+  }
+  // D2 (#353): a transition into READY requires a journal-verified claim
+  // joined to the reporter (session matched to a journal agent) or a
+  // pinned role/agent binding; a bare run id with neither is not joined.
+  // Non-terminal states keep the legacy unbound path, CLOSED is the
+  // master's post-decision act (supervision.md) and stays ungated here,
+  // and same-state READY replays are grandfathered. Supervisor-pinned
+  // (terminalJournal); legacy mode only at known callsites (CLI main).
+  if (terminalJournal === "required" && opts.state === "READY" && prev.state !== "READY" && prev.state !== "CLOSED") {
+    const joined = Boolean(claimedRecord && supplied?.session
+      && recordAgents(claimedRecord).some((agent) => agentSessionIdsOf(agent).includes(supplied.session)));
+    const pinned = Boolean(resolvedEffective?.expectedRole || resolvedEffective?.expectedAgentId);
+    if (!claimedRecord || (!joined && !pinned)) {
+      throw new Error(`terminal READY report for task ${opts.task} requires a PEW journal claim joined to the reporter session or a pinned role/agent binding; unbound READY is refused fail-closed (#353 D2)`);
+    }
   }
   if (claimedRecord && (resolvedEffective || terminal)) {
     assertE3Join({ record: claimedRecord, binding: e3Binding, session: supplied?.session ?? null, task: opts.task });
@@ -1778,8 +1796,11 @@ function bindTaskWithSupervisor(opts, reader) {
     persistEntry(dir, file, entry, { ...entry });
   });
   const admissionRoot = siblingScanRoot(dir);
-  if (admissionRoot) withLock(join(admissionRoot, ".admission.lock"), runLocked);
-  else runLocked();
+  // Bare run dirs (no sibling root) still serialize admission on a
+  // dir-local lock: per-file locks alone let concurrent different-task
+  // binds both pass the worktree scan, and concurrent one-shot override
+  // consumption race. Lock order stays admission -> file.
+  withLock(join(admissionRoot ?? dir, ".admission.lock"), runLocked);
   if (!opts.silent) process.stdout.write(alreadyBound
     ? `${entry.task} BOUND (already bound, journal revalidated) pew=${entry.pew_binding.runId} -> ${file}\n`
     : `${entry.task} BOUND pew=${entry.pew_binding.runId} -> ${file}\n`);
@@ -1789,13 +1810,13 @@ function bindTaskWithSupervisor(opts, reader) {
 // Supervisor-only: the verifier argument must come from a mailbox supervisor
 // (createMailboxSupervisor), never from a report caller. With requireProvider
 // and no supervisor verifier the chain fails closed instead of reading env.
-export function verifyBindingChain(dir, binding, expected, providerVerifier, { requireProvider = false } = {}) {
+export function verifyBindingChain(dir, binding, expected, providerVerifier, { requireProvider = false, worktreePath = null } = {}) {
   if (!binding) return { status: "blocked", reason: "evidence binding is unavailable" };
   const shape = validateEvidenceBinding(binding, expected);
   if (shape.status !== "verified") return shape;
-  const stored = validateStoredReviewEvidence(dir, binding, shape);
+  const stored = validateStoredReviewEvidence(dir, binding, shape, worktreePath);
   if (stored.status !== "verified" || !requireProvider) return stored;
-  const provider = verifyProviderEvidence(binding, providerVerifier);
+  const provider = verifyProviderEvidence(binding, providerVerifier, worktreePath);
   // `source` marks the layer that produced the result so the E9 override
   // in reportWithSupervisor can waive only a provider-layer unverified.
   return { ...provider, source: "provider" };
@@ -1804,14 +1825,18 @@ export function verifyBindingChain(dir, binding, expected, providerVerifier, { r
 function replayTerminalEvidence(dir, prev, expected, providerVerifier, requireProvider = false) {
   if (!["READY", "CLOSED"].includes(prev.state)) return null;
   if (!prev.evidence_binding) return { status: "blocked", reason: "terminal reports must retain a candidate-bound evidence binding" };
-  const result = verifyBindingChain(dir, prev.evidence_binding, expected, providerVerifier, { requireProvider });
+  const result = verifyBindingChain(dir, prev.evidence_binding, expected, providerVerifier, { requireProvider, worktreePath: prev.pew_binding?.worktreePath ?? null });
   // Replay-safe delivery (E9): a terminal state accepted under a consumed
   // override replays as verified when the only failure left is the same
   // provider-layer unverified the override waived. The consumed override
   // is on the persisted record; nothing new is waived here.
   if (result?.status === "unverified" && result.source === "provider") {
     const consumed = Array.isArray(prev.overrides) ? prev.overrides : [];
-    const waived = consumed.find((item) => item?.scope === "provider_unverified" && item?.overrideId);
+    // Scope-match the consumed override to this binding: successor records
+    // retain predecessor overrides, so task/run/candidate must all match
+    // the replayed binding or the waiver does not carry over.
+    const waived = consumed.find((item) => item?.scope === "provider_unverified" && item?.overrideId
+      && item?.task === expected.task && item?.run === expected.run && item?.candidate === expected.candidate);
     if (waived) return { status: "verified", reason: `provider verification waived by consumed bounded override ${waived.overrideId} (replay)` };
   }
   return result;
@@ -1822,9 +1847,12 @@ function replayTerminalEvidence(dir, prev, expected, providerVerifier, requirePr
 // or a test harness acting as supervisor). Commands supplied here are still
 // normalized to pinned absolute paths; a custom verifier function is recorded
 // with null pinned commands so the persisted record stays honest.
-export function createMailboxSupervisor({ verifierCommands, providerVerifier, pewRunReader, pewScanRoots } = {}) {
+export function createMailboxSupervisor({ verifierCommands, providerVerifier, pewRunReader, pewScanRoots, terminalJournal = "required" } = {}) {
   if (providerVerifier !== undefined && typeof providerVerifier !== "function") {
     throw new Error("supervisor providerVerifier must be a function");
+  }
+  if (terminalJournal !== "required" && terminalJournal !== "legacy") {
+    throw new Error("supervisor terminalJournal must be required or legacy");
   }
   if (pewRunReader !== undefined && typeof pewRunReader !== "function") {
     throw new Error("supervisor pewRunReader must be a function");
@@ -1842,11 +1870,11 @@ export function createMailboxSupervisor({ verifierCommands, providerVerifier, pe
       ? { gga: null, gentle: null, engram: null }
       : resolvePinnedVerifierCommands(process.env));
   const supervisorVerifier = providerVerifier
-    ?? (({ binding }) => verifyExternalEvidence(binding, pinned));
+    ?? (({ binding, worktreePath }) => verifyExternalEvidence(binding, pinned, worktreePath));
   return Object.freeze({
     verifierCommands: pinned,
     pewRunReader: pinnedPewReader,
-    report: (opts) => reportWithSupervisor(opts, supervisorVerifier, pinned, pinnedPewReader),
+    report: (opts) => reportWithSupervisor(opts, supervisorVerifier, pinned, pinnedPewReader, terminalJournal),
     bindTask: (opts) => bindTaskWithSupervisor(opts, pinnedPewReader),
     ask: (opts) => askWithSupervisor(opts, pinnedPewReader),
     reply: (opts) => replyWithSupervisor(opts, pinnedPewReader),
@@ -2220,7 +2248,7 @@ export function notifyAgent(agent, message, { nonBlocking = true, sender = curre
   }
 }
 
-function reportWithSupervisor(opts, supervisorVerifier, providerVerification, pewReader = createPewRunReader()) {
+function reportWithSupervisor(opts, supervisorVerifier, providerVerification, pewReader = createPewRunReader(), terminalJournal = "required") {
   if (opts && typeof opts === "object" && (opts.pewRunReader !== undefined || opts.pewScanRoots !== undefined)) {
     throw new Error("pewRunReader is supervisor-only: construct a mailbox supervisor (createMailboxSupervisor) instead of injecting a PEW reader per report (ORCH-05 E2, invariant 12)");
   }
@@ -2328,7 +2356,7 @@ function reportWithSupervisor(opts, supervisorVerifier, providerVerification, pe
       if (prev.pew_binding?.runId && claimedRunIdOf(opts) !== prev.pew_binding.runId) {
         throw new Error(`task ${opts.task} is bound to PEW run ${prev.pew_binding.runId}; report must claim pew_run_id`);
       }
-      enforceAdmission({ prev, opts, candidate: terminalState ? candidate : null, reader: pewReader, dir, file, terminal: terminalState });
+      enforceAdmission({ prev, opts, candidate: terminalState ? candidate : null, reader: pewReader, dir, file, terminal: terminalState, terminalJournal });
       if (prev.state === "CLOSED") {
         const replayResult = requiresTerminalEvidence
           ? replayTerminalEvidence(dir, prev, { task: opts.task, run: prev.run ?? run, candidate: prev.candidate ?? candidate }, supervisorVerifier, true)
@@ -2397,13 +2425,13 @@ function reportWithSupervisor(opts, supervisorVerifier, providerVerification, pe
     // admission-checked: an active progress report that omits candidate
     // inherits the previous one for the record, and a stale inherited
     // candidate must not block progress after the worktree advances.
-    const admissionBinding = enforceAdmission({ prev, opts, candidate: terminalState || isPresent(opts.candidate) ? candidate : null, reader: pewReader, dir, file, terminal: terminalState });
+    const admissionBinding = enforceAdmission({ prev, opts, candidate: terminalState || isPresent(opts.candidate) ? candidate : null, reader: pewReader, dir, file, terminal: terminalState, terminalJournal });
     const evidenceRequired = requiresTerminalEvidence || isPresent(candidate) || Boolean(requestedBinding);
     const evidenceBinding = requestedBinding ?? (evidenceRequired ? { task: opts.task, run, candidate } : null);
     const terminalEvidenceMissing = requiresTerminalEvidence && (!isPresent(candidate) || !suppliedBinding);
     let bindingResult = terminalEvidenceMissing
       ? { status: "blocked", reason: "terminal reports must supply a candidate and fresh evidence binding" }
-      : verifyBindingChain(dir, evidenceBinding, { task: opts.task, run, candidate }, supervisorVerifier, { requireProvider: terminalState });
+      : verifyBindingChain(dir, evidenceBinding, { task: opts.task, run, candidate }, supervisorVerifier, { requireProvider: terminalState, worktreePath: admissionBinding?.worktreePath ?? null });
     // E9 bounded override (see OVERRIDE_WAIVABLE_SCOPES): waives ONLY a
     // provider-layer unverified result. Blocked results (identity,
     // allowlist, stored-layer) are never waivable; failing checks still
@@ -2412,7 +2440,7 @@ function reportWithSupervisor(opts, supervisorVerifier, providerVerification, pe
     // the one-shot override.
     let consumedOverride = null;
     if (terminalState && bindingResult?.status === "unverified" && bindingResult.source === "provider") {
-      const normalized = normalizeOverride(opts.override ?? null, { task: opts.task, run });
+      const normalized = normalizeOverride(opts.override ?? null, { task: opts.task, run, candidate });
       // One-shot is global per overrideId within this mailbox run dir:
       // the same ID consumed by any task entry in dir (or a sibling run
       // dir) cannot waive again. Fresh/successor attempts re-scan disk.
@@ -2427,8 +2455,25 @@ function reportWithSupervisor(opts, supervisorVerifier, providerVerification, pe
           if (other && other !== prev && Array.isArray(other.overrides)
             && other.overrides.some((entry) => entry?.overrideId === candidateOverrideId)) return true;
         }
-        return siblingTaskEntries(dir, file).some(({ entry }) => Array.isArray(entry?.overrides)
-          && entry.overrides.some((entryOverride) => entryOverride?.overrideId === candidateOverrideId));
+        // Sibling runs: scan every task file, not only this task's basename,
+        // so an ID consumed by a different task in another run still counts.
+        const parent = siblingScanRoot(dir);
+        if (!parent) return false;
+        let runNames = [];
+        try { runNames = readdirSync(parent, { withFileTypes: true }); } catch { return false; }
+        for (const runItem of runNames) {
+          if (!runItem.isDirectory() || runItem.name === basename(dir)) continue;
+          const runDir = join(parent, runItem.name);
+          let files = [];
+          try { files = readdirSync(runDir, { withFileTypes: true }); } catch { continue; }
+          for (const siblingFile of files) {
+            if (!siblingFile.isFile() || !siblingFile.name.endsWith(".json")) continue;
+            const entry = readEntry(join(runDir, siblingFile.name));
+            if (entry && Array.isArray(entry.overrides)
+              && entry.overrides.some((entryOverride) => entryOverride?.overrideId === candidateOverrideId)) return true;
+          }
+        }
+        return false;
       };
       const alreadyConsumed = Boolean(normalized && overrideIdConsumedElsewhere(normalized.overrideId));
       // Expiry is checked against the real clock only: opts.now is
@@ -2503,8 +2548,11 @@ function reportWithSupervisor(opts, supervisorVerifier, providerVerification, pe
     persistEntry(dir, file, entry, { ...entry });
   });
   const admissionRoot = siblingScanRoot(dir);
-  if (admissionRoot) withLock(join(admissionRoot, ".admission.lock"), runLocked);
-  else runLocked();
+  // Bare run dirs (no sibling root) still serialize admission on a
+  // dir-local lock: per-file locks alone let concurrent different-task
+  // binds both pass the worktree scan, and concurrent one-shot override
+  // consumption race. Lock order stays admission -> file.
+  withLock(join(admissionRoot ?? dir, ".admission.lock"), runLocked);
 
   const persisted = readEntry(file);
   if (persisted.message_id !== entry.message_id) entry = persisted;
@@ -2575,8 +2623,11 @@ function askWithSupervisor(opts, pewReader) {
     persistEntry(dir, file, entry, { event: "ask", task: opts.task, question: opts.question, timestamp: now });
   });
   const admissionRoot = siblingScanRoot(dir);
-  if (admissionRoot) withLock(join(admissionRoot, ".admission.lock"), runLocked);
-  else runLocked();
+  // Bare run dirs (no sibling root) still serialize admission on a
+  // dir-local lock: per-file locks alone let concurrent different-task
+  // binds both pass the worktree scan, and concurrent one-shot override
+  // consumption race. Lock order stays admission -> file.
+  withLock(join(admissionRoot ?? dir, ".admission.lock"), runLocked);
 
   notifyMaster(opts, `[ASK ${opts.task}] ${opts.question.slice(0, 160)} (question ${entry.pending_ask.message_id}; run ${entry.run ?? opts.run}: mailbox.mjs reply --task ${opts.task} --question-id ${entry.pending_ask.message_id} --answer <msg>)`);
   if (!opts.silent) {
@@ -2602,6 +2653,7 @@ function replyWithSupervisor(opts, pewReader) {
   const runLocked = () => withLock(file, () => {
     const prev = readEntry(file);
     assertTaskRecord(prev, opts.task);
+    if (prev.state === "CLOSED") throw new Error(`cannot reply on CLOSED task ${opts.task}`);
     if (prev.state === "FAILED") throw new Error(`cannot reply on FAILED task ${opts.task}; a new attempt requires a bindTask-bound PEW successor run`);
     // Analogous to ask: a reply advances the record to WORKING, so it passes
     // the same admission/sibling gate before any return or persist.
@@ -2647,8 +2699,11 @@ function replyWithSupervisor(opts, pewReader) {
     persistEntry(dir, file, entry, { event: "reply", task: opts.task, answer: opts.answer, timestamp: now });
   });
   const admissionRoot = siblingScanRoot(dir);
-  if (admissionRoot) withLock(join(admissionRoot, ".admission.lock"), runLocked);
-  else runLocked();
+  // Bare run dirs (no sibling root) still serialize admission on a
+  // dir-local lock: per-file locks alone let concurrent different-task
+  // binds both pass the worktree scan, and concurrent one-shot override
+  // consumption race. Lock order stays admission -> file.
+  withLock(join(admissionRoot ?? dir, ".admission.lock"), runLocked);
 
   if (workerAgent) {
     const msg = `[ANSWER from Master] ${opts.answer}`;
@@ -2882,7 +2937,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   // path; the pinned paths are recorded in the evidence binding so a master
   // supervisor can re-verify on replay. Removing reporter-launched terminal
   // CLI reports is deferred hardening, not this slice.
-  const supervisor = createMailboxSupervisor({ verifierCommands: resolvePinnedVerifierCommands(process.env) });
+  //NOTE: CLI main stays on the legacy unbound terminal path (#353 D2 sunset: manual CLI reporters have no PEW journal identity; the extension supervisor defaults to required). Remove once CLI terminal reports carry a journal claim.
+  const supervisor = createMailboxSupervisor({ verifierCommands: resolvePinnedVerifierCommands(process.env), terminalJournal: "legacy" });
   try {
     if (cmd === "report") supervisor.report(parse(rest));
     else if (cmd === "bind") supervisor.bindTask(parse(rest));

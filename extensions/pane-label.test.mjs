@@ -42,7 +42,22 @@ const recorder = (result = { status: 0, stdout: "", stderr: "" }) => {
 
 // Drives the real orch_report tool in a throwaway orchestration directory with
 // injected Herdr process dependencies, so no live pane is ever renamed.
-const orchestrate = (t, { run = recorder().run, warn = () => {} } = {}) => {
+//NOTE: D2 (#353) stub journal for the READY downgrade probe: completed
+//reviewer run whose sole agent carries the reporter session.
+const PEW_RUN = "run-pew-reviewer";
+const PEW_SESSION = "sess-reviewer";
+const pewStubReader = ({ runId }) => runId === PEW_RUN ? {
+  id: PEW_RUN,
+  state: "completed",
+  parentRunId: "run-pew-parent",
+  budget: { tokens: { soft: 100000, hard: 200000 }, agentLaunches: { hard: 32 } },
+  budgetVersion: 1,
+  worktrees: [{ path: process.cwd(), branch: null }],
+  agents: [{ id: `${PEW_RUN}:1`, name: "reviewer", label: "reviewer", state: "completed", parentId: null, structuralPath: [], model: { provider: "p", model: "m", thinking: "high" }, requestedModel: null, sessionId: PEW_SESSION, sessionIds: [PEW_SESSION] }],
+  agentConfigurations: [{ label: "reviewer", settingsRole: "reviewer" }],
+} : null;
+
+const orchestrate = (t, { run = recorder().run, warn = () => {}, pewRunReader } = {}) => {
   cleanEnv(t);
   const root = mkdtempSync(join(tmpdir(), "orch-pane-label-"));
   const previousDir = process.env.ORCH_DIR;
@@ -53,7 +68,7 @@ const orchestrate = (t, { run = recorder().run, warn = () => {} } = {}) => {
     rmSync(root, { recursive: true, force: true });
   });
   const tools = new Map();
-  registerExtension({ registerTool: (tool) => tools.set(tool.name, tool), registerCommand: () => {} }, { run, warn });
+  registerExtension({ registerTool: (tool) => tools.set(tool.name, tool), registerCommand: () => {} }, { run, warn, pewRunReader });
   const reportTool = tools.get("orch_report");
   const dir = join(root, "pane-label-run");
   const params = { run: "pane-label-run", silent: true };
@@ -125,11 +140,11 @@ test("every orch_report renames the reporting agent pane from the stored task an
 
 test("the label follows the stored lifecycle, not the requested state or free text", async (t) => {
   const { calls, run } = recorder();
-  const { call, stored } = orchestrate(t, { run });
+  const { call, stored } = orchestrate(t, { run, pewRunReader: pewStubReader });
 
   await call({ task: "I#84", state: "WORKING", summary: "work in progress", pane: "w7D:p1" });
   // READY without a candidate and evidence binding is downgraded to BLOCKED on write.
-  await call({ task: "I#84", state: "READY", summary: "self declared ready", phase: "REVIEW", branch: "feat/x" });
+  await call({ task: "I#84", state: "READY", pew_run_id: PEW_RUN, session: PEW_SESSION, summary: "self declared ready", phase: "REVIEW" });
 
   assert.equal(stored("I#84").state, "BLOCKED");
   assert.deepEqual(calls.map((entry) => entry.args), [

@@ -578,13 +578,13 @@ test("E2: a READY report claiming a failure-terminal PEW run is refused; a compl
     for (const bad of ["failed", "stopped", "interrupted", "cancelled"]) {
       runs.set(RUN_A, pewRun({ state: bad }));
       assert.throws(
-        () => sup.report({ dir, run: "r1", task: "I#288", state: "READY", pew_run_id: RUN_A, summary: `ready over ${bad} run`, silent: true, nonBlocking: true }),
+        () => sup.report({ dir, run: "r1", task: "I#288", state: "READY", pew_run_id: RUN_A, session: SESSION_A, summary: `ready over ${bad} run`, silent: true, nonBlocking: true }),
         new RegExp("is terminal \\(" + bad + "\\)"),
       );
     }
     assert.equal(readRecord(dir, "I#288").seq, before.seq);
     runs.set(RUN_A, pewRun({ state: "completed" }));
-    const terminalClaim = sup.report({ dir, run: "r1", task: "I#288", state: "READY", pew_run_id: RUN_A, summary: "ready over completed run", silent: true, nonBlocking: true });
+    const terminalClaim = sup.report({ dir, run: "r1", task: "I#288", state: "READY", pew_run_id: RUN_A, session: SESSION_A, summary: "ready over completed run", silent: true, nonBlocking: true });
     assert.equal(terminalClaim.pew_binding.runId, RUN_A);
     assert.equal(terminalClaim.state, "BLOCKED");
     runs.set(RUN_A, pewRun({ state: "failed" }));
