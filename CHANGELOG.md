@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **Pi Harness Governance CLI (`pi-harness-governance`, EAHG)**: `scripts/pi-harness-governance.mjs` with tests, SSG governance-events catalog, and `docs/governance-cli.md` / `docs/governance-events.md`. Governance companion slice stays in `pi-companion`; this package owns the harness-governance surface.
-- **Review gates**: GGA gate (`scripts/gga-gate.mjs`), PR-Agent gate evaluator (`scripts/pr-agent-gate.mjs`, #328), PR-Agent review workflow on `workflow_run` with fail-closed check-run publishing, and a release reconcile workflow.
+- **Review gates (landed on `dev` since 1.12.1, in earlier merges)**: GGA gate (`scripts/gga-gate.mjs`), PR-Agent gate evaluator (`scripts/pr-agent-gate.mjs`), PR-Agent review workflow on `workflow_run` with fail-closed check-run publishing, and a release reconcile workflow. This release PR adds no workflow or gate code; #328 controlled-path evidence remains tracked separately.
 - **Release classification and staged publish**: `scripts/release-classify.mjs` plus a rewritten publish workflow (direct/staged modes, tag==version verification, provenance via npm trusted publishing).
 - **Conformance and hook-order evidence**: deterministic conformance scenario (`scripts/conformance-scenario.mjs`, #337), runtime `before_agent_start` hook-order probe and measurement record (#333).
 - **Mailbox residuals (#288)**: E8 reviewer-report link and E9 bounded provider-unverified override in the orchestrator mailbox.
