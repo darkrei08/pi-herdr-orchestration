@@ -51,7 +51,7 @@ function stepBlock(yaml, name) {
 }
 
 function resolveScript() {
-  const blocks = runBlocks(stepBlock(readWorkflow(), "Resolve Release Tag & Version"));
+  const blocks = runBlocks(stepBlock(readWorkflow(), "Bind peeled tag commit and resolve mode"));
   assert.equal(blocks.length, 1, "resolve step must own exactly one run script");
   return blocks[0];
 }
@@ -66,9 +66,10 @@ test("no run block interpolates the workflow expression syntax", () => {
 });
 
 test("dispatch tag reaches the resolve script through env", () => {
-  const step = stepBlock(readWorkflow(), "Resolve Release Tag & Version");
+  const step = stepBlock(readWorkflow(), "Bind peeled tag commit and resolve mode");
   assert.match(step, /env:\s*\n\s+INPUT_TAG:\s*\$\{\{\s*inputs\.tag\s*\}\}/);
-  assert.match(resolveScript(), /TAG="\$INPUT_TAG"/);
+  assert.match(resolveScript(), /TAG="\$\{INPUT_TAG:-\}"/);
+  assert.match(resolveScript(), /never synthesized/);
 });
 
 test("manual and push-derived tags are validated against the semver allowlist", () => {
@@ -81,5 +82,24 @@ test("valid runs still write the tag and version outputs after the equality chec
   const script = resolveScript();
   assert.match(script, /echo "tag=\$TAG" >> "\$GITHUB_OUTPUT"/);
   assert.match(script, /echo "version=\$VERSION" >> "\$GITHUB_OUTPUT"/);
-  assert.match(script, /test "\$TAG" = "v\$VERSION"/);
+  assert.match(script, /test "\$PACKAGE_VERSION" = "\$VERSION"/);
+  assert.match(script, /git rev-parse "\$TAG\^\{commit\}"/);
+  assert.match(script, /git checkout --detach "\$PEELED_SHA"/);
+});
+
+test("publish job is environment-bound with job-scoped OIDC permissions", () => {
+  const yaml = readWorkflow();
+  assert.match(yaml, /environment: npm-publish/);
+  assert.match(yaml, /group: publish-pi-herdr-orchestration-\$\{\{ inputs\.tag \|\| github\.ref_name \}\}/);
+  assert.match(yaml, /permissions:\s*\n\s+contents: write\s*\n\s+id-token: write/);
+});
+
+test("registry classification runs before any GitHub Release step", () => {
+  const yaml = readWorkflow();
+  const classifyAt = yaml.indexOf("Classify after submit");
+  const releaseAt = yaml.indexOf("Create or edit GitHub Release after verification");
+  assert.notEqual(classifyAt, -1);
+  assert.notEqual(releaseAt, -1);
+  assert.ok(classifyAt < releaseAt, "classification must precede the GitHub Release");
+  assert.doesNotMatch(yaml, /curl .*registry\.npmjs\.org.*tgz/);
 });
