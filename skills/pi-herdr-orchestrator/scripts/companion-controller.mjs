@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { lstatSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
+import { executeTransport, planTransport } from "./companion-transport.mjs";
 
 export const CONTROLLER_SCHEMA = "companion-controller/1";
 export const DEFAULT_MAX_OUTPUT_BYTES = 1024 * 1024;
@@ -575,11 +576,44 @@ export function runCli(args, { now = Date.now(), currentSessionId = null } = {})
     }
     return emit({ schema: CONTROLLER_SCHEMA, identity, commandCheck: check, modelGate, status }, exitCode);
   }
+  if (verb === "transport") {
+    const live = flags.executeLive === true || flags.executeLive === "true";
+    const leadPaneId = typeof flags.leadPane === "string" ? flags.leadPane : null;
+    //NOTE: live transport is refused before any runner call unless both --execute-live and an explicit --lead-pane are present; a guessed pane is never a transport target.
+    if (live && (leadPaneId === null || leadPaneId.trim() === "")) {
+      return emit({ status: "BLOCKED", reason: "live transport requires --execute-live and an explicit --lead-pane <id>" }, EXIT_BLOCKED);
+    }
+    const identity = typeof flags.identity === "string" && flags.identity !== ""
+      ? flags.identity
+      : deriveIdentity({ repoSlug: flags.repoSlug, remote: flags.remote, root: flags.root, leadPaneId }).name;
+    const priorRequestsParsed = typeof flags.priorRequestsJson === "string" ? parseJsonFlag(flags.priorRequestsJson) : [];
+    const ownedSessionsParsed = typeof flags.ownedSessionsJson === "string" ? parseJsonFlag(flags.ownedSessionsJson) : [];
+    const transportArgs = {
+      leadPaneId,
+      identity,
+      modelRecord: typeof flags.modelJson === "string" ? parseJsonFlag(flags.modelJson) : null,
+      promptText: typeof flags.promptText === "string" ? flags.promptText : undefined,
+      requestId: typeof flags.requestId === "string" ? flags.requestId : null,
+      priorRequests: Array.isArray(priorRequestsParsed) ? priorRequestsParsed : [],
+      ownedSessions: Array.isArray(ownedSessionsParsed) ? ownedSessionsParsed : [],
+      timeoutMs: typeof flags.timeoutMs === "string" ? Number(flags.timeoutMs) : undefined,
+      currentSessionId,
+    };
+    if (!live) {
+      const plan = planTransport(transportArgs);
+      return emit(plan, plan.status === "DRY_RUN" ? EXIT_OK : EXIT_BLOCKED);
+    }
+    //NOTE: only the live transport branch is async (the runner may be); every existing verb stays sync, and the CLI entry awaits uniformly.
+    return executeTransport({ ...transportArgs, live: true }).then((result) => {
+      const exitCode = result.status === "OK" ? EXIT_OK : result.status === "BLOCKED" ? EXIT_BLOCKED : EXIT_UNKNOWN;
+      return emit(result, exitCode);
+    });
+  }
   return emit({ status: "UNKNOWN", reason: `unknown verb: ${String(verb)}` }, EXIT_UNKNOWN);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const { payload, exitCode } = runCli(process.argv.slice(2), { currentSessionId: process.env.PI_SESSION_ID ?? null });
+  const { payload, exitCode } = await runCli(process.argv.slice(2), { currentSessionId: process.env.PI_SESSION_ID ?? null });
   process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
   process.exitCode = exitCode;
 }
