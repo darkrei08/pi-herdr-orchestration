@@ -84,15 +84,16 @@ export const STAGES = [
     run(ctx) {
       const top = git(ctx.fixture, ["rev-parse", "--show-toplevel"]);
       // Windows: git prints long-name forward-slash paths (C:/Users/runneradmin/…)
-      // while tmpdir() may carry the 8.3 short form (RUNNER~1) with backslashes.
-      // Canonicalize both sides (realpath expands 8.3) and compare case-folded.
-      const canon = (p) => {
-        const r = resolve(p);
-        let rp = r;
-        try { rp = realpathSync(r); } catch {}
-        return process.platform === "win32" ? rp.toLowerCase().replaceAll("\\", "/") : rp;
+      // while tmpdir() may carry the 8.3 short form (RUNNER~1) with backslashes,
+      // and realpathSync does not always expand 8.3 on runners. Normalize both
+      // (slashes, case on win32) and compare the fixture tail segments
+      // (<conformance-fixture-XXXXXX>/repo): the random suffix makes it unique.
+      const norm = (p) => {
+        const s = String(p).replaceAll("\\", "/");
+        return process.platform === "win32" ? s.toLowerCase() : s;
       };
-      check(canon(top) === canon(ctx.fixture), `toplevel ${top} is not fixture ${ctx.fixture}`);
+      const tail = norm(ctx.fixture).split("/").filter(Boolean).slice(-2).join("/");
+      check(norm(top).endsWith(`/${tail}`), `toplevel ${top} is not fixture ${ctx.fixture}`);
       return `toplevel=${top}`;
     },
   },
@@ -293,7 +294,8 @@ export const STAGES = [
 ];
 
 export function runScenario({ root, keepFixture = false, brokenContract = false } = {}) {
-  const parent = root ? resolve(root) : tmpdir();
+  let parent = root ? resolve(root) : tmpdir();
+  try { parent = realpathSync(parent); } catch {}
   mkdirSync(parent, { recursive: true });
   const base = mkdtempSync(join(parent, "conformance-fixture-"));
   const ctx = {
