@@ -63,12 +63,13 @@ the verdict JSON, and exits 0 (eligible), 1 (blocked), or 2
 | `CANCELLED` | Conclusion `cancelled`/`canceled`; never eligible | `cancelled: CANCELLED and never eligible` |
 | `NEUTRAL_NOT_ELIGIBLE` | Conclusion `neutral`; never eligible | `neutral: NEUTRAL_NOT_ELIGIBLE and never eligible` |
 | `SKIPPED_NOT_ELIGIBLE` | Conclusion `skipped`; never eligible | `skipped: SKIPPED_NOT_ELIGIBLE and never eligible` |
-| `STALE` | Success whose `completed_at` is older than `maxAgeMs` (or unusable), or conclusion `stale` | `stale: success older than maxAgeMs is STALE and not eligible` |
+| `STALE` | Success whose `completed_at` is older than `maxAgeMs` (or missing/unparseable), or conclusion `stale` | `stale: success older than maxAgeMs is STALE and not eligible`; `stale: success with missing or unparseable completed_at fails closed as STALE`; `conclusion stale: STALE and never eligible` |
 | `PROVIDER_QUOTA` | `failure` whose `output.title`/`summary` matches `/quota\|rate.?limit\|429/i` | `quota-title failure: quota output is PROVIDER_QUOTA, distinct from FAILED` |
 | (CLI exits) | 0 eligible, 1 blocked, 2 usage-or-parse error | `CLI exit codes: 0 eligible, 1 blocked, 2 usage-or-parse error` |
 
 ## NOT done
 
+- **The live workflow itself is UNVERIFIED**: the publish step and gate job have not run end-to-end on GitHub yet (no push/PR exercise in the implementing round). Evaluator logic and YAML/bash structure are tested locally; first real `workflow_run` and first `workflow_dispatch` runs remain the live proof — including the dispatch path, which resolves the reviewed PR head SHA via the API instead of the dispatch ref tip.
 - **Branch protection / required-context change is explicitly NOT done.**
   Making `PR-Agent Review` a required status check (or adding it to a
   ruleset) needs a separate, explicit operator authorization in the

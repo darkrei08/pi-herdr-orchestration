@@ -72,6 +72,39 @@ test("cancelled: CANCELLED and never eligible", () => {
   const verdict = gate([check({ conclusion: "cancelled" })]);
   assert.equal(verdict.eligible, false);
   assert.deepEqual(verdict.reasons, ["CANCELLED"]);
+  const usSpelling = gate([check({ conclusion: "canceled" })]);
+  assert.equal(usSpelling.eligible, false);
+  assert.deepEqual(usSpelling.reasons, ["CANCELLED"]);
+});
+
+test("conclusion stale: STALE and never eligible", () => {
+  const verdict = gate([check({ conclusion: "stale" })]);
+  assert.equal(verdict.eligible, false);
+  assert.deepEqual(verdict.reasons, ["STALE"]);
+});
+
+test("stale: success with missing or unparseable completed_at fails closed as STALE", () => {
+  for (const completedAt of [null, undefined, "not-a-date", ""]) {
+    const verdict = gate([check({ completed_at: completedAt })]);
+    assert.equal(verdict.eligible, false, String(completedAt));
+    assert.deepEqual(verdict.reasons, ["STALE"], String(completedAt));
+  }
+});
+
+test("invalid inputs: missing/malformed headSha and NaN maxAgeMs fail closed", () => {
+  for (const headSha of [undefined, null, "", "abc", SHA.slice(0, 39)]) {
+    const verdict = evaluatePrAgentGate({ headSha, checks: [check()], now: NOW });
+    assert.equal(verdict.eligible, false, String(headSha));
+    assert.deepEqual(verdict.reasons, ["INVALID_HEAD_SHA"], String(headSha));
+  }
+  for (const maxAgeMs of [Number.NaN, -1, Infinity]) {
+    const verdict = gate([check()], { maxAgeMs });
+    assert.equal(verdict.eligible, false, String(maxAgeMs));
+    assert.deepEqual(verdict.reasons, ["INVALID_MAX_AGE"], String(maxAgeMs));
+  }
+  // A check_run missing its own head_sha must not match an absent caller SHA.
+  const verdict = evaluatePrAgentGate({ checks: [{ name: "PR-Agent Review", status: "completed", conclusion: "success" }], now: NOW });
+  assert.deepEqual(verdict.reasons, ["INVALID_HEAD_SHA"]);
 });
 
 test("missing: no check with required context is MISSING", () => {
@@ -138,6 +171,10 @@ test("CLI exit codes: 0 eligible, 1 blocked, 2 usage-or-parse error", () => {
     assert.deepEqual(JSON.parse(blockedRun.stdout).reasons, ["FAILED"]);
     const stdinRun = runCli(["--head-sha", SHA, "-"], JSON.stringify([check({ completed_at: new Date(Date.now() - HOUR).toISOString() })]));
     assert.equal(stdinRun.status, 0);
+    const staleByFlag = runCli(["--head-sha", SHA, "--max-age-ms", "60000", good]);
+    assert.equal(staleByFlag.status, 1);
+    assert.deepEqual(JSON.parse(staleByFlag.stdout).reasons, ["STALE"]);
+    assert.equal(runCli(["--head-sha", SHA, "--max-age-ms", "-1", good]).status, 2);
     assert.equal(runCli([good]).status, 2);
     assert.equal(runCli(["--head-sha", SHA, "--bogus", "x", good]).status, 2);
     assert.equal(runCli(["--head-sha", SHA, broken]).status, 2);

@@ -47,6 +47,9 @@ function isQuotaFailure(checkRun) {
 
 export function evaluatePrAgentGate({ headSha, checks, requiredContext = DEFAULT_REQUIRED_CONTEXT, now = Date.now(), maxAgeMs = DEFAULT_MAX_AGE_MS } = {}) {
   if (!Array.isArray(checks)) throw new TypeError("checks must be an array of check-run objects");
+  //NOTE: trust-boundary validation for programmatic callers: an absent/malformed headSha or maxAgeMs must fail closed, never compare equal to a check_run missing its own fields.
+  if (typeof headSha !== "string" || !/^[0-9a-f]{40}$/i.test(headSha)) return { eligible: false, reasons: ["INVALID_HEAD_SHA"], matched: null };
+  if (!Number.isFinite(maxAgeMs) || maxAgeMs < 0) return { eligible: false, reasons: ["INVALID_MAX_AGE"], matched: null };
   const nowMs = timeMs(now);
   const named = checks
     .map((checkRun, index) => ({ checkRun, index }))
