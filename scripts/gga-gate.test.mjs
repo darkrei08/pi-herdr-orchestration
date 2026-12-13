@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { test } from "node:test";
-import { readReceipt, receiptMatches, runGate, stableFindingId } from "./gga-gate.mjs";
+import { readReceipt, readHistory, receiptMatches, runGate, stableFindingId } from "./gga-gate.mjs";
 
 function git(root, args) {
   const result = spawnSync("git", args, { cwd: root, encoding: "utf8" });
@@ -14,6 +14,7 @@ function git(root, args) {
 
 function makeRepo() {
   const root = mkdtempSync(join(tmpdir(), "orch-gga-gate-"));
+  const aux = mkdtempSync(join(tmpdir(), "orch-gga-gate-aux-"));
   git(root, ["init", "-b", "main"]);
   git(root, ["config", "user.email", "test@example.invalid"]);
   git(root, ["config", "user.name", "Test"]);
@@ -29,151 +30,220 @@ function makeRepo() {
   git(root, ["add", "."]);
   git(root, ["commit", "-m", "candidate"]);
   const candidate = git(root, ["rev-parse", "HEAD"]);
-  return { root, base, candidate };
+  return { root, aux, base, candidate };
 }
 
-function writeFakeVerifier(dir, rounds) {
+// Fake verifier honoring the mailbox contract: invoked as
+// `fake-gga run --ci --no-cache`, exit code carries the provider verdict,
+// and findings are written to the GGA_GATE_FINDINGS file (never stdout JSON).
+function writeFakeVerifier(dir, scenario) {
   const script = join(dir, "fake-gga.mjs");
-  const scenario = join(dir, "scenario.json");
+  const scenarioPath = join(dir, "scenario.json");
   const calls = join(dir, "calls.log");
-  writeFileSync(scenario, JSON.stringify(rounds));
+  writeFileSync(scenarioPath, JSON.stringify(scenario));
   writeFileSync(script, [
     "#!/usr/bin/env node",
-    'import { appendFileSync, readFileSync } from "node:fs";',
-    'if (process.env.FAKE_GGA_CALLS) appendFileSync(process.env.FAKE_GGA_CALLS, process.env.GGA_GATE_ROUND + ":" + (process.env.GGA_GATE_FOCUS_IDS || "") + "\\n");',
-    'const rounds = JSON.parse(readFileSync(process.env.FAKE_GGA_SCENARIO, "utf8"));',
-    'const round = Number(process.env.GGA_GATE_ROUND || "1");',
-    "process.stdout.write(JSON.stringify({ findings: rounds[round - 1] ?? [] }));",
+    'import { appendFileSync, readFileSync, writeFileSync } from "node:fs";',
+    'if (process.env.FAKE_GGA_CALLS) appendFileSync(process.env.FAKE_GGA_CALLS, (process.argv[2] || "") + ":" + (process.env.GGA_GATE_CANDIDATE || "") + "\\n");',
+    'const scenario = JSON.parse(readFileSync(process.env.FAKE_GGA_SCENARIO, "utf8"));',
+    'if (scenario.delayMs) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, scenario.delayMs);',
+    'if (process.env.GGA_GATE_FINDINGS) writeFileSync(process.env.GGA_GATE_FINDINGS, JSON.stringify({ findings: scenario.findings ?? [] }));',
+    "process.exit(scenario.status ?? 0);",
     "",
   ].join("\n"));
   chmodSync(script, 0o755);
-  return { script, scenario, calls };
+  return { script, scenarioPath, calls };
 }
 
-function gateEnv(fake) {
+function gateOpts(repo, fake, extra = {}) {
   return {
-    ...process.env,
-    ORCH_GGA_VERIFY_COMMAND: fake.script,
-    FAKE_GGA_SCENARIO: fake.scenario,
-    FAKE_GGA_CALLS: fake.calls,
+    root: repo.root,
+    candidate: repo.candidate,
+    env: { ...process.env, ORCH_GGA_VERIFY_COMMAND: fake.script, FAKE_GGA_SCENARIO: fake.scenarioPath, FAKE_GGA_CALLS: fake.calls },
+    deterministicChecks: passChecks,
+    receiptPath: join(repo.aux, "receipt.json"),
+    historyPath: join(repo.aux, "history.jsonl"),
+    findingsPath: join(repo.aux, "findings.json"),
+    ...extra,
   };
 }
 
 const passChecks = [{ name: "lint", run: () => ({ status: 0 }) }, { name: "test", run: () => ({ status: 0 }) }];
-const introduced = { path: "src.mjs", rule: "no-unused", start_line: 2 };
-const unrelated = { path: "other.mjs", rule: "legacy-style", start_line: 1 };
+const introduced = { path: "src.mjs", rule: "no-unused", start_line: 2, end_line: 2, snippet: "export const c = 3;" };
+const unrelated = { path: "other.mjs", rule: "legacy-style", start_line: 1, end_line: 1, snippet: "export const b = 2;" };
 
-test("converges on round 2 with dedup and ignores existing-unrelated", () => {
-  const { root, candidate } = makeRepo();
-  const fake = writeFakeVerifier(root, [[introduced, unrelated], [unrelated]]);
+test("single run PASS with zero blocking; unrelated existing ignored; no re-roll", () => {
+  const repo = makeRepo();
+  const fake = writeFakeVerifier(repo.aux, { findings: [unrelated] });
   try {
-    const result = runGate({ root, candidate, env: gateEnv(fake), deterministicChecks: passChecks, receiptPath: join(root, "receipt.json") });
+    const result = runGate(gateOpts(repo, fake));
     assert.equal(result.verdict, "PASS");
     assert.equal(result.exitCode, 0);
-    assert.equal(result.round, 2);
-    const firstClass = (id) => result.classifications.find((entry) => entry.id === id)?.classification;
-    assert.equal(firstClass(stableFindingId(introduced)), "introduced");
-    assert.equal(firstClass(stableFindingId(unrelated)), "existing-unrelated");
-    assert.ok(result.classifications.some((entry) => entry.id === stableFindingId(introduced) && entry.classification === "resolved"));
-    const receipt = readReceipt(join(root, "receipt.json"));
-    assert.equal(receipt.candidateSha, candidate);
-    assert.match(receipt.scopeDigest, /^[0-9a-f]{64}$/);
-    assert.ok(receipt.findingIds.includes(stableFindingId(introduced)));
-    assert.equal(receiptMatches(receipt, receipt), true);
-    const calls = readFileSync(fake.calls, "utf8").trim().split("\n");
-    assert.equal(calls.length, 2);
-    assert.ok(calls[1].includes(stableFindingId(introduced)));
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("same finding rediscovered counts once and stalls before the cap", () => {
-  const { root, candidate } = makeRepo();
-  const shifted = { ...introduced, start_line: 4 };
-  const fake = writeFakeVerifier(root, [[introduced], [shifted], [shifted]]);
-  try {
-    const result = runGate({ root, candidate, env: gateEnv(fake), deterministicChecks: passChecks, receiptPath: join(root, "receipt.json") });
-    assert.equal(result.verdict, "STALLED");
-    assert.equal(result.exitCode, 2);
-    assert.equal(result.round, 2);
-    assert.deepEqual(result.unresolvedFindingIds, [stableFindingId(introduced)]);
-    assert.match(result.requiredDecision, /operator/);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("cap exhaustion stalls with unresolved finding ids", () => {
-  const { root, candidate } = makeRepo();
-  const a = { path: "src.mjs", rule: "rule-a", start_line: 1 };
-  const b = { path: "src.mjs", rule: "rule-b", start_line: 2 };
-  const fake = writeFakeVerifier(root, [[a], [b]]);
-  try {
-    const result = runGate({ root, candidate, env: gateEnv(fake), deterministicChecks: passChecks, policy: { maxRounds: 2 }, receiptPath: join(root, "receipt.json") });
-    assert.equal(result.verdict, "STALLED");
-    assert.equal(result.exitCode, 2);
-    assert.equal(result.round, 2);
-    assert.deepEqual(result.unresolvedFindingIds, [stableFindingId(b)]);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("candidate change invalidates a PASS receipt and re-runs review", () => {
-  const { root, candidate } = makeRepo();
-  const fake = writeFakeVerifier(root, [[], []]);
-  try {
-    const receiptPath = join(root, "receipt.json");
-    const opts = { root, env: gateEnv(fake), deterministicChecks: passChecks, receiptPath };
-    const first = runGate({ ...opts, candidate });
-    assert.equal(first.verdict, "PASS");
-    assert.equal(first.reused, false);
-    const reused = runGate({ ...opts, candidate });
-    assert.equal(reused.verdict, "PASS");
-    assert.equal(reused.reused, true);
+    assert.equal(result.reused, false);
+    const entry = result.classifications.find((e) => e.id === stableFindingId(unrelated));
+    assert.equal(entry.classification, "existing-unrelated");
+    assert.equal(entry.blocking, false);
     assert.equal(readFileSync(fake.calls, "utf8").trim().split("\n").length, 1);
-    writeFileSync(join(root, "src.mjs"), "export const a = 3;\n");
-    git(root, ["add", "."]);
-    git(root, ["commit", "-m", "candidate-2"]);
-    const candidate2 = git(root, ["rev-parse", "HEAD"]);
-    const rerun = runGate({ ...opts, candidate: candidate2 });
+    const receipt = readReceipt(join(repo.aux, "receipt.json"));
+    assert.equal(receipt.candidateSha, repo.candidate);
+    assert.equal(receipt.treeSha, git(repo.root, ["rev-parse", "HEAD^{tree}"]));
+    assert.match(receipt.findingsDigest, /^[0-9a-f]{64}$/);
+    assert.equal(receiptMatches(receipt, receipt), true);
+  } finally {
+    rmSync(repo.root, { recursive: true, force: true }); rmSync(repo.aux, { recursive: true, force: true });
+  }
+});
+
+test("blocking introduced finding FAILs in one run regardless of severity label", () => {
+  const repo = makeRepo();
+  const fake = writeFakeVerifier(repo.aux, { findings: [{ ...introduced, severity: "info" }] });
+  try {
+    const result = runGate(gateOpts(repo, fake));
+    assert.equal(result.verdict, "FAIL");
+    assert.equal(result.exitCode, 1);
+    assert.deepEqual(result.unresolvedFindingIds, [stableFindingId(introduced)]);
+    assert.equal(result.classifications[0].classification, "introduced");
+    assert.equal(readFileSync(fake.calls, "utf8").trim().split("\n").length, 1);
+    const history = readHistory(join(repo.aux, "history.jsonl"));
+    assert.deepEqual(history, [{ candidateSha: repo.candidate, findingIds: [stableFindingId(introduced)] }]);
+  } finally {
+    rmSync(repo.root, { recursive: true, force: true }); rmSync(repo.aux, { recursive: true, force: true });
+  }
+});
+
+test("policy-listed rule id is explicitly non-blocking", () => {
+  const repo = makeRepo();
+  const fake = writeFakeVerifier(repo.aux, { findings: [introduced] });
+  try {
+    const result = runGate(gateOpts(repo, fake, { policy: { nonBlockingRules: ["no-unused"] } }));
+    assert.equal(result.verdict, "PASS");
+    assert.equal(result.classifications[0].classification, "introduced");
+    assert.equal(result.classifications[0].blocking, false);
+  } finally {
+    rmSync(repo.root, { recursive: true, force: true }); rmSync(repo.aux, { recursive: true, force: true });
+  }
+});
+
+test("same finding across 3 distinct candidate SHAs STALLED; same SHA re-invoke never increments", () => {
+  const repo = makeRepo();
+  const fake = writeFakeVerifier(repo.aux, { findings: [introduced] });
+  try {
+    const opts = gateOpts(repo, fake);
+    const firstRun = runGate(opts);
+    const reinvoke = runGate(opts);
+    assert.equal(firstRun.verdict, "FAIL");
+    assert.equal(reinvoke.verdict, "FAIL");
+    assert.equal(readHistory(join(repo.aux, "history.jsonl")).length, 1);
+    for (const [n, verdict] of [[3, "FAIL"], [4, "STALLED"]]) {
+      writeFileSync(join(repo.root, "src.mjs"), `export const a = ${n};\nexport const c = 3;\n`);
+      git(repo.root, ["add", "."]);
+      git(repo.root, ["commit", "-m", `candidate-${n}`]);
+      const result = runGate({ ...opts, candidate: git(repo.root, ["rev-parse", "HEAD"]) });
+      assert.equal(result.verdict, verdict);
+      if (verdict === "STALLED") assert.deepEqual(result.unresolvedFindingIds, [stableFindingId(introduced)]);
+    }
+    assert.equal(readHistory(join(repo.aux, "history.jsonl")).length, 3);
+  } finally {
+    rmSync(repo.root, { recursive: true, force: true }); rmSync(repo.aux, { recursive: true, force: true });
+  }
+});
+
+test("dirty tree and HEAD mismatch are BLOCKED before any verifier run", () => {
+  const repo = makeRepo();
+  const fake = writeFakeVerifier(repo.aux, { findings: [] });
+  try {
+    writeFileSync(join(repo.root, "src.mjs"), "export const a = 99;\n");
+    const dirty = runGate(gateOpts(repo, fake));
+    assert.equal(dirty.verdict, "BLOCKED");
+    assert.match(dirty.reason, /dirty candidate/);
+    assert.equal(existsSync(fake.calls), false);
+    git(repo.root, ["checkout", "--", "src.mjs"]);
+    const mismatch = runGate(gateOpts(repo, fake, { candidate: repo.base }));
+    assert.equal(mismatch.verdict, "BLOCKED");
+    assert.match(mismatch.reason, /not checked out at HEAD/);
+    assert.equal(existsSync(fake.calls), false);
+  } finally {
+    rmSync(repo.root, { recursive: true, force: true }); rmSync(repo.aux, { recursive: true, force: true });
+  }
+});
+
+test("malformed finding without path is BLOCKED, never skipped", () => {
+  const repo = makeRepo();
+  const fake = writeFakeVerifier(repo.aux, { findings: [{ rule: "x", start_line: 1, end_line: 1, snippet: "y" }] });
+  try {
+    const result = runGate(gateOpts(repo, fake));
+    assert.equal(result.verdict, "BLOCKED");
+    assert.equal(result.exitCode, 2);
+    assert.equal(result.classifications[0].classification, "malformed");
+  } finally {
+    rmSync(repo.root, { recursive: true, force: true }); rmSync(repo.aux, { recursive: true, force: true });
+  }
+});
+
+test("unverifiable snippet is BLOCKED; verifier non-zero is BLOCKED but findings classified", () => {
+  const repo = makeRepo();
+  try {
+    const badSnippet = writeFakeVerifier(repo.aux, { findings: [{ ...introduced, snippet: "export const nope = 0;" }] });
+    assert.equal(runGate(gateOpts(repo, badSnippet)).verdict, "BLOCKED");
+    const failing = writeFakeVerifier(repo.aux, { status: 1, findings: [introduced] });
+    const result = runGate(gateOpts(repo, failing));
+    assert.equal(result.verdict, "BLOCKED");
+    assert.equal(result.classifications[0].classification, "introduced");
+    assert.deepEqual(result.unresolvedFindingIds, [stableFindingId(introduced)]);
+  } finally {
+    rmSync(repo.root, { recursive: true, force: true }); rmSync(repo.aux, { recursive: true, force: true });
+  }
+});
+
+test("finding on a scope-deleted path is classified introduced", () => {
+  const repo = makeRepo();
+  const fake = writeFakeVerifier(repo.aux, { findings: [{ path: "other.mjs", rule: "gone", start_line: 1, end_line: 1, snippet: "export const b = 2;" }] });
+  try {
+    git(repo.root, ["rm", "-q", "other.mjs"]);
+    git(repo.root, ["commit", "-m", "delete other"]);
+    const result = runGate(gateOpts(repo, fake, { candidate: git(repo.root, ["rev-parse", "HEAD"]) }));
+    assert.equal(result.verdict, "FAIL");
+    assert.equal(result.classifications[0].classification, "introduced");
+  } finally {
+    rmSync(repo.root, { recursive: true, force: true }); rmSync(repo.aux, { recursive: true, force: true });
+  }
+});
+
+test("PASS receipt reused only on full match including findings digest", () => {
+  const repo = makeRepo();
+  const fake = writeFakeVerifier(repo.aux, { findings: [] });
+  try {
+    const opts = gateOpts(repo, fake);
+    assert.equal(runGate(opts).reused, false);
+    assert.equal(runGate(opts).reused, true);
+    assert.equal(readFileSync(fake.calls, "utf8").trim().split("\n").length, 1);
+    writeFileSync(join(repo.aux, "findings.json"), JSON.stringify({ findings: [], tampered: true }));
+    const rerun = runGate(opts);
     assert.equal(rerun.verdict, "PASS");
     assert.equal(rerun.reused, false);
     assert.equal(readFileSync(fake.calls, "utf8").trim().split("\n").length, 2);
-    assert.equal(readReceipt(receiptPath).candidateSha, candidate2);
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    rmSync(repo.root, { recursive: true, force: true }); rmSync(repo.aux, { recursive: true, force: true });
   }
 });
 
-test("deterministic-check failure skips review entirely", () => {
-  const { root, candidate } = makeRepo();
-  const fake = writeFakeVerifier(root, [[]]);
+test("verifier and check timeouts are BLOCKED, never hang; check failure skips review", () => {
+  const repo = makeRepo();
   try {
-    const failing = [{ name: "lint", run: () => ({ status: 1 }) }];
-    const result = runGate({ root, candidate, env: gateEnv(fake), deterministicChecks: failing, receiptPath: join(root, "receipt.json") });
-    assert.equal(result.verdict, "FAIL");
-    assert.equal(result.exitCode, 1);
+    const slow = writeFakeVerifier(repo.aux, { delayMs: 5000, findings: [] });
+    const timedOut = runGate(gateOpts(repo, slow, { verifierTimeoutMs: 200 }));
+    assert.equal(timedOut.verdict, "BLOCKED");
+    assert.match(timedOut.reason, /timed out/);
+    const slowCheck = runGate(gateOpts(repo, slow, { deterministicChecks: [{ name: "lint", command: process.execPath, args: ["-e", "setTimeout(()=>{},5000)"], timeoutMs: 200 }] }));
+    assert.equal(slowCheck.verdict, "BLOCKED");
+    assert.match(slowCheck.reason, /timed out/);
+    mkdirSync(join(repo.aux, "f2"), { recursive: true });
+    const fake = writeFakeVerifier(join(repo.aux, "f2"), { findings: [] });
+    const failing = runGate(gateOpts(repo, fake, { deterministicChecks: [{ name: "lint", run: () => ({ status: 1 }) }] }));
+    assert.equal(failing.verdict, "FAIL");
+    assert.equal(failing.failedCheck, "lint");
     assert.equal(existsSync(fake.calls), false);
   } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("existing-blocking and architectural findings block", () => {
-  const { root, candidate } = makeRepo();
-  const blockingOld = { path: "other.mjs", rule: "unsafe", start_line: 1, severity: "blocking" };
-  const arch = { path: "src.mjs", rule: "arch:layering", start_line: 1 };
-  const fake = writeFakeVerifier(root, [[blockingOld, arch]]);
-  try {
-    const result = runGate({ root, candidate, env: gateEnv(fake), deterministicChecks: passChecks, policy: { maxRounds: 1 }, receiptPath: join(root, "receipt.json") });
-    assert.equal(result.verdict, "STALLED");
-    const classes = result.classifications.map((entry) => entry.classification);
-    assert.ok(classes.includes("existing-blocking"));
-    assert.ok(classes.includes("architectural"));
-    assert.equal(result.unresolvedFindingIds.length, 2);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
+    rmSync(repo.root, { recursive: true, force: true }); rmSync(repo.aux, { recursive: true, force: true });
   }
 });
