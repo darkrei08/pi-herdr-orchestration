@@ -89,7 +89,7 @@ async function runStep(runner, argv, timeoutMs) {
   try {
     const result = await runner(argv, { timeoutMs });
     if (result === null || typeof result !== "object") return { ok: false, stdout: "", reason: "runner returned a malformed result" };
-    if (Number.isInteger(result.status) && result.status !== 0) return { ok: false, stdout: typeof result.stdout === "string" ? result.stdout : "", reason: `exit ${result.status}` };
+    if (Number.isInteger(result.status) && result.status !== 0) return { ok: false, stdout: typeof result.stdout === "string" ? result.stdout : "", reason: `exit ${result.status}`, code: typeof result.code === "string" ? result.code : undefined };
     if (!Number.isInteger(result.status) && typeof result.stdout !== "string") return { ok: false, stdout: "", reason: "runner returned a malformed result without string stdout" };
     return { ok: true, stdout: typeof result.stdout === "string" ? result.stdout : "" };
   } catch (error) {
@@ -114,7 +114,8 @@ function parseSplitPaneId(stdout) {
   }
   if (parsed === null || typeof parsed !== "object") return null;
   //NOTE: the real Herdr 0.9.5 split envelope is {result:{pane:{pane_id}}} (live-probe verified) and its top-level `id` is the request id ("cli:pane:split"), never a pane id; result.* therefore wins over the flat pane_id/id fixtures.
-  const candidate = parsed.result?.pane?.pane_id ?? parsed.result?.pane?.id ?? parsed.result?.pane_id ?? parsed.result?.id ?? parsed.pane_id ?? parsed.pane?.pane_id ?? parsed.pane?.id ?? parsed.id;
+  //NOTE: top-level `id` fields are excluded on purpose: in the real envelope they carry the request id ("cli:pane:split"), never a pane id, so accepting them would silently adopt a non-pane token.
+  const candidate = parsed.result?.pane?.pane_id ?? parsed.result?.pane?.id ?? parsed.result?.pane_id ?? parsed.pane_id ?? parsed.pane?.pane_id ?? parsed.pane?.id ?? parsed.paneId;
   return isValidId(candidate) ? candidate : null;
 }
 
@@ -179,7 +180,9 @@ export async function executeTransport({
   };
   const probe = await send(["herdr", "--version"]);
   if (!probe.ok) {
-    return { status: "NOT_APPLICABLE", reason: `herdr probe failed: ${probe.reason}`, paneEnv: { ...COMPANION_PANE_ENV }, planned: plannedResult.planned, executed };
+    //NOTE: only a missing binary is NOT_APPLICABLE; a present-but-broken Herdr is UNKNOWN (still zero mutations either way).
+    const absent = probe.code === "ENOENT" || /ENOENT/.test(probe.reason ?? "");
+    return { status: absent ? "NOT_APPLICABLE" : "UNKNOWN", reason: `herdr probe failed: ${probe.reason}`, paneEnv: { ...COMPANION_PANE_ENV }, planned: plannedResult.planned, executed };
   }
   const splitArgv = splitArgvWithEnv(buildSplitArgv({ leadPaneId }));
   const split = await send(splitArgv);
@@ -196,7 +199,10 @@ export async function executeTransport({
     if (!closeCheck.allowed) {
       return { status: "UNKNOWN", reason, failedStep, cleanup: "refused", cleanupReason: closeCheck.reason, paneId, requestId, paneEnv: { ...COMPANION_PANE_ENV }, planned: plannedResult.planned, executed };
     }
-    await send(buildCloseArgv({ paneId }));
+    const close = await send(buildCloseArgv({ paneId }));
+    if (!close.ok) {
+      return { status: "UNKNOWN", reason, failedStep, cleanup: "failed", cleanupReason: `cleanup close failed: ${close.reason}`, paneId, requestId, paneEnv: { ...COMPANION_PANE_ENV }, planned: plannedResult.planned, executed };
+    }
     return { status: "UNKNOWN", reason, failedStep, cleanup: "done", paneId, requestId, paneEnv: { ...COMPANION_PANE_ENV }, planned: plannedResult.planned, executed };
   };
   const startArgv = buildAgentStartArgv({ paneId, identity, modelRecord, currentSessionId });

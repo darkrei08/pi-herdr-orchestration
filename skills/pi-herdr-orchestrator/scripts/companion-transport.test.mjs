@@ -146,7 +146,7 @@ test("duplicate prompt is suppressed: split+start still run, prompt is not resen
 test("agent-start failure after pane creation triggers owned cleanup close", async () => {
   const handler = (argv) => {
     if (argv[1] === "--version") return { stdout: "herdr 0.9.5", stderr: "", status: 0 };
-    if (argv[2] === "split") return { stdout: JSON.stringify({ id: "new-pane-9" }), stderr: "", status: 0 };
+    if (argv[2] === "split") return { stdout: JSON.stringify({ pane_id: "new-pane-9" }), stderr: "", status: 0 };
     if (argv[2] === "start") return { stdout: "", stderr: "boom", status: 1 };
     return { stdout: "", stderr: "", status: 0 };
   };
@@ -172,6 +172,38 @@ test("unowned close is refused on step failure: cleanup refused and no close arg
   assert.equal(result.failedStep, "agent-start");
   assert.equal(result.cleanup, "refused");
   assert.equal(calls.some((argv) => argv[2] === "close"), false);
+});
+
+test("failing cleanup close is reported as cleanup failed, never claimed done", async () => {
+  const handler = (argv) => {
+    if (argv[1] === "--version") return { stdout: "herdr 0.9.5", stderr: "", status: 0 };
+    if (argv[2] === "split") return { stdout: JSON.stringify({ pane_id: "new-pane-9" }), stderr: "", status: 0 };
+    if (argv[2] === "start") return { stdout: "", stderr: "boom", status: 1 };
+    if (argv[2] === "close") return { stdout: "", stderr: "close boom", status: 1 };
+    return { stdout: "", stderr: "", status: 0 };
+  };
+  const { runner } = fakeRunner(handler);
+  const ownedSessions = [{ name: IDENTITY, paneId: "new-pane-9", owned: true }];
+  const result = await executeTransport(baseArgs({ runner, live: true, ownedSessions }));
+  assert.equal(result.status, "UNKNOWN", JSON.stringify(result));
+  assert.equal(result.failedStep, "agent-start");
+  assert.equal(result.cleanup, "failed");
+  assert.match(result.cleanupReason, /cleanup close failed/);
+});
+
+test("split stdout carrying only a top-level request id is UNKNOWN, never adopted as pane id", async () => {
+  const { calls, runner } = fakeRunner(happyHandler(JSON.stringify({ id: "cli:pane:split" })));
+  const result = await executeTransport(baseArgs({ runner, live: true }));
+  assert.equal(result.status, "UNKNOWN", JSON.stringify(result));
+  assert.equal(result.failedStep, "split");
+  assert.equal(calls.some((argv) => argv[2] === "start"), false);
+});
+
+test("non-ENOENT probe failure is UNKNOWN (present but broken herdr), zero mutations", async () => {
+  const { calls, runner } = fakeRunner(() => { throw new Error("probe boom"); });
+  const result = await executeTransport(baseArgs({ runner, live: true }));
+  assert.equal(result.status, "UNKNOWN", JSON.stringify(result));
+  assert.deepEqual(mutationsOf(calls), []);
 });
 
 test("ENOENT on the version probe is NOT_APPLICABLE with zero mutation calls", async () => {
