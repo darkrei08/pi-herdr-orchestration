@@ -50,7 +50,8 @@
     "test:production-lifecycle": "node --test skills/pi-herdr-orchestrator/scripts/production-lifecycle.test.mjs",
     "test:model-fit": "node --test skills/pi-herdr-orchestrator/scripts/model-fit-evidence.test.mjs",
     "test": "node scripts/test-all.mjs",
-    "test:changed": "node scripts/test-changed.mjs"
+    "test:changed": "node scripts/test-changed.mjs",
+    "test:e2e": "node scripts/e2e-lifecycle.mjs"
   },
   "keywords": [
     "pi",
