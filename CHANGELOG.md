@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Typed wayfinder reference classification in snapshots (`companion-snapshot.mjs`)**: map-body refs are classified snapshot-side as child, hard-dependency, advisory, external-repo, decision-history, research-evidence or cross-map (`classifyIssueRefs`, per-map `references`/`referenceSummary`/`unknownReferences`). Unclassified prose refs are advisory (`prose-mention`) and no longer UNKNOWN the frontier; UNKNOWN is reserved for unresolved child/hard-dep refs, ambiguous external refs and dependency cycles (members named). Historical map bodies are never rewritten.
+
 ## [1.12.1] - 2026-12-13
 
 ### Fixed
