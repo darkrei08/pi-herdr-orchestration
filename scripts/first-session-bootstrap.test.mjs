@@ -51,7 +51,9 @@ function snapshot(directory) {
       const relative = join(prefix, entry.name);
       const path = join(current, entry.name);
       if (entry.isDirectory()) visit(path, relative);
-      else files.push([relative, readFileSync(path)]);
+      // Git maintenance creates transient lock files (e.g. objects/maintenance.lock on macOS);
+      // they are not mutations performed by the bootstrap under test.
+      else if (!relative.split(/[\\/]/).includes(".git") || !relative.endsWith(".lock")) files.push([relative, readFileSync(path)]);
     }
   };
   visit(directory);

@@ -10,12 +10,56 @@ import {
   heelerHostHelper,
   herdrAppPath,
   herdrPluginStatus,
+  managedPiRuntimeCheck,
   packageLocalGentleAiBinary,
   parsePluginList,
+  piListCheck,
   projectSkillCollisionCheck,
   schemaProtocol,
   tempHeadroomCheck,
 } from "./check-environment.mjs";
+
+test("managed Pi runtime check blocks a pruned current release and names the remedy", () => {
+  const check = managedPiRuntimeCheck({ currentVersion: "1.6.0", installRoot: "/tmp/pi-install", exists: () => false });
+  assert.equal(check.id, "pi-managed-runtime");
+  assert.equal(check.status, "blocked");
+  assert.equal(check.missing_path, join("/tmp", "pi-install", "releases", "1.6.0"));
+  assert.equal(check.missing_release, "1.6.0");
+  assert.equal(check.current_version, "1.6.0");
+  assert.match(check.remedy, /restart the parent Pi pane\/session/);
+});
+
+test("managed Pi runtime check passes an existing release and is not-applicable without managed inputs", () => {
+  const present = managedPiRuntimeCheck({ currentVersion: "1.8.0", installRoot: "/tmp/pi-install", exists: () => true });
+  assert.equal(present.status, "installed");
+  assert.equal(present.missing_path, null);
+  assert.equal(managedPiRuntimeCheck({}).status, "not_applicable");
+});
+
+test("pi list check blocks listed paths missing on disk and passes present ones", () => {
+  const fixture = ["User packages:", "  npm:some-pkg", "    /present/some-pkg", "  npm:gone-pkg", "    /absent/gone-pkg"].join("\n");
+  const blocked = piListCheck({ runList: () => fixture, exists: (path) => path === "/present/some-pkg" });
+  assert.equal(blocked.id, "pi-list");
+  assert.equal(blocked.status, "blocked");
+  assert.deepEqual(blocked.missing_paths, ["/absent/gone-pkg"]);
+  assert.match(blocked.remedy, /restart the Pi session/);
+  const installed = piListCheck({ runList: () => fixture, exists: () => true });
+  assert.equal(installed.status, "installed");
+  assert.equal(installed.listed, 2);
+  assert.equal(piListCheck({ runList: () => null }).status, "blocked");
+  // Pi absent mirrors pi-managed-runtime not_applicable; Pi present stays blocked.
+  assert.equal(piListCheck({ runList: () => null, piAvailable: false }).status, "not_applicable");
+  assert.equal(piListCheck({ runList: () => { throw new Error("boom"); }, piAvailable: false }).status, "not_applicable");
+  assert.equal(piListCheck({ runList: () => null, piAvailable: true }).status, "blocked");
+  const empty = piListCheck({ runList: () => "User packages:\n", exists: () => false });
+  assert.equal(empty.status, "installed");
+  assert.equal(empty.listed, 0);
+  assert.equal(piListCheck({ runList: () => "totally different output\n", exists: () => true }).status, "blocked");
+  assert.equal(piListCheck({ runList: () => { throw new Error("boom"); } }).status, "blocked");
+  const incomplete = piListCheck({ runList: () => "User packages:\n  npm:example\n", exists: () => true });
+  assert.equal(incomplete.status, "blocked");
+  assert.deepEqual(incomplete.missing_paths, ["example"]);
+});
 
 test("project skill collision check rejects a physical project copy that shadows a universal skill", () => {
   const root = mkdtempSync(join(tmpdir(), "orch-skill-collision-"));
