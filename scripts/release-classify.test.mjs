@@ -57,14 +57,91 @@ const cases = [
     state: "BLOCKED_UNVERIFIED",
   },
   {
-    name: "E409 with view 404 and stage evidence awaits operator",
+    name: "E409 staged rerun with view 404 and conflict outcome awaits operator",
     input: {
       mode: "staged",
       viewExit: 404,
       localSha1: SHA_A,
-      submitExit: 409,
+      submitExit: 1,
       submitErrorCode: "E409",
       submitKind: "stage",
+      submitOutcome: "conflict",
+    },
+    state: "AWAITING_OPERATOR_2FA",
+  },
+  {
+    name: "E409-shaped staged rerun without explicit outcome awaits operator",
+    input: {
+      mode: "staged",
+      viewExit: 1,
+      viewErrorCode: "E404",
+      localSha1: SHA_A,
+      submitExit: 1,
+      submitErrorCode: "E409",
+      submitKind: "stage",
+    },
+    state: "AWAITING_OPERATOR_2FA",
+  },
+  {
+    name: "staged ok with 5xx view is blocked not awaiting",
+    input: {
+      mode: "staged",
+      viewExit: 503,
+      localSha1: SHA_A,
+      submitExit: 0,
+      submitKind: "stage",
+      submitOutcome: "ok",
+    },
+    state: "BLOCKED_UNVERIFIED",
+  },
+  {
+    name: "staged conflict with network view is blocked not awaiting",
+    input: {
+      mode: "staged",
+      viewExit: 1,
+      viewErrorCode: "ECONNRESET",
+      localSha1: SHA_A,
+      submitExit: 1,
+      submitErrorCode: "E409",
+      submitKind: "stage",
+      submitOutcome: "conflict",
+    },
+    state: "BLOCKED_UNVERIFIED",
+  },
+  {
+    name: "staged ok with auth view is blocked not awaiting",
+    input: {
+      mode: "staged",
+      viewExit: 1,
+      viewErrorCode: "E401",
+      localSha1: SHA_A,
+      submitExit: 0,
+      submitKind: "stage",
+      submitOutcome: "ok",
+    },
+    state: "BLOCKED_UNVERIFIED",
+  },
+  {
+    name: "staged auth-failed outcome is publication failed",
+    input: {
+      mode: "staged",
+      viewExit: 404,
+      localSha1: SHA_A,
+      submitExit: 1,
+      submitKind: "stage",
+      submitOutcome: "auth-failed",
+    },
+    state: "PUBLICATION_FAILED",
+  },
+  {
+    name: "staged failed outcome is blocked not awaiting",
+    input: {
+      mode: "staged",
+      viewExit: 404,
+      localSha1: SHA_A,
+      submitExit: 1,
+      submitKind: "stage",
+      submitOutcome: "failed",
     },
     state: "BLOCKED_UNVERIFIED",
   },
@@ -213,16 +290,32 @@ test("classifyRelease rejects an unknown mode as blocked", () => {
   assert.equal(result.state, "BLOCKED_UNVERIFIED");
 });
 
-test("E409 staged prior stage with ok stage submit awaits operator", () => {
+test("E409 staged rerun with non-zero submit exit awaits operator", () => {
   const result = classifyRelease({
     mode: "staged",
-    viewExit: 404,
+    viewExit: 1,
+    viewErrorCode: "E404",
+    localSha1: SHA_A,
+    submitExit: 1,
+    submitKind: "stage",
+    submitErrorCode: "E409",
+    submitOutcome: "conflict",
+  });
+  assert.equal(result.state, "AWAITING_OPERATOR_2FA");
+  assert.match(result.reason, /E409|conflict/);
+});
+
+test("staged submit ok with non-404 view is STATE_INVALID blocked", () => {
+  const result = classifyRelease({
+    mode: "staged",
+    viewExit: 503,
     localSha1: SHA_A,
     submitExit: 0,
     submitKind: "stage",
-    submitErrorCode: "E409",
+    submitOutcome: "ok",
   });
-  assert.equal(result.state, "AWAITING_OPERATOR_2FA");
+  assert.equal(result.state, "BLOCKED_UNVERIFIED");
+  assert.match(result.reason, /STATE_INVALID/);
 });
 
 test("fingerprintFile hashes a tarball stream", async () => {

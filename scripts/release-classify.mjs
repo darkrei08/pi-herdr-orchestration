@@ -65,10 +65,27 @@ function normalizeShasum(value) {
   return value.trim().toLowerCase();
 }
 
+const SUBMIT_OUTCOMES = ["ok", "conflict", "auth-failed", "failed"];
+
 function hasSubmitEvidence(input) {
   if (input.submitKind === "none") return false;
+  if (input.submitOutcome !== undefined && input.submitOutcome !== null && String(input.submitOutcome).trim() !== "") return true;
   if (input.submitKind !== undefined && input.submitKind !== null) return true;
   return input.submitExit !== undefined && input.submitExit !== null;
+}
+
+function deriveSubmitOutcome(input, { submitExit, submitKind, submitErrorCode, errorCode }) {
+  const raw = typeof input.submitOutcome === "string" ? input.submitOutcome.trim().toLowerCase() : "";
+  if (raw !== "") return raw;
+  //NOTE: legacy callers without submitOutcome are normalized from exit/code so old JSON still classifies.
+  if (submitKind === "none" || submitKind === "skipped-existing") return null;
+  if (isAuthEvidence(submitErrorCode, errorCode)) return "auth-failed";
+  const e409 = codeText(submitErrorCode, errorCode).includes("E409") || submitExit === 409;
+  if (e409 && submitExit !== 0) return "conflict";
+  if (submitExit === 0) return "ok";
+  if (submitExit !== null) return "failed";
+  if (submitErrorCode !== null && submitErrorCode !== undefined && String(submitErrorCode).length > 0) return "failed";
+  return null;
 }
 
 export function classifyRelease(input = {}) {
@@ -84,6 +101,12 @@ export function classifyRelease(input = {}) {
   const submitErrorCode = input.submitErrorCode ?? input.submitError ?? null;
   const viewErrorCode = input.viewErrorCode ?? input.viewError ?? null;
   const errorCode = input.errorCode ?? null;
+  const submitOutcomeRaw = typeof input.submitOutcome === "string" ? input.submitOutcome.trim().toLowerCase() : "";
+  if (submitOutcomeRaw !== "" && !SUBMIT_OUTCOMES.includes(submitOutcomeRaw)) {
+    return { state: "BLOCKED_UNVERIFIED", reason: `unknown submit outcome: ${String(input.submitOutcome)}` };
+  }
+  const submitOutcome = deriveSubmitOutcome(input, { submitExit, submitKind, submitErrorCode, errorCode });
+  const e409Evidence = codeText(submitErrorCode, errorCode).includes("E409") || submitExit === 409;
 
   if (viewExit === 0) {
     if (localSha1.length === 0 || viewShasum.length === 0) {
@@ -104,14 +127,16 @@ export function classifyRelease(input = {}) {
     return { state: "NPM_PUBLISHED", reason: "registry view succeeded and dist.shasum matches local tarball" };
   }
 
-  if (isAuthEvidence(submitErrorCode, errorCode)) {
+  if (submitOutcome === "auth-failed" || isAuthEvidence(submitErrorCode, errorCode)) {
     return {
       state: "PUBLICATION_FAILED",
       reason: "submit failed with an auth/OIDC error; check trusted publishing and npm-publish environment",
     };
   }
 
-  const stageOk = submitKind === "stage" && submitExit === 0;
+  const stagedSubmit = mode === "staged" && submitKind === "stage";
+  const stageOk = stagedSubmit && submitOutcome === "ok";
+  const stageConflict = stagedSubmit && submitOutcome === "conflict";
   const view404 = isNotFound(viewExit, viewErrorCode, errorCode);
 
   if (view404) {
@@ -121,17 +146,23 @@ export function classifyRelease(input = {}) {
         reason: "package is missing-or-staged and stage submit succeeded; operator 2FA approval pending",
       };
     }
+    if (stageConflict) {
+      //NOTE: staged rerun E409 means a prior stage already exists; awaiting operator, never proof of publication.
+      return {
+        state: "AWAITING_OPERATOR_2FA",
+        reason: "staged rerun conflict (E409): prior stage already submitted and registry still 404; operator 2FA approval pending, not published",
+      };
+    }
     if (!hasSubmitEvidence(input)) {
       return {
         state: "PUBLICATION_REQUESTED",
         reason: "package not found on registry and no submit evidence yet",
       };
     }
-    const submitText = codeText(submitErrorCode, errorCode);
-    if (submitText.includes("E409") || submitExit === 409) {
+    if (submitOutcome === "conflict" || e409Evidence) {
       return {
         state: "BLOCKED_UNVERIFIED",
-        reason: "E409 alone is not proof: registry still 404 and no successful stage evidence",
+        reason: "E409 alone is not proof: registry still 404 and no staged stage-ok/conflict evidence",
       };
     }
     if (submitKind === "skipped-existing") {
@@ -146,10 +177,10 @@ export function classifyRelease(input = {}) {
     };
   }
 
-  if (stageOk) {
+  if (stageOk || stageConflict) {
     return {
-      state: "AWAITING_OPERATOR_2FA",
-      reason: "stage submit succeeded without a published registry view; operator 2FA approval pending",
+      state: "BLOCKED_UNVERIFIED",
+      reason: `STATE_INVALID: staged submit outcome is ${submitOutcome} but registry view is not E404 (viewExit=${String(viewExit)}); refusing clean AWAITING_OPERATOR_2FA`,
     };
   }
 
@@ -161,6 +192,9 @@ export function classifyRelease(input = {}) {
   }
   if (isNetworkEvidence(submitErrorCode, submitExit)) {
     return { state: "BLOCKED_UNVERIFIED", reason: "submit failed with a network or 5xx error" };
+  }
+  if (submitOutcome === "failed") {
+    return { state: "PUBLICATION_FAILED", reason: submitExit !== null ? `submit failed with exit ${submitExit}` : "submit failed" };
   }
   if (hasSubmitEvidence(input) && submitExit !== null && submitExit !== 0) {
     return { state: "PUBLICATION_FAILED", reason: `submit failed with exit ${submitExit}` };

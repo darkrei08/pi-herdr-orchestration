@@ -29,6 +29,7 @@ concurrency:
 jobs:
   validate-and-publish:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     environment: npm-publish
     permissions:
       contents: write
@@ -38,6 +39,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@v7
@@ -63,7 +65,6 @@ jobs:
               echo "workflow_dispatch tag is required; it is never synthesized" >&2
               exit 1
             }
-            git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
           elif [ "$GITHUB_EVENT_NAME" = "push" ]; then
             TAG="${GITHUB_REF#refs/tags/}"
           else
@@ -73,6 +74,9 @@ jobs:
           if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "release tag $TAG is not a strict vMAJOR.MINOR.PATCH tag" >&2
             exit 1
+          fi
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
           fi
           VERSION="${TAG#v}"
           PEELED_SHA=$(git rev-parse "$TAG^{commit}")
@@ -223,8 +227,18 @@ jobs:
             STAGE_ID=$(grep -ohE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' \
               "$RUNNER_TEMP/submit.out" "$RUNNER_TEMP/submit.err" | head -n 1 || true)
           fi
+          if [ "$SUBMIT_ERR_CODE" = "E401" ] || [ "$SUBMIT_ERR_CODE" = "E403" ] || [ "$SUBMIT_ERR_CODE" = "ENEEDAUTH" ] || [ "$SUBMIT_ERR_CODE" = "OIDC" ]; then
+            SUBMIT_OUTCOME="auth-failed"
+          elif [ "$MODE" = "staged" ] && [ "$SUBMIT_ERR_CODE" = "E409" ]; then
+            SUBMIT_OUTCOME="conflict"
+          elif [ "$SUBMIT_EXIT" -eq 0 ]; then
+            SUBMIT_OUTCOME="ok"
+          else
+            SUBMIT_OUTCOME="failed"
+          fi
           echo "submit_exit=$SUBMIT_EXIT" >> "$GITHUB_OUTPUT"
           echo "submit_kind=$SUBMIT_KIND" >> "$GITHUB_OUTPUT"
+          echo "submit_outcome=$SUBMIT_OUTCOME" >> "$GITHUB_OUTPUT"
           echo "submit_err_code=$SUBMIT_ERR_CODE" >> "$GITHUB_OUTPUT"
           echo "stage_id=$STAGE_ID" >> "$GITHUB_OUTPUT"
           echo "Submitted via $SUBMIT_KIND (exit $SUBMIT_EXIT, stage id: ${STAGE_ID:-none})"
@@ -243,6 +257,7 @@ jobs:
           PRE_VIEW_ERR_CODE: ${{ steps.pre.outputs.view_err_code }}
           SUBMIT_EXIT: ${{ steps.submit.outputs.submit_exit }}
           SUBMIT_KIND: ${{ steps.submit.outputs.submit_kind }}
+          SUBMIT_OUTCOME: ${{ steps.submit.outputs.submit_outcome }}
           SUBMIT_ERR_CODE: ${{ steps.submit.outputs.submit_err_code }}
           STAGE_ID: ${{ steps.submit.outputs.stage_id }}
         run: |
@@ -261,6 +276,7 @@ jobs:
           EFFECTIVE_SUBMIT_KIND="$SUBMIT_KIND"
           EFFECTIVE_SUBMIT_EXIT="$SUBMIT_EXIT"
           EFFECTIVE_SUBMIT_ERR_CODE="$SUBMIT_ERR_CODE"
+          EFFECTIVE_SUBMIT_OUTCOME="$SUBMIT_OUTCOME"
           if [ "$PRE_STATE" = "NPM_PUBLISHED" ]; then
             VIEW_EXIT="$PRE_VIEW_EXIT"
             VIEW_SHASUM="$PRE_VIEW_SHASUM"
@@ -268,6 +284,7 @@ jobs:
             EFFECTIVE_SUBMIT_KIND="skipped-existing"
             EFFECTIVE_SUBMIT_EXIT="0"
             EFFECTIVE_SUBMIT_ERR_CODE=""
+            EFFECTIVE_SUBMIT_OUTCOME=""
           elif [ "$MODE" = "direct" ]; then
             VIEW_EXIT="1"
             VIEW_SHASUM=""
@@ -285,11 +302,11 @@ jobs:
           else
             capture_view
           fi
-          printf '{"mode":"%s","viewExit":%s,"viewShasum":%s,"viewErrorCode":%s,"localSha1":"%s","submitExit":%s,"submitKind":%s,"submitErrorCode":%s}' \
+          printf '{"mode":"%s","viewExit":%s,"viewShasum":%s,"viewErrorCode":%s,"localSha1":"%s","submitExit":%s,"submitKind":%s,"submitOutcome":%s,"submitErrorCode":%s}' \
             "$MODE" "${VIEW_EXIT:-null}" "$(json_or_null "$VIEW_SHASUM")" \
             "$(json_or_null "$VIEW_ERR_CODE")" "$LOCAL_SHA1" \
             "${EFFECTIVE_SUBMIT_EXIT:-null}" "$(json_or_null "$EFFECTIVE_SUBMIT_KIND")" \
-            "$(json_or_null "$EFFECTIVE_SUBMIT_ERR_CODE")" > "$RUNNER_TEMP/classify-post-input.json"
+            "$(json_or_null "$EFFECTIVE_SUBMIT_OUTCOME")" "$(json_or_null "$EFFECTIVE_SUBMIT_ERR_CODE")" > "$RUNNER_TEMP/classify-post-input.json"
           node scripts/release-classify.mjs classify "$RUNNER_TEMP/classify-post-input.json" > "$RUNNER_TEMP/classify-post-out.json"
           export CLASSIFY_OUT="$RUNNER_TEMP/classify-post-out.json"
           POST_STATE=$(node --input-type=module -e "import { readFileSync } from 'node:fs'; console.log(JSON.parse(readFileSync(process.env.CLASSIFY_OUT, 'utf8')).state);")
@@ -332,7 +349,7 @@ jobs:
           json_or_null() {
             if [ -z "$1" ]; then printf 'null'; else printf '"%s"' "$1"; fi
           }
-          printf '{"mode":"%s","viewExit":%s,"viewShasum":%s,"viewErrorCode":%s,"localSha1":"%s","submitExit":0,"submitKind":%s,"artifactVerified":true}' \
+          printf '{"mode":"%s","viewExit":%s,"viewShasum":%s,"viewErrorCode":%s,"localSha1":"%s","submitExit":0,"submitKind":%s,"submitOutcome":"ok","artifactVerified":true}' \
             "$MODE" "${VIEW_EXIT:-null}" "$(json_or_null "$VIEW_SHASUM")" \
             "$(json_or_null "$VIEW_ERR_CODE")" "$LOCAL_SHA1" \
             "$(json_or_null "$SUBMIT_KIND")" > "$RUNNER_TEMP/classify-verify-input.json"
