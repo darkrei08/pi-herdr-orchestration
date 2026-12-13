@@ -215,8 +215,31 @@ export default function (pi, deps = {}) {
       },
       required: ["task", "state"]
     },
-    async execute(_id, params) {
-      const entry = supervisor.report({ ...params, silent: true, nonBlocking: true });
+    async execute(_id, params, _signal, _onUpdate, ctx) {
+      // Claim propagation (#360): when the caller omits pew_run_id, derive it
+      // read-only from the task's bound record in the mailbox dir. Fail-open
+      // to the caller value only when no binding exists (or lookup fails):
+      // an unbound legacy report keeps its current behaviour, a bound task
+      // report without a claim is still refused by mailbox admission.
+      const reportParams = { ...params };
+      if (!reportParams.pew_run_id && !reportParams.pewRunId && !reportParams["pew-run-id"] && reportParams.task) {
+        try {
+          const boundRunId = latestReport(runDir(reportParams), reportParams.task)?.pew_binding?.runId;
+          if (boundRunId) reportParams.pew_run_id = boundRunId;
+        } catch { /* no readable binding: keep the caller value as-is */ }
+      }
+      // Session propagation (#360): only an authoritative host source counts
+      // (extension deps deps.sessionId/deps.session, or the Pi tool ctx) —
+      // never the task record's stored identity (a predecessor claim) and
+      // never an invented value. A caller-supplied session passes through
+      // exactly as before (mailbox E3-joins it against the journal); when
+      // neither caller nor host supplies one, the field is omitted and the
+      // gate relies on the pinned role/agent binding.
+      if (!reportParams.session) {
+        const authoritativeSession = deps.sessionId ?? deps.session ?? ctx?.sessionId ?? null;
+        if (typeof authoritativeSession === "string" && authoritativeSession) reportParams.session = authoritativeSession;
+      }
+      const entry = supervisor.report({ ...reportParams, silent: true, nonBlocking: true });
       // Talking label: presentation only, derived from the persisted task and
       // state, never from caller free text. A skip is a warning, not a failure.
       renamePane(entry.identity?.pane ?? params.pane ?? process.env.HERDR_PANE_ID, paneLabel(entry.task, entry.state), deps);
