@@ -3,6 +3,7 @@
 // reporter. Each forge path gets one failing-first test here.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -2187,6 +2188,42 @@ test("#360 inv7: successor stamp sites refuse an untyped-budget successor run", 
       assert.throws(() => readRecord(r2, "I#360"), /ENOENT/);
     } finally { rmSync(root, { recursive: true, force: true }); }
   }
+  // first-claim report site: unbound task claimed by an untyped run
+  {
+    const dir = mkdtempSync(join(tmpdir(), "orch-360-budget-first-report-"));
+    try {
+      const sup = supervisorWith(new Map([[RUN_A, pewRun({ budget: null })]]));
+      assert.throws(
+        () => sup.report({ dir, run: "r1", task: "I#360-first", state: "WORKING", pew_run_id: RUN_A, summary: "first claim", silent: true, nonBlocking: true }),
+        /typed budget/,
+      );
+      assert.throws(() => readRecord(dir, "I#360-first"), /ENOENT/);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+  // first-claim interaction site: unbound task asked by an untyped run
+  {
+    const dir = mkdtempSync(join(tmpdir(), "orch-360-budget-first-ask-"));
+    try {
+      const sup = supervisorWith(new Map([[RUN_A, pewRun({ budget: null })]]));
+      assert.throws(
+        () => sup.ask({ dir, run: "r1", task: "I#360-first-ask", question: "first ask?", pew_run_id: RUN_A, silent: true, nonBlocking: true }),
+        /typed budget/,
+      );
+      assert.throws(() => readRecord(dir, "I#360-first-ask"), /ENOENT/);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+  // idempotent rebind site: same run rebinds after its journal budget is gone
+  {
+    const dir = mkdtempSync(join(tmpdir(), "orch-360-budget-rebind-"));
+    try {
+      const runs = new Map([[RUN_A, pewRun()]]);
+      const sup = supervisorWith(runs);
+      const bound = sup.bindTask({ dir, run: "r1", task: "I#360-rebind", pew_run_id: RUN_A });
+      runs.set(RUN_A, pewRun({ budget: null }));
+      assert.throws(() => sup.bindTask({ dir, run: "r1", task: "I#360-rebind", pew_run_id: RUN_A }), /typed budget/);
+      assert.equal(readRecord(dir, "I#360-rebind").seq, bound.seq);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
 });
 
 // #360 CLOSED inventory: a bound task may close only from the verifier
@@ -2248,8 +2285,12 @@ test("#360 D1: fullCandidateCoverage(base..candidate) catches uncovered earlier-
     const tipOnly = fullCandidateCoverage({ baseCommit: base, candidate, dir, reviewedPaths: ["commit2.txt"] });
     assert.equal(tipOnly.status, "blocked");
     assert.deepEqual(tipOnly.uncoveredPaths, ["commit1.txt"]);
-    const full = fullCandidateCoverage({ baseCommit: base, candidate, dir, fileHashes: { "commit1.txt": "a".repeat(64), "commit2.txt": "b".repeat(64) } });
+    const sha = (text) => createHash("sha256").update(text).digest("hex");
+    const full = fullCandidateCoverage({ baseCommit: base, candidate, dir, fileHashes: { "commit1.txt": sha("one\n"), "commit2.txt": sha("two\n") } });
     assert.equal(full.status, "verified");
+    const bogus = fullCandidateCoverage({ baseCommit: base, candidate, dir, fileHashes: { "commit1.txt": "a".repeat(64), "commit2.txt": sha("two\n") } });
+    assert.equal(bogus.status, "blocked");
+    assert.match(bogus.reason, /hash/);
     assert.deepEqual(full.changedPaths, ["commit1.txt", "commit2.txt"]);
     const missingBase = fullCandidateCoverage({ candidate, dir, reviewedPaths: ["commit1.txt", "commit2.txt"] });
     assert.equal(missingBase.status, "blocked");
@@ -2257,4 +2298,106 @@ test("#360 D1: fullCandidateCoverage(base..candidate) catches uncovered earlier-
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// #360 residual: deletion diff hashes are recomputed from base..candidate,
+// not trusted from the supplied reviewed set.
+test("#360 D1: fullCandidateCoverage recomputes deletion diff hashes", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-360-fullcand-del-"));
+  const git = (args, encoding = "utf8") => {
+    const r = spawnSync("git", args, { cwd: dir, encoding });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout;
+  };
+  try {
+    git(["init", "-q", "-b", "main"]);
+    git(["config", "user.email", "test@example.com"]);
+    git(["config", "user.name", "Test"]);
+    writeFileSync(join(dir, "gone.txt"), "gone\n");
+    git(["add", "."]);
+    git(["commit", "-qm", "base"]);
+    const base = git(["rev-parse", "HEAD"]).trim();
+    git(["rm", "-q", "gone.txt"]);
+    writeFileSync(join(dir, "keep.txt"), "keep\n");
+    git(["add", "."]);
+    git(["commit", "-qm", "delete and keep"]);
+    const candidate = git(["rev-parse", "HEAD"]).trim();
+    const sha = (data) => createHash("sha256").update(data).digest("hex");
+    const diffHash = sha(git(["diff", "--binary", base, candidate, "--", "gone.txt"], null));
+    const ok = fullCandidateCoverage({ baseCommit: base, candidate, dir, fileHashes: { "keep.txt": sha("keep\n") }, deletedFiles: [{ path: "gone.txt", diff_hash: diffHash }] });
+    assert.equal(ok.status, "verified", ok.reason);
+    const bad = fullCandidateCoverage({ baseCommit: base, candidate, dir, fileHashes: { "keep.txt": sha("keep\n") }, deletedFiles: [{ path: "gone.txt", diff_hash: "a".repeat(64) }] });
+    assert.equal(bad.status, "blocked");
+    assert.match(bad.reason, /deletion/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// #360 residual: a successor bindTask stamps the predecessor's pinned
+// baseCommit, never the successor worktree HEAD.
+test("#360: successor bindTask preserves original baseCommit when successor HEAD differs", () => {
+  const repo = gitRepo();
+  try {
+    const dir = mkdtempSync(join(tmpdir(), "orch-360-base-successor-"));
+    try {
+      const runs = new Map([
+        [RUN_A, pewRun({ worktrees: [{ owner: "o", path: repo.dir, branch: "ticket/288-bound", base: repo.base }] })],
+        [RUN_B, pewRun({ id: RUN_B, retry: { sourceRunId: RUN_A }, worktrees: [{ owner: "o", path: repo.dir, branch: "ticket/288-bound" }] })],
+      ]);
+      const sup = supervisorWith(runs);
+      const first = sup.bindTask({ dir, run: "r1", task: "I#360-succ", pew_run_id: RUN_A });
+      assert.equal(first.pew_binding.baseCommit, repo.base);
+      runs.set(RUN_A, pewRun({ state: "failed", worktrees: [{ owner: "o", path: repo.dir, branch: "ticket/288-bound", base: repo.base }] }));
+      const successor = sup.bindTask({ dir, run: "r1", task: "I#360-succ", pew_run_id: RUN_B });
+      assert.equal(successor.pew_binding.runId, RUN_B);
+      assert.equal(successor.pew_binding.baseCommit, repo.base);
+      assert.notEqual(successor.pew_binding.baseCommit, repo.boundHead);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { rmSync(repo.dir, { recursive: true, force: true }); }
+});
+
+// #360 residual: refreshBinding never invents a base from worktree HEAD;
+// it fills only from a journal-recorded worktree base, else stays absent.
+test("#360: refreshBinding fills baseCommit only from journal base, never HEAD", () => {
+  const repo = gitRepo();
+  try {
+    const dir = mkdtempSync(join(tmpdir(), "orch-360-base-refresh-"));
+    try {
+      const runs = new Map([[RUN_A, pewRun()]]);
+      const sup = supervisorWith(runs);
+      const bound = sup.bindTask({ dir, run: "r1", task: "I#360-refresh", pew_run_id: RUN_A });
+      assert.equal(bound.pew_binding.baseCommit, undefined);
+      runs.set(RUN_A, pewRun({ worktrees: [{ owner: "o", path: repo.dir, branch: "ticket/288-bound" }] }));
+      sup.report({ dir, run: "r1", task: "I#360-refresh", state: "WORKING", pew_run_id: RUN_A, session: SESSION_A, summary: "journal worktree, no base", silent: true, nonBlocking: true });
+      assert.equal(readRecord(dir, "I#360-refresh").pew_binding.baseCommit, undefined);
+      runs.set(RUN_A, pewRun({ worktrees: [{ owner: "o", path: repo.dir, branch: "ticket/288-bound", base: repo.base }] }));
+      sup.report({ dir, run: "r1", task: "I#360-refresh", state: "WORKING", pew_run_id: RUN_A, session: SESSION_A, summary: "journal base recorded", silent: true, nonBlocking: true });
+      assert.equal(readRecord(dir, "I#360-refresh").pew_binding.baseCommit, repo.base);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { rmSync(repo.dir, { recursive: true, force: true }); }
+});
+
+// #360 CLOSED inventory master-act join: a verifier-bound successor whose
+// reporter session joins the bound expectedAgentId with fresh evidence is
+// admitted past the inventory (clause c; overlaps clause a here because the
+// E3 gate pre-empts an exclusive same-run master act). Dummy evidence only
+// gates the persisted terminal state, as in the ORCH-12 pattern.
+test("#360 CLOSED: session joining bound expectedAgentId with fresh evidence passes inventory", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-360-closed-master-"));
+  try {
+    const revAgent = { id: `${RUN_B}:1`, name: "rev", label: "rev", state: "running", parentId: null, structuralPath: [], model: null, requestedModel: null, sessionId: SESSION_B, sessionIds: [SESSION_B] };
+    const runs = new Map([[RUN_A, pewRun({ agentConfigurations: [{ label: "dev", model: null, settingsRole: "developer" }] })]]);
+    const sup = supervisorWith(runs);
+    sup.bindTask({ dir, run: "r1", task: "I#360-master", pew_run_id: RUN_A, expectedAgentId: `${RUN_A}:1` });
+    sup.report({ dir, run: "r1", task: "I#360-master", state: "WORKING", pew_run_id: RUN_A, session: SESSION_A, summary: "developer working", silent: true, nonBlocking: true });
+    runs.set(RUN_A, pewRun({ state: "completed", agentConfigurations: [{ label: "dev", model: null, settingsRole: "developer" }] }));
+    runs.set(RUN_B, pewRun({ id: RUN_B, parentRunId: RUN_A, agents: [revAgent], agentConfigurations: [{ label: "rev", model: null, settingsRole: "verifier" }] }));
+    const successor = sup.bindTask({ dir, run: "r1", task: "I#360-master", pew_run_id: RUN_B, expectedAgentId: `${RUN_B}:1` });
+    assert.equal(successor.pew_binding.expectedAgentId, `${RUN_B}:1`);
+    const working = sup.report({ dir, run: "r1", task: "I#360-master", state: "WORKING", pew_run_id: RUN_B, session: SESSION_B, summary: "verifier successor working", silent: true, nonBlocking: true });
+    const closed = sup.report({ dir, run: "r1", task: "I#360-master", state: "CLOSED", pew_run_id: RUN_B, session: SESSION_B, summary: "verifier-bound close joining expectedAgentId", evidence_binding: { task: "I#360-master" }, checks: ["unit=PASS"], required_checks: ["unit"], silent: true, nonBlocking: true });
+    assert.ok(closed.seq > working.seq);
+    assert.equal(closed.pew_binding.expectedAgentId, `${RUN_B}:1`);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

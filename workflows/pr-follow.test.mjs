@@ -32,7 +32,7 @@ const cleanGithub = (overrides = {}) => ({
   ...overrides,
 });
 
-function harness({ github, dir = mkdtempSync(join(tmpdir(), "pr-follow-")) }) {
+function harness({ github, dir = mkdtempSync(join(tmpdir(), "pr-follow-")), fullCoverage }) {
   const reports = [];
   const asks = [];
   const launches = [];
@@ -64,6 +64,7 @@ function harness({ github, dir = mkdtempSync(join(tmpdir(), "pr-follow-")) }) {
     },
     store: createFileStore({ dir }),
     answer: mailboxAnswer({ dir }),
+    ...(fullCoverage ? { fullCoverage } : {}),
   };
   return {
     dir,
@@ -200,6 +201,27 @@ test("an unautomatable decision asks, pauses and resumes from the mailbox reply"
   assert.ok(h.reports.at(-1).checks.includes("merge=PASS"));
   assert.equal(h.record().state, "WORKING");
   rmSync(h.dir, { recursive: true, force: true });
+});
+
+test("full-candidate coverage gates merge: uncovered blocks, verified completes", async () => {
+  const blocked = harness({
+    github: cleanGithub(),
+    fullCoverage: async () => ({ status: "blocked", reason: "commit1.txt changed between baseCommit and candidate but was not reviewed" }),
+  });
+  const refused = await blocked.run({ target: "pr", id: 27, merge: "auto" });
+  assert.equal(refused.status, "BLOCKED");
+  assert.equal(refused.reason, REASON.MERGE_BLOCKED);
+  assert.ok(blocked.reports.at(-1).summary.includes("commit1.txt"));
+  assert.ok(blocked.reports.at(-1).checks.includes("merge=FAIL"));
+  rmSync(blocked.dir, { recursive: true, force: true });
+
+  const verified = harness({
+    github: cleanGithub(),
+    fullCoverage: async () => ({ status: "verified", reason: "reviewed set covers every path" }),
+  });
+  const completed = await verified.run({ target: "pr", id: 27, merge: "auto" });
+  assert.equal(completed.status, "COMPLETED");
+  rmSync(verified.dir, { recursive: true, force: true });
 });
 
 test("the workflow registers through the existing workflow extension registry", () => {

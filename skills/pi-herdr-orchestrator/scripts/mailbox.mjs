@@ -775,22 +775,26 @@ export function sameWorktreePath(left, right) {
 // baseCommit stamp (#360 D1, ADR-003): pinned once at first bind and never
 // moved by refresh/successor stamps. Sound sources, in order: (1) the
 // journal worktree entry's own `base` (the commit the worktree was created
-// from), (2) HEAD of the bound worktree at bind time, (3) the bound branch
-// tip resolved only inside the journal-recorded cwd. A journal base is
-// accepted only when it resolves to that exact commit (content-addressed);
-// HEAD/branch sources never fall back to an unrelated process cwd.
-function resolveBaseCommit({ record = null, branch = null, worktreePath = null, base = null } = {}) {
+// from), validated ONLY in the journal-recorded worktree (never the process
+// cwd or record.cwd — no recorded/existing worktree leaves it unstamped),
+// (2) HEAD of the bound worktree at FIRST bind only, (3) the bound branch
+// tip resolved only inside the journal-recorded cwd. Refresh passes
+// journalBaseOnly: it may fill source (1) but never invents a base from a
+// later HEAD/branch tip; absent stays absent (fail-closed downstream).
+function resolveBaseCommit({ record = null, branch = null, worktreePath = null, base = null, journalBaseOnly = false } = {}) {
   const resolves = (value, cwd) => {
     if (typeof value !== "string" || !/^[0-9a-f]{40,64}$/i.test(value)) return null;
-    const r = spawnSync("git", ["rev-parse", "--verify", `${value}^{commit}`], { cwd: cwd ?? undefined, encoding: "utf8" });
+    const r = spawnSync("git", ["rev-parse", "--verify", `${value}^{commit}`], { cwd, encoding: "utf8" });
     return r.status === 0 && r.stdout.trim().toLowerCase() === value.toLowerCase() ? r.stdout.trim() : null;
   };
   if (base) {
-    for (const cwd of [worktreePath && existsSync(worktreePath) ? worktreePath : null, record?.cwd ?? null, null]) {
-      const found = resolves(base, cwd);
+    if (worktreePath && existsSync(worktreePath)) {
+      const found = resolves(base, worktreePath);
       if (found) return found;
     }
+    return null;
   }
+  if (journalBaseOnly) return null;
   if (worktreePath && existsSync(worktreePath)) {
     const head = spawnSync("git", ["rev-parse", "HEAD"], { cwd: worktreePath, encoding: "utf8" });
     if (head.status === 0 && /^[0-9a-f]{40,64}$/i.test(head.stdout.trim())) return head.stdout.trim();
@@ -802,12 +806,12 @@ function resolveBaseCommit({ record = null, branch = null, worktreePath = null, 
   return null;
 }
 
-function bindingFromRecord(record, { branch = null, worktreePath = null, expectedRole = null, expectedAgentId = null, rolePinPending = false, predecessorSession = null, baseCommit = null } = {}) {
+function bindingFromRecord(record, { branch = null, worktreePath = null, expectedRole = null, expectedAgentId = null, rolePinPending = false, predecessorSession = null, baseCommit = null, journalBaseOnly = false } = {}) {
   const worktree = record.worktrees?.find((item) => branch && item.branch === branch)
     ?? record.worktrees?.find((item) => worktreePath && sameWorktreePath(item.path, worktreePath))
     ?? record.worktrees?.[0]
     ?? null;
-  const resolvedBaseCommit = baseCommit ?? resolveBaseCommit({ record, branch: branch ?? worktree?.branch ?? null, worktreePath: worktreePath ?? worktree?.path ?? null, base: worktree?.base ?? null });
+  const resolvedBaseCommit = baseCommit ?? resolveBaseCommit({ record, branch: branch ?? worktree?.branch ?? null, worktreePath: worktreePath ?? worktree?.path ?? null, base: worktree?.base ?? null, journalBaseOnly });
   return {
     runId: record.id,
     parentRunId: record.parentRunId ?? null,
@@ -861,6 +865,7 @@ function refreshBinding(binding, record) {
   const identified = bindingFromRecord(record, {
     branch: binding.branch ?? null,
     worktreePath: binding.worktreePath ?? null,
+    journalBaseOnly: true,
   });
   return {
     ...binding,
@@ -870,8 +875,9 @@ function refreshBinding(binding, record) {
     branch: binding.branch ?? identified.branch ?? null,
     worktreePath: binding.worktreePath ?? identified.worktreePath ?? null,
     owner: binding.owner ?? identified.owner ?? null,
-    // baseCommit is pinned at first bind: refresh fills it only when the
-    // stored binding lacks it, never moves a stamped value.
+    // baseCommit is pinned at first bind: refresh fills it only from a
+    // journal-recorded worktree base when the stored binding lacks it,
+    // never from a later HEAD, and never moves a stamped value.
     ...(binding.baseCommit || identified.baseCommit ? { baseCommit: binding.baseCommit ?? identified.baseCommit } : {}),
   };
 }
@@ -1843,7 +1849,7 @@ function bindTaskWithSupervisor(opts, reader) {
     // worktree. The same run on a different worktree (fanout) stays admitted.
     assertWorktreeFreeForTask(dir, opts.task, { branch, worktreePath }, reader);
     const binding = {
-      ...bindingFromRecord(record, { branch, worktreePath, expectedRole, expectedAgentId, rolePinPending, predecessorSession: prevBound ? (normalizeIdentity(prev.identity)?.session ?? null) : null }),
+      ...bindingFromRecord(record, { branch, worktreePath, expectedRole, expectedAgentId, rolePinPending, predecessorSession: prevBound ? (normalizeIdentity(prev.identity)?.session ?? null) : null, baseCommit: prevBound?.baseCommit ?? null }),
       owner: opts.owner ?? worktree?.owner ?? null,
     };
     // Bind creates the pre-launch ASSIGNED record for a fresh binding; it

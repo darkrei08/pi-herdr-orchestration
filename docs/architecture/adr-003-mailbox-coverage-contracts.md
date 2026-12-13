@@ -22,9 +22,16 @@ Two distinct coverage contracts, never conflated:
    candidate, dir})` (exported from `review-contract.mjs`, re-exported with
    bound-record lookup from `mailbox.mjs`) measures `baseCommit..candidate`
    and requires the reviewed set (file hashes + deleted files, or an explicit
-   `reviewedPaths`) to cover **every** changed path. A tip-only reviewed set
-   that passes contract 1 fails this gate when an earlier commit on the
-   branch touched files the tip commit did not.
+   `reviewedPaths`) to cover **every** changed path. In hash-bound mode it
+   recomputes SHA-256 of candidate file contents and SHA-256 of
+   `baseCommit..candidate` deletion diffs (mirroring `gitCandidateReview`);
+   any mismatch fails closed. A tip-only reviewed set that passes contract 1
+   fails this gate when an earlier commit on the branch touched files the tip
+   commit did not. **Production caller:** the pr-follow MERGE phase
+   (`workflows/pr-follow.mjs`, `workflowPorts.fullCoverage` ->
+   `mailbox.mjs fullCandidateCoverage({task, dir, candidate})`) runs this
+   gate after CI/approval/mergeability and before the merge decision;
+   non-verified coverage blocks with `MERGE_BLOCKED` (fail-closed).
 
 Chosen mode: **per-commit receipts + full-candidate gate**, explicitly NOT
 squash-only. Squash-only was rejected because it would discard the per-commit
@@ -35,11 +42,16 @@ would force re-review of a synthetic commit no reviewer ever saw.
 
 `pew_binding.baseCommit` is stamped once at first bind and is the pin the
 full-candidate gate measures from. Sound sources, in order: (1) the journal
-worktree entry's `base` (the commit the worktree was created from); (2) HEAD
-of the bound worktree at bind time; (3) the bound branch tip resolved only
-inside the journal-recorded cwd. It is never derived from the process cwd of
-an unrelated checkout, and refresh/successor stamps fill it only when absent
-— a successor inherits the original task base, never its own HEAD.
+worktree entry's `base` (the commit the worktree was created from), validated
+only inside the journal-recorded worktree — no recorded/existing worktree
+leaves it unstamped; (2) HEAD of the bound worktree at FIRST bind only;
+(3) the bound branch tip resolved only inside the journal-recorded cwd. It
+is never derived from the process cwd of an unrelated checkout. Successor
+stamps (including `bindTask` supersede) carry the predecessor's pinned
+`baseCommit` unchanged — never the successor's HEAD. Refresh fills a missing
+stamp only from a journal-recorded worktree `base` in that worktree; it
+never late-fills from a later HEAD/branch tip, and absent stays absent
+(blocked downstream, never guessed).
 
 ## Invalidation
 
