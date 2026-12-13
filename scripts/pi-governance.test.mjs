@@ -215,6 +215,47 @@ test("missing --tarball is structured unavailable exit 3", (t) => {
   assert.match(payload.message, /nope\.tgz/);
 });
 
+test("events lists the governance catalog as JSON exit 0", (t) => {
+  const dir = makeRepo(t);
+  const result = run(dir, ["events"]);
+  assert.equal(result.status, 0, result.stderr);
+  const payload = jsonStdout(result);
+  assert.equal(payload.command, "events");
+  assert.equal(payload.schema, "governance-events/1");
+  assert.equal(payload.events.length, 12);
+  assert.equal(new Set(payload.events.map((event) => event.name)).size, 12);
+  assert.equal(payload.events[0].name, "governance.ticket.opened");
+  assert.ok(payload.events.every((event) => event.eligibleActors.includes(event.owner)));
+});
+
+test("events validate exits 0 for a valid event and 1 for an invalid event", (t) => {
+  const dir = makeRepo(t);
+  writeFileSync(join(dir, "valid-event.json"), `${JSON.stringify({ name: "governance.ticket.opened", actor: "master", evidence: { ticketRef: "#42" } })}\n`);
+  const valid = run(dir, ["events", "validate", "valid-event.json"]);
+  assert.equal(valid.status, 0, valid.stderr);
+  assert.deepEqual(jsonStdout(valid), { command: "events validate", valid: true, errors: [] });
+
+  writeFileSync(join(dir, "invalid-event.json"), `${JSON.stringify({ name: "governance.nope", actor: "master", evidence: {} })}\n`);
+  const invalid = run(dir, ["events", "validate", "invalid-event.json"]);
+  assert.equal(invalid.status, 1, invalid.stderr);
+  const payload = jsonStdout(invalid);
+  assert.equal(payload.valid, false);
+  assert.ok(payload.errors.includes("UNKNOWN_EVENT"));
+});
+
+test("events validate usage and parse errors exit 2", (t) => {
+  const dir = makeRepo(t);
+  for (const args of [["events", "validate"], ["events", "validate", "missing.json"], ["events", "bogus"]]) {
+    const result = run(dir, args);
+    assert.equal(result.status, 2, `${args.join(" ")}: ${result.stdout} ${result.stderr}`);
+    assert.equal(JSON.parse(result.stderr).error, "usage");
+  }
+  writeFileSync(join(dir, "broken.json"), "not json\n");
+  const broken = run(dir, ["events", "validate", "broken.json"]);
+  assert.equal(broken.status, 2);
+  assert.equal(JSON.parse(broken.stderr).error, "usage");
+});
+
 test("usage error exits 2 with JSON on stderr", (t) => {
   const dir = makeRepo(t);
   const result = spawnSync(process.execPath, [CLI, "release", "verify", "a", "b", "--repo", dir], { encoding: "utf8" });

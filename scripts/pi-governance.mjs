@@ -10,8 +10,9 @@ import { pathToFileURL } from "node:url";
 import { classifyRelease, fingerprintFile } from "./release-classify.mjs";
 import { runCli } from "../skills/pi-herdr-orchestrator/scripts/companion-controller.mjs";
 import { computeFrontier } from "../skills/pi-herdr-orchestrator/scripts/companion-snapshot.mjs";
+import { GOVERNANCE_EVENT_SCHEMA, listGovernanceEvents, validateGovernanceEvent } from "../skills/pi-herdr-orchestrator/scripts/governance-events.mjs";
 
-const COMMANDS = ["status", "doctor", "reconcile", "frontier", "gates", "release", "companion", "help"];
+const COMMANDS = ["status", "doctor", "reconcile", "frontier", "gates", "release", "companion", "events", "help"];
 const VALUE_FLAGS = new Set(["--repo", "--tag", "--tickets", "--edges", "--snapshot", "--input", "--tarball", "--timeout-ms"]);
 // Companion flags accepted by companion-controller runCli; anything else after `companion <verb>` is a usage error.
 const COMPANION_FLAGS = new Set(["--model-json", "--prior-requests-json", "--existing-status", "--last-seen-at", "--identity-name", "--owned", "--repo-slug", "--remote", "--root", "--lead-pane", "--request-id", "--command-json"]);
@@ -342,6 +343,19 @@ async function releasePayload(repo, opts, rest) {
   return null;
 }
 
+function eventsPayload(repo, rest) {
+  if (rest.length === 1) {
+    return { payload: { command: "events", schema: GOVERNANCE_EVENT_SCHEMA, events: listGovernanceEvents() }, code: 0 };
+  }
+  const sub = rest[1];
+  if (sub !== "validate") throw new UsageError("events requires no arguments or the validate subcommand");
+  if (rest.length !== 3) throw new UsageError("events validate requires exactly one file path");
+  const parsed = readJson(localPath(repo, rest[2]));
+  if (!parsed.ok) throw new UsageError(`events validate file unreadable or invalid JSON: ${parsed.error}`);
+  const result = validateGovernanceEvent(parsed.value);
+  return { payload: { command: "events validate", valid: result.valid, errors: result.errors }, code: result.valid ? 0 : 1 };
+}
+
 async function main(argv) {
   const { opts, rest } = parseArgs(argv);
   const [command] = rest;
@@ -369,6 +383,10 @@ async function main(argv) {
     const result = await releasePayload(opts.repo, opts, rest);
     if (result !== null) emit(result.payload, result.code);
     return;
+  }
+  if (command === "events") {
+    const result = eventsPayload(opts.repo, rest);
+    return emit(result.payload, result.code);
   }
   if (command === "companion") {
     const verb = rest[1];
