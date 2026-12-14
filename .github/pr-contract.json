@@ -1,0 +1,25 @@
+{
+  "baseBranch": "dev",
+  "branchPattern": "<type>/<short-description>",
+  "branchTypes": ["feat", "fix", "docs", "chore", "refactor"],
+  "gate": {
+    "commands": ["npm test", "npm run lint", "npm run check", "git diff --check"]
+  },
+  "evidence": {
+    "required": [
+      "every gate command run, with its exit code and outcome",
+      "every check not run, with the reason it could not run"
+    ]
+  },
+  "labels": {
+    "typeLabel": "type:*",
+    "exactlyOneTypeLabel": true,
+    "afk": "ready-for-agent"
+  },
+  "review": {
+    "config": ".gga",
+    "configOptional": true,
+    "rulesFile": "AGENTS.md"
+  },
+  "codeowners": "CODEOWNERS"
+}

@@ -19,7 +19,7 @@ The master does not advance a repository because a different repository passed. 
 
 - Verify reviewer findings before forwarding them as blockers; discard style-only noise unless repository policy makes it blocking.
 - Require a fix or written disposition for each actionable finding.
-- Cap repeated fix/review rounds at three. After the cap, stop and ask the owner to reconsider the approach.
+- Cap repeated fix/review rounds at three. After the cap, stop and ask the owner to reconsider the approach. `orch_loop_step` enforces this cap mechanically and records each round; the policy here is the decision it implements, and [loop-and-lessons.md](loop-and-lessons.md) is the contract.
 - After the initial passes, re-review only the new diff and do not repeat already-resolved findings.
 - Bind approval to the exact commit or candidate. Any unverified commit invalidates that approval.
 - A worker model failure is nonterminal, but unchanged replay is not progress: inspect assignment, filesystem effects, and mailbox state before deciding whether to retry.

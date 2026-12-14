@@ -1,8 +1,14 @@
 {
   "name": "pi-herdr-orchestration",
-  "version": "1.8.8",
+  "version": "1.13.0",
+  "publishConfig": {
+    "access": "public"
+  },
   "description": "Deterministic multi-agent repository orchestration for Pi, Herdr, and AI coding agents",
   "type": "module",
+  "bin": {
+    "pi-harness-governance": "./scripts/pi-harness-governance.mjs"
+  },
   "main": "skills/pi-herdr-orchestrator/scripts/check-environment.mjs",
   "scripts": {
     "lint": "node scripts/lint.mjs",
@@ -33,6 +39,9 @@
     "init-repos": "node scripts/init-repositories.mjs",
     "init-repos:apply": "node scripts/init-repositories.mjs --apply",
     "mailbox": "node scripts/mailbox.mjs",
+    "review:gate": "node scripts/gga-gate.mjs",
+    "governance": "node scripts/pi-harness-governance.mjs",
+    "test:governance": "node --test scripts/pi-harness-governance.test.mjs",
     "mailbox:status": "node scripts/mailbox.mjs status",
     "test:roster": "node --test scripts/agent-roster-diagnostic.test.mjs",
     "test:dispatch": "node --test skills/pi-herdr-orchestrator/scripts/dispatch.test.mjs",
@@ -49,7 +58,9 @@
     "test:anthropic-small-business": "node --test skills/pi-herdr-orchestrator/scripts/check-anthropic-small-business.test.mjs",
     "test:production-lifecycle": "node --test skills/pi-herdr-orchestrator/scripts/production-lifecycle.test.mjs",
     "test:model-fit": "node --test skills/pi-herdr-orchestrator/scripts/model-fit-evidence.test.mjs",
-    "test": "node scripts/test-all.mjs"
+    "test": "node scripts/test-all.mjs",
+    "test:changed": "node scripts/test-changed.mjs",
+    "test:e2e": "node scripts/e2e-lifecycle.mjs"
   },
   "keywords": [
     "pi",
@@ -64,6 +75,7 @@
     "extensions": [
       "./extensions/index.mjs",
       "./extensions/capability-preflight.mjs",
+      "./extensions/role-stamp.mjs",
       "./extensions/workflow-autostart.mjs",
       "./workflows/pr-follow.mjs"
     ],

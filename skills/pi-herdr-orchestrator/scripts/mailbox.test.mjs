@@ -2,14 +2,42 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { classify, classifyLiveness, storeEvidence, readEvidence, deriveLifecycle, fileFor, parse, report, ask, reply, runDir, validateEvidenceBinding, notifyAgent, STATES, LIFECYCLE_STATES } from "./mailbox.mjs";
+import { fileURLToPath } from "node:url";
+import { classify, classifyLiveness, storeEvidence, readEvidence, deriveLifecycle, fileFor, history, historyRow, parse, report, ask, reply, runDir, validateEvidenceBinding, createMailboxSupervisor, resolvePinnedVerifierCommands, notifyAgent, readReports, latestReport, STATES, LIFECYCLE_STATES } from "./mailbox.mjs";
 import { withLock } from "./lock.mjs";
+import { canonicalPath } from "../../../scripts/worktree-factory.mjs";
+import { createGraphState, loadGraphState, persistGraphState } from "./graph-supervisor.mjs";
 
 const now = Date.parse("2026-10-09T12:00:00Z");
 const min = 60_000;
+const PEW_RUN = "run-pew-2";
+const PEW_SESSION = "sess-reviewer";
+const PEW_RUN_VERIFIER = "run-pew-3";
+const PEW_SESSION_VERIFIER = "sess-verifier";
+//NOTE: D2 (#353) stub journal: completed reviewer/verifier runs with
+//lineage (parentRunId chain) and role stamps, so terminal reports join
+//claim+session and satisfy ORCH-03 distinctness (READY=reviewer run,
+//CLOSED=verifier successor run).
+const pewStubRecord = (id, label, session, parentRunId) => ({
+  id,
+  state: "completed",
+  parentRunId,
+  budget: { tokens: { soft: 100000, hard: 200000 }, agentLaunches: { hard: 32 } },
+  budgetVersion: 1,
+  worktrees: [{ path: process.cwd(), branch: null }],
+  agents: [{ id: `${id}:1`, name: label, label, state: "completed", parentId: null, structuralPath: [], model: { provider: "p", model: "m", thinking: "high" }, requestedModel: null, sessionId: session, sessionIds: [session] }],
+  agentConfigurations: [{ label, settingsRole: label }],
+});
+const pewStubReader = ({ runId }) => runId === PEW_RUN
+  ? pewStubRecord(PEW_RUN, "reviewer", PEW_SESSION, "run-pew-1")
+  : runId === PEW_RUN_VERIFIER
+    ? pewStubRecord(PEW_RUN_VERIFIER, "verifier", PEW_SESSION_VERIFIER, PEW_RUN)
+    : null;
+const stubReport = (providerVerifier = () => ({ status: "verified" })) =>
+  createMailboxSupervisor({ providerVerifier, pewRunReader: pewStubReader }).report;
 const entry = (state, agoMin = 0, extra = {}) => ({
   state,
   updated_at: new Date(now - agoMin * min).toISOString(),
@@ -85,6 +113,16 @@ const memoryEvidence = (dir, task, candidate, observation = "obs-test") => {
   const memory = { task, run: "run-test", candidate, provider: "engram", status: "PERSISTED", ref: `engram:${observation}` };
   memory.receipt = storeEvidence(dir, JSON.stringify(memory));
   return memory;
+};
+// F6 supervisor seam: terminal tests verify through a supervisor-constructed
+// mailbox, never through a per-report callback on the production report().
+const verifiedReport = () => createMailboxSupervisor({ providerVerifier: () => ({ status: "verified" }), pewRunReader: pewStubReader }).report;
+// E8 fixture: store a reviewer-report artifact bound to this review and
+// return the review carrying report_ref/report_digest.
+const reviewerReportLink = (dir, review) => {
+  const report = { task: review.task, run: review.run, candidate: review.candidate, provider: review.provider, status: review.status, output_digest: review.output_digest, scope_digest: review.scope_digest };
+  const content = JSON.stringify(report);
+  return { ...review, report_ref: storeEvidence(dir, content), report_digest: createHash("sha256").update(content).digest("hex") };
 };
 
 test("identity correlation decides on a reused pane or session", () => {
@@ -291,19 +329,21 @@ test("validateEvidenceBinding blocks evidence from another task or candidate", (
 test("report keeps unavailable review or memory evidence blocked", () => {
   const dir = mkdtempSync(join(tmpdir(), "orch-evidence-binding-"));
   try {
-    const result = report({
+    const result = stubReport()({
       dir,
       run: "run-test",
       task: "I#107",
-      candidate: "commit-107",
+      pew_run_id: PEW_RUN,
+      session: PEW_SESSION,
+      candidate: candidateAtHead(),
       state: "READY",
       summary: "Review unavailable",
       evidence_binding: {
         task: "I#107",
         run: "run-test",
-        candidate: "commit-107",
-        review: { task: "I#107", run: "run-test", candidate: "commit-107", provider: "gga", status: "UNVERIFIED", reason: "GGA unavailable" },
-        memory: { task: "I#107", run: "run-test", candidate: "commit-107", provider: "engram", status: "PERSISTED", ref: "engram:obs-107" }
+        candidate: candidateAtHead(),
+        review: { task: "I#107", run: "run-test", candidate: candidateAtHead(), provider: "gga", status: "UNVERIFIED", reason: "GGA unavailable" },
+        memory: { task: "I#107", run: "run-test", candidate: candidateAtHead(), provider: "engram", status: "PERSISTED", ref: "engram:obs-107" }
       },
       silent: true,
       nonBlocking: true
@@ -338,11 +378,13 @@ test("terminal reports retain required checks from earlier reports", () => {
       silent: true,
       nonBlocking: true
     });
-    const result = report({
+    const result = stubReport()({
       dir,
       run: "run-test",
       task: "I#113",
-      candidate: "commit-113",
+      pew_run_id: PEW_RUN,
+      session: PEW_SESSION,
+      candidate: candidateAtHead(),
       state: "READY",
       checks: ["unit=PASS"],
       silent: true,
@@ -358,11 +400,13 @@ test("terminal reports retain required checks from earlier reports", () => {
 test("report blocks a candidate from becoming ready without evidence", () => {
   const dir = mkdtempSync(join(tmpdir(), "orch-evidence-binding-missing-"));
   try {
-    const result = report({
+    const result = stubReport()({
       dir,
       run: "run-test",
       task: "I#108",
-      candidate: "commit-108",
+      pew_run_id: PEW_RUN,
+      session: PEW_SESSION,
+      candidate: candidateAtHead(),
       state: "READY",
       summary: "Evidence missing",
       silent: true,
@@ -372,11 +416,13 @@ test("report blocks a candidate from becoming ready without evidence", () => {
     assert.equal(result.state, "BLOCKED");
     assert.equal(result.evidence_binding.status, "blocked");
     assert.match(result.evidence_binding.reason, /fresh evidence binding/);
-    const retried = report({
+    const retried = stubReport()({
       dir,
       run: "run-test",
       task: "I#108",
-      candidate: "commit-108",
+      pew_run_id: PEW_RUN,
+      session: PEW_SESSION,
+      candidate: candidateAtHead(),
       state: "READY",
       summary: "Evidence missing",
       silent: true,
@@ -398,20 +444,21 @@ test("report persists a verified evidence binding with the candidate", () => {
       task: "I#108",
       run: "run-test",
       candidate,
-      review: { ...review, ref: reviewRef },
+      review: reviewerReportLink(dir, { ...review, ref: reviewRef }),
       memory: memoryEvidence(dir, "I#108", candidate, "obs-108")
     };
-    const result = report({
+    const result = verifiedReport()({
       dir,
       run: "run-test",
       task: "I#108",
+      pew_run_id: PEW_RUN,
+      session: PEW_SESSION,
       candidate,
       state: "READY",
       summary: "Evidence verified",
       checks: ["unit=PASS"],
       required_checks: ["unit"],
       evidence_binding: binding,
-      providerVerifier: () => ({ status: "verified" }),
       silent: true,
       nonBlocking: true
     });
@@ -420,22 +467,172 @@ test("report persists a verified evidence binding with the candidate", () => {
     assert.equal(result.candidate, candidate);
     assert.equal(result.evidence_binding.status, "verified");
 
-    const replay = report({
+    const replay = verifiedReport()({
       dir,
       run: "run-test",
       task: "I#108",
+      pew_run_id: PEW_RUN,
+      session: PEW_SESSION,
       candidate,
       state: "READY",
       summary: "Evidence verified",
       checks: ["unit=PASS"],
       required_checks: ["unit"],
       evidence_binding: binding,
-      providerVerifier: () => ({ status: "verified" }),
       silent: true,
       nonBlocking: true
     });
     assert.equal(replay.state, "READY");
     assert.equal(replay.seq, result.seq);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("D2: unbound READY without a journal claim is refused fail-closed by default; legacy opt-out downgrades instead", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-d2-unbound-"));
+  try {
+    // Default (required): no claim, no session -> throw before persist.
+    assert.throws(
+      () => verifiedReport()({ dir, run: "run-test", task: "I#d2-a", state: "READY", summary: "self declared", checks: ["unit=PASS"], required_checks: ["unit"], silent: true, nonBlocking: true }),
+      /requires a PEW journal claim/,
+    );
+    assert.throws(() => readFileSync(join(dir, fileFor("I#d2-a")), "utf8"), /ENOENT/);
+    // Claim whose session joins no journal agent -> throw before persist.
+    assert.throws(
+      () => verifiedReport()({ dir, run: "run-test", task: "I#d2-b", pew_run_id: PEW_RUN, session: "sess-nobody", state: "READY", summary: "agentless", checks: ["unit=PASS"], required_checks: ["unit"], silent: true, nonBlocking: true }),
+      /requires a PEW journal claim joined to the reporter session/,
+    );
+    assert.throws(() => readFileSync(join(dir, fileFor("I#d2-b")), "utf8"), /ENOENT/);
+    // Legacy opt-out: same unbound READY downgrades to BLOCKED on write.
+    const legacy = createMailboxSupervisor({ providerVerifier: () => ({ status: "verified" }), pewRunReader: pewStubReader, terminalJournal: "legacy" }).report;
+    const downgraded = legacy({ dir, run: "run-test", task: "I#d2-c", state: "READY", summary: "self declared", checks: ["unit=PASS"], required_checks: ["unit"], silent: true, nonBlocking: true });
+    assert.equal(downgraded.state, "BLOCKED");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("resolvePinnedVerifierCommands pins absolute and PATH-resolved commands, rejects relative paths", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-pin-verifier-"));
+  try {
+    const bin = join(dir, "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "fake-gga"), "#!/bin/sh\nexit 0\n");
+    chmodSync(join(bin, "fake-gga"), 0o755);
+    const fake = join(bin, "fake-gga");
+    const pinned = resolvePinnedVerifierCommands({
+      PATH: bin,
+      ORCH_GGA_VERIFY_COMMAND: "fake-gga",
+      ORCH_GENTLE_VERIFY_COMMAND: "relative/gentle",
+      ORCH_ENGRAM_VERIFY_COMMAND: fake,
+    });
+    assert.equal(pinned.gga, realpathSync(fake));
+    assert.equal(pinned.gentle, null);
+    assert.equal(pinned.engram, realpathSync(fake));
+    const missing = resolvePinnedVerifierCommands({ PATH: "", ORCH_GGA_VERIFY_COMMAND: join(dir, "nope") });
+    assert.equal(missing.gga, null);
+    assert.equal(missing.engram, null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("F6 invariant 12: reporter callback and post-pin env cannot manufacture a terminal PASS", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-f6-forge-"));
+  const savedEnv = {
+    ORCH_GGA_VERIFY_COMMAND: process.env.ORCH_GGA_VERIFY_COMMAND,
+    ORCH_ENGRAM_VERIFY_COMMAND: process.env.ORCH_ENGRAM_VERIFY_COMMAND,
+  };
+  try {
+    const candidate = candidateAtHead();
+    const review = candidateReview("I#288", candidate, "4.6.0");
+    const binding = {
+      task: "I#288",
+      run: "run-test",
+      candidate,
+      review: reviewerReportLink(dir, { ...review, ref: storeEvidence(dir, JSON.stringify(review)) }),
+      memory: memoryEvidence(dir, "I#288", candidate, "obs-288")
+    };
+    const terminalOpts = {
+      dir,
+      run: "run-test",
+      task: "I#288",
+      pew_run_id: PEW_RUN,
+      session: PEW_SESSION,
+      candidate,
+      state: "READY",
+      summary: "Forged terminal attempt",
+      checks: ["unit=PASS"],
+      required_checks: ["unit"],
+      evidence_binding: binding,
+      silent: true,
+      nonBlocking: true
+    };
+    // Callback forge through the production report(): refused before persistence.
+    assert.throws(
+      () => report({ ...terminalOpts, providerVerifier: () => ({ status: "verified" }) }),
+      /providerVerifier is supervisor-only/
+    );
+    assert.equal(readReports(dir).length, 0);
+    // Env forge after the supervisor pinned its commands: env is never re-read.
+    const pinnedReport = createMailboxSupervisor({
+      verifierCommands: { gga: null, gentle: null, engram: null },
+      pewRunReader: pewStubReader,
+    }).report;
+    process.env.ORCH_GGA_VERIFY_COMMAND = "/tmp/fake-gga-forge";
+    process.env.ORCH_ENGRAM_VERIFY_COMMAND = "/tmp/fake-engram-forge";
+    const blocked = pinnedReport(terminalOpts);
+    assert.equal(blocked.state, "BLOCKED");
+    assert.equal(blocked.evidence_binding.status, "unverified");
+    assert.deepEqual(blocked.evidence_binding.provider_verification, { gga: null, gentle: null, engram: null });
+  } finally {
+    for (const [key, value] of Object.entries(savedEnv)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("F6 invariant 12: supervisor-configured verification passes and records the pinned commands", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-f6-supervisor-"));
+  try {
+    const binFile = join(dir, "pinned-gga");
+    writeFileSync(binFile, "#!/bin/sh\nexit 0\n");
+    chmodSync(binFile, 0o755);
+    const candidate = candidateAtHead();
+    const review = candidateReview("I#289", candidate, "4.6.0");
+    const binding = {
+      task: "I#289",
+      run: "run-test",
+      candidate,
+      review: reviewerReportLink(dir, { ...review, ref: storeEvidence(dir, JSON.stringify(review)) }),
+      memory: memoryEvidence(dir, "I#289", candidate, "obs-289")
+    };
+    const supervisor = createMailboxSupervisor({
+      verifierCommands: { gga: binFile, gentle: null, engram: null },
+      providerVerifier: () => ({ status: "verified" }),
+      pewRunReader: pewStubReader,
+    });
+    const result = supervisor.report({
+      dir,
+      run: "run-test",
+      task: "I#289",
+      pew_run_id: PEW_RUN,
+      session: PEW_SESSION,
+      candidate,
+      state: "READY",
+      summary: "Supervisor verified",
+      checks: ["unit=PASS"],
+      required_checks: ["unit"],
+      evidence_binding: binding,
+      silent: true,
+      nonBlocking: true
+    });
+    assert.equal(result.state, "READY");
+    assert.equal(result.evidence_binding.status, "verified");
+    assert.equal(result.evidence_binding.provider_verification.gga, realpathSync(binFile));
+    assert.equal(result.evidence_binding.provider_verification.engram, null);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -452,20 +649,25 @@ test("report retries the same blocked terminal message when provider verificatio
       task: "I#109",
       run: "run-test",
       candidate,
-      review: { ...review, ref: reviewRef },
+      review: reviewerReportLink(dir, { ...review, ref: reviewRef }),
       memory: memoryEvidence(dir, "I#109", candidate, "obs-109")
     };
-    const result = report({
+    const supervisorReport = createMailboxSupervisor({
+      providerVerifier: () => available ? ({ status: "verified" }) : undefined,
+      pewRunReader: pewStubReader,
+    }).report;
+    const result = supervisorReport({
       dir,
       run: "run-test",
       task: "I#109",
+      pew_run_id: PEW_RUN,
+      session: PEW_SESSION,
       candidate,
       state: "READY",
       summary: "Provider returned no result",
       checks: ["unit=PASS"],
       required_checks: ["unit"],
       evidence_binding: binding,
-      providerVerifier: () => available ? ({ status: "verified" }) : undefined,
       silent: true,
       nonBlocking: true
     });
@@ -474,17 +676,18 @@ test("report retries the same blocked terminal message when provider verificatio
     const eventsAfterBlocked = readFileSync(join(dir, "events.jsonl"), "utf8").trim().split("\n");
 
     available = true;
-    const retry = report({
+    const retry = supervisorReport({
       dir,
       run: "run-test",
       task: "I#109",
+      pew_run_id: PEW_RUN,
+      session: PEW_SESSION,
       candidate,
       state: "READY",
       summary: "Provider returned no result",
       checks: ["unit=PASS"],
       required_checks: ["unit"],
       evidence_binding: binding,
-      providerVerifier: () => ({ status: "verified" }),
       silent: true,
       nonBlocking: true
     });
@@ -528,10 +731,12 @@ test("report verifies merge candidates with complete changed-file coverage", () 
     const review = candidateReview("I#merge", candidate, "2.10.1", root);
     const reviewRef = storeEvidence(evidenceDir, JSON.stringify(review));
     process.chdir(root);
-    const result = report({
+    const result = verifiedReport()({
       dir: evidenceDir,
       run: "run-test",
       task: "I#merge",
+      pew_run_id: PEW_RUN,
+      session: PEW_SESSION,
       candidate,
       state: "READY",
       summary: "Merge evidence verified",
@@ -541,10 +746,9 @@ test("report verifies merge candidates with complete changed-file coverage", () 
         task: "I#merge",
         run: "run-test",
         candidate,
-        review: { ...review, ref: reviewRef },
+        review: reviewerReportLink(evidenceDir, { ...review, ref: reviewRef }),
         memory: memoryEvidence(evidenceDir, "I#merge", candidate, "obs-merge")
       },
-      providerVerifier: () => ({ status: "verified" }),
       silent: true,
       nonBlocking: true
     });
@@ -563,10 +767,12 @@ test("report blocks review hashes that do not match the immutable candidate", ()
     const fileHashes = { "skills/pi-herdr-orchestrator/scripts/mailbox.mjs": "a".repeat(64) };
     const review = { task: "I#110", run: "run-test", candidate, provider: "gga", status: "PASS", version: "2.10.1", config_digest: "b".repeat(64), output_digest: "c".repeat(64), file_hashes: fileHashes };
     const reviewRef = storeEvidence(dir, JSON.stringify(review));
-    const result = report({
+    const result = stubReport()({
       dir,
       run: "run-test",
       task: "I#110",
+      pew_run_id: PEW_RUN,
+      session: PEW_SESSION,
       candidate,
       state: "READY",
       summary: "Stale review",
@@ -575,7 +781,7 @@ test("report blocks review hashes that do not match the immutable candidate", ()
         task: "I#110",
         run: "run-test",
         candidate,
-        review: { ...review, ref: reviewRef },
+        review: reviewerReportLink(dir, { ...review, ref: reviewRef }),
         memory: memoryEvidence(dir, "I#110", candidate, "obs-110")
       },
       silent: true,
@@ -769,10 +975,12 @@ test("report preserves uppercase state, adds derived lifecycle, and persists ato
     const candidate = candidateAtHead();
     const review = candidateReview("I#101", candidate);
     const reviewRef = storeEvidence(dir, JSON.stringify(review));
-    const entry1 = report({
+    const entry1 = verifiedReport()({
       dir,
       run: "run-test",
       task: "I#101",
+      pew_run_id: PEW_RUN,
+      session: PEW_SESSION,
       candidate,
       state: "READY",
       lifecycle: "closed",
@@ -783,10 +991,9 @@ test("report preserves uppercase state, adds derived lifecycle, and persists ato
         task: "I#101",
         run: "run-test",
         candidate,
-        review: { ...review, ref: reviewRef },
+        review: reviewerReportLink(dir, { ...review, ref: reviewRef }),
         memory: memoryEvidence(dir, "I#101", candidate, "obs-101")
       },
-      providerVerifier: () => ({ status: "verified" }),
       silent: true,
       nonBlocking: true
     });
@@ -810,10 +1017,12 @@ test("CLOSED inherits a prior candidate when the master supplies fresh proof", (
     const candidate = candidateAtHead();
     const firstReview = candidateReview("I#118", candidate);
     const firstReviewRef = storeEvidence(dir, JSON.stringify(firstReview));
-    const first = report({
+    const first = verifiedReport()({
       dir,
       run: "run-test",
       task: "I#118",
+      pew_run_id: PEW_RUN,
+      session: PEW_SESSION,
       candidate,
       state: "READY",
       summary: "Ready for master decision",
@@ -823,10 +1032,9 @@ test("CLOSED inherits a prior candidate when the master supplies fresh proof", (
         task: "I#118",
         run: "run-test",
         candidate,
-        review: { ...firstReview, ref: firstReviewRef },
+        review: reviewerReportLink(dir, { ...firstReview, ref: firstReviewRef }),
         memory: memoryEvidence(dir, "I#118", candidate, "obs-118-ready")
       },
-      providerVerifier: () => ({ status: "verified" }),
       silent: true,
       nonBlocking: true
     });
@@ -834,10 +1042,12 @@ test("CLOSED inherits a prior candidate when the master supplies fresh proof", (
 
     const closeReview = candidateReview("I#118", candidate);
     const closeReviewRef = storeEvidence(dir, JSON.stringify(closeReview));
-    const closed = report({
+    const closed = verifiedReport()({
       dir,
       run: "run-test",
       task: "I#118",
+      pew_run_id: PEW_RUN_VERIFIER,
+      session: PEW_SESSION_VERIFIER,
       state: "CLOSED",
       summary: "Master accepted the ready candidate",
       checks: ["unit=PASS"],
@@ -846,10 +1056,9 @@ test("CLOSED inherits a prior candidate when the master supplies fresh proof", (
         task: "I#118",
         run: "run-test",
         candidate,
-        review: { ...closeReview, ref: closeReviewRef },
+        review: reviewerReportLink(dir, { ...closeReview, ref: closeReviewRef }),
         memory: memoryEvidence(dir, "I#118", candidate, "obs-118-closed")
       },
-      providerVerifier: () => ({ status: "verified" }),
       silent: true,
       nonBlocking: true
     });
@@ -933,17 +1142,18 @@ test("a failed review never becomes READY or CLOSED", () => {
       memory: memoryEvidence(dir, "I#122", candidate, "obs-122")
     };
     for (const state of ["READY", "CLOSED"]) {
-      const result = report({
+      const result = verifiedReport()({
         dir,
         run: "run-test",
         task: "I#122",
+        pew_run_id: state === "CLOSED" ? PEW_RUN_VERIFIER : PEW_RUN,
+        session: state === "CLOSED" ? PEW_SESSION_VERIFIER : PEW_SESSION,
         candidate,
         state,
         summary: `Review failed before ${state}`,
         checks: ["unit=PASS"],
         required_checks: ["unit"],
         evidence_binding: binding,
-        providerVerifier: () => ({ status: "verified" }),
         silent: true,
         nonBlocking: true
       });
@@ -961,7 +1171,7 @@ test("CLOSED rejects review evidence bound to another candidate", () => {
   try {
     const candidate = candidateAtHead();
     const review = { ...candidateReview("I#123", candidate), candidate: "f".repeat(40) };
-    const result = report({
+    const result = verifiedReport()({
       dir,
       run: "run-test",
       task: "I#123",
@@ -974,10 +1184,9 @@ test("CLOSED rejects review evidence bound to another candidate", () => {
         task: "I#123",
         run: "run-test",
         candidate,
-        review: { ...review, ref: storeEvidence(dir, JSON.stringify(review)) },
+        review: reviewerReportLink(dir, { ...review, ref: storeEvidence(dir, JSON.stringify(review)) }),
         memory: memoryEvidence(dir, "I#123", candidate, "obs-123")
       },
-      providerVerifier: () => ({ status: "verified" }),
       silent: true,
       nonBlocking: true
     });
@@ -1005,21 +1214,22 @@ test("verified READY and CLOSED never authorize or perform push or merge", () =>
         task: "I#124",
         run: "run-test",
         candidate,
-        review: { ...review, ref: storeEvidence(dir, JSON.stringify(review)) },
+        review: reviewerReportLink(dir, { ...review, ref: storeEvidence(dir, JSON.stringify(review)) }),
         memory: memoryEvidence(dir, "I#124", candidate, observation)
       };
     };
-    const terminal = (state, observation) => report({
+    const terminal = (state, observation) => verifiedReport()({
       dir,
       run: "run-test",
       task: "I#124",
+      pew_run_id: state === "CLOSED" ? PEW_RUN_VERIFIER : PEW_RUN,
+      session: state === "CLOSED" ? PEW_SESSION_VERIFIER : PEW_SESSION,
       candidate,
       state,
       summary: `${state} for delivery review`,
       checks: ["unit=PASS"],
       required_checks: ["unit"],
       evidence_binding: binding(observation),
-      providerVerifier: () => ({ status: "verified" }),
       silent: true,
       nonBlocking: true
     });
@@ -1092,7 +1302,8 @@ test("ask and reply update state and lifecycle consistently", () => {
     assert.equal(replyEntry.pending_ask, null);
     assert.equal(replyEntry.last_reply.answer, "Use v1 schema");
     const pending = ask({ dir, run: "run-test", task: "I#103", question: "Which schema version?", silent: true, nonBlocking: true });
-    const premature = report({ dir, run: "run-test", task: "I#103", state: "READY", summary: "Finished", silent: true, nonBlocking: true });
+    //NOTE: legacy supervisor for the pending-ask probe: no claim, so no binding is stamped and the later bare reply stays on the unbound path (D2 gate is exercised by the dedicated #353 tests).
+    const premature = createMailboxSupervisor({ providerVerifier: () => ({ status: "verified" }), pewRunReader: pewStubReader, terminalJournal: "legacy" }).report({ dir, run: "run-test", task: "I#103", state: "READY", summary: "Finished", silent: true, nonBlocking: true });
     assert.equal(premature.state, "BLOCKED");
     assert.deepEqual(premature.pending_ask, pending.pending_ask);
     const sameAnswerReply = reply({ dir, run: "run-test", task: "I#103", question_id: pending.pending_ask.message_id, answer: "Use v1 schema", silent: true, nonBlocking: true });
@@ -1520,7 +1731,7 @@ test("report accumulates usage deltas and records unknown metrics as unknown", (
   }
 });
 
-test("an exceeded run budget blocks the next transition and names the dimension", () => {
+test("an exceeded mailbox run budget is recorded advisory and names the dimension without blocking (E6 demotion)", () => {
   const dir = mkdtempSync(join(tmpdir(), "orch-budget-"));
   try {
     const start = Date.parse("2026-11-26T11:00:00Z");
@@ -1554,11 +1765,11 @@ test("an exceeded run budget blocks the next transition and names the dimension"
       silent: true,
       nonBlocking: true
     });
-    assert.equal(blocked.state, "BLOCKED");
-    assert.equal(blocked.lifecycle, "blocked");
+    assert.equal(blocked.state, "WORKING");
+    assert.equal(blocked.lifecycle, "running");
     assert.deepEqual(blocked.budget_block, { dimension: "tokens", limit: 10_000, observed: 10_401 });
     const saved = JSON.parse(readFileSync(join(dir, "I-501.json"), "utf8"));
-    assert.equal(saved.state, "BLOCKED");
+    assert.equal(saved.state, "WORKING");
     assert.equal(saved.budget_block.dimension, "tokens");
 
     // An unknown dimension can never prove the ceiling was exceeded.
@@ -1581,7 +1792,48 @@ test("an exceeded run budget blocks the next transition and names the dimension"
   }
 });
 
-test("extension reports and shows accumulated usage until the run budget blocks", async () => {
+test("a WORKING heartbeat replay that exceeds the recorded mailbox budget stays WORKING with an advisory block (E6 demotion)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-budget-heartbeat-"));
+  try {
+    const start = Date.parse("2026-11-26T11:00:00Z");
+    const first = report({
+      dir,
+      run: "run-budget",
+      task: "I#503",
+      state: "WORKING",
+      summary: "still working",
+      now: start,
+      usage: { tokens: 400 },
+      budget: { tokens: 10_000, wall_ms: 3_600_000 },
+      silent: true,
+      nonBlocking: true
+    });
+    assert.equal(first.state, "WORKING");
+    assert.equal(first.budget_block, null);
+    const heartbeat = report({
+      dir,
+      run: "run-budget",
+      task: "I#503",
+      state: "WORKING",
+      summary: "still working",
+      now: start + 4_000,
+      usage: { tokens: 10_001 },
+      silent: true,
+      nonBlocking: true
+    });
+    assert.equal(heartbeat.seq, first.seq + 1);
+    assert.equal(heartbeat.state, "WORKING");
+    assert.equal(heartbeat.lifecycle, "running");
+    assert.deepEqual(heartbeat.budget_block, { dimension: "tokens", limit: 10_000, observed: 10_401 });
+    const saved = JSON.parse(readFileSync(join(dir, "I-503.json"), "utf8"));
+    assert.equal(saved.state, "WORKING");
+    assert.equal(saved.budget_block.dimension, "tokens");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("extension reports and shows accumulated usage; an exceeded mailbox budget is advisory (E6 demotion)", async () => {
   const dir = mkdtempSync(join(tmpdir(), "orch-ext-usage-"));
   const origEnv = process.env.ORCH_DIR;
   process.env.ORCH_DIR = dir;
@@ -1618,11 +1870,399 @@ test("extension reports and shows accumulated usage until the run budget blocks"
       usage: { tokens: 200 },
       budget: { tokens: 1000 }
     });
-    assert.match(blocked.content[0].text, /I#601 BLOCKED/);
+    assert.match(blocked.content[0].text, /I#601 WORKING/);
     assert.match(blocked.content[0].text, /BUDGET tokens/);
   } finally {
     if (origEnv !== undefined) process.env.ORCH_DIR = origEnv;
     else delete process.env.ORCH_DIR;
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("readReports returns the same entries as the status dashboard", () => {
+  const root = mkdtempSync(join(tmpdir(), "orch-reports-"));
+  const original = process.env.ORCH_DIR;
+  process.env.ORCH_DIR = root;
+  try {
+    const run = "run-1";
+    report({ run, task: "I#1", state: "WORKING", summary: "working" });
+    report({ run, task: "I#2", state: "BLOCKED", summary: "blocked" });
+    const directory = join(root, run);
+    const entries = readReports(directory);
+    assert.deepEqual(entries.map(({ task, state }) => ({ task, state })), [
+      { task: "I#1", state: "WORKING" },
+      { task: "I#2", state: "BLOCKED" },
+    ]);
+    assert.equal(latestReport(directory, "I#2").state, "BLOCKED");
+    assert.equal(latestReport(directory, "I#9"), null);
+    assert.deepEqual(readReports(join(root, "missing")), []);
+    const cli = spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), "mailbox.mjs"), "status", "--run", run, "--json", "true"], {
+      encoding: "utf8",
+      env: { ...process.env, ORCH_DIR: root, PATH: dirname(process.execPath) },
+    });
+    assert.equal(cli.status, 0, cli.stderr);
+    const rows = JSON.parse(cli.stdout);
+    assert.deepEqual(rows.map(({ task, state }) => ({ task, state })), entries.map(({ task, state }) => ({ task, state })));
+  } finally {
+    if (original !== undefined) process.env.ORCH_DIR = original;
+    else delete process.env.ORCH_DIR;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("extension orch_loop_step persists a retry transition and a DEVELOPMENT round report", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-loop-ext-"));
+  const original = process.env.ORCH_DIR;
+  process.env.ORCH_DIR = dir;
+  try {
+    const run = "loop-ext";
+    report({ run, task: "I#254", state: "BLOCKED", checks: ["unit=FAIL"], branch: "feat/254-brain-looped-pipeline" });
+    const graphDirectory = join(dir, run, "graph");
+    persistGraphState(graphDirectory, createGraphState({
+      runId: run,
+      nodes: [{ id: "task:I#254", type: "task", status: "failed", worktree: ".worktrees/issue-254-brain-loop" }],
+    }));
+    const { default: registerExtension } = await import("../../../extensions/index.mjs");
+    const tools = new Map();
+    registerExtension({ registerTool: (tool) => tools.set(tool.name, tool), registerCommand: () => {} }, { lessonsProvider: () => ({ observations: [] }) });
+    assert.ok(tools.has("orch_loop_step"));
+
+    const result = await tools.get("orch_loop_step").execute("loop-1", { run, task: "I#254" });
+    const record = JSON.parse(result.content[0].text);
+    assert.equal(record.decision, "retry");
+    assert.equal(record.round, 1);
+    assert.deepEqual(record.reexecute.stages, ["implement", "verify"]);
+
+    const graph = loadGraphState(graphDirectory);
+    assert.equal(graph.nodes[0].retry_count, 1);
+    assert.equal(graph.nodes[0].status, "pending");
+    assert.match(graph.transitions.at(-1).action.reason, /loop round=1 finding=sha256:[0-9a-f]{64} evidence=ref:sha256:[0-9a-f]{64}/);
+
+    const entry = latestReport(join(dir, run), "I#254");
+    assert.equal(entry.state, "DEVELOPMENT");
+    assert.equal(entry.phase, "IMPLEMENT");
+    assert.equal(entry.next, "fix stage");
+    assert.equal(entry.summary, "round 1: unit=FAIL");
+    const stored = JSON.parse(readEvidence(join(dir, run), entry.evidence_ref));
+    assert.equal(stored.decision, "retry");
+    assert.equal(stored.entry.finding_ref, graph.transitions.at(-1).action.reason.match(/evidence=(ref:sha256:[0-9a-f]{64})/)[1]);
+
+    const replay = await tools.get("orch_loop_step").execute("loop-2", { run, task: "I#254" });
+    assert.equal(JSON.parse(replay.content[0].text).decision, "replay");
+    assert.equal(loadGraphState(graphDirectory).nodes[0].retry_count, 1);
+  } finally {
+    if (original !== undefined) process.env.ORCH_DIR = original;
+    else delete process.env.ORCH_DIR;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("extension orch_loop_step refuses a node that is not failed or blocked", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-loop-wait-"));
+  const original = process.env.ORCH_DIR;
+  process.env.ORCH_DIR = dir;
+  try {
+    const run = "loop-wait";
+    const graphDirectory = join(dir, run, "graph");
+    persistGraphState(graphDirectory, createGraphState({ runId: run, nodes: [{ id: "task:I#254", type: "task", status: "running" }] }));
+    const { default: registerExtension } = await import("../../../extensions/index.mjs");
+    const tools = new Map();
+    registerExtension({ registerTool: (tool) => tools.set(tool.name, tool), registerCommand: () => {} }, { lessonsProvider: () => ({ observations: [] }) });
+    const result = await tools.get("orch_loop_step").execute("loop-wait", { run, task: "I#254" });
+    const record = JSON.parse(result.content[0].text);
+    assert.equal(record.decision, "wait");
+    assert.equal(record.exit.code, "wait");
+    assert.equal(loadGraphState(graphDirectory).transition_count, 0);
+    assert.equal(latestReport(join(dir, run), "I#254"), null);
+  } finally {
+    if (original !== undefined) process.env.ORCH_DIR = original;
+    else delete process.env.ORCH_DIR;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("extension orch_loop_step reads advisory lessons without changing the decision", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-loop-lessons-"));
+  const original = process.env.ORCH_DIR;
+  process.env.ORCH_DIR = dir;
+  try {
+    const run = "loop-lessons";
+    report({ run, task: "I#254", state: "BLOCKED", checks: ["unit=FAIL"], branch: "feat/254-brain-looped-pipeline" });
+    const graphDirectory = join(dir, run, "graph");
+    persistGraphState(graphDirectory, createGraphState({
+      runId: run,
+      nodes: [{ id: "task:I#254", type: "task", status: "failed", worktree: ".worktrees/issue-254-brain-loop" }],
+    }));
+    const stamp = new Date().toISOString();
+    const lesson = {
+      v: "repo-orchestrator/lesson/v1",
+      kind: "lesson",
+      project: "pi-herdr-orchestration",
+      scope: "project",
+      statement: "A new candidate invalidates every prior PASS check.",
+      trigger: { paths: ["skills/pi-herdr-orchestrator/scripts/mailbox.mjs"], checks: ["unit"] },
+      validity: { created_at: stamp, last_validated_at: stamp },
+      confidence: "verified",
+    };
+    const { default: registerExtension } = await import("../../../extensions/index.mjs");
+    const tools = new Map();
+    registerExtension({ registerTool: (tool) => tools.set(tool.name, tool), registerCommand: () => {} }, {
+      project: "pi-herdr-orchestration",
+      lessonsProvider: () => ({ observations: [{ id: "obs-1", content: JSON.stringify(lesson) }] }),
+    });
+
+    const result = await tools.get("orch_loop_step").execute("loop-lessons", { run, task: "I#254" });
+    const record = JSON.parse(result.content[0].text);
+    assert.equal(record.decision, "retry");
+    assert.equal(record.lessons.status, "PERSISTED");
+    assert.equal(record.lessons.applied.length, 1);
+    assert.match(record.lessons.applied[0], /^sha256:[0-9a-f]{64}$/);
+    assert.deepEqual(record.lessons.proposed, []);
+    assert.deepEqual(record.entry.checks, [{ name: "unit", status: "FAIL" }]);
+  } finally {
+    if (original !== undefined) process.env.ORCH_DIR = original;
+    else delete process.env.ORCH_DIR;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Git prints the resolved long path (forward slashes on Windows), while
+// mkdtemp keeps the input spelling, which can be an 8.3 short name there.
+// Resolve natively before applying the shared canonical comparison form.
+const canonicalWorktree = (value) => canonicalPath(realpathSync.native(value));
+
+function historyGit(cwd, ...args) {
+  const result = spawnSync("git", args, { cwd, encoding: "utf8" });
+  assert.equal(result.status, 0, `git ${args.join(" ")}: ${result.stderr}`);
+  return result.stdout.trim();
+}
+
+function historyFixture() {
+  const root = mkdtempSync(join(tmpdir(), "orch-history-"));
+  const repo = join(root, "repo");
+  mkdirSync(repo);
+  historyGit(repo, "init", "-q", "-b", "main");
+  historyGit(repo, "config", "user.email", "history@example.com");
+  historyGit(repo, "config", "user.name", "History Test");
+  writeFileSync(join(repo, "README.md"), "initial\n");
+  historyGit(repo, "add", "README.md");
+  historyGit(repo, "commit", "-q", "-m", "initial");
+  const worktree = join(root, "wt-247");
+  historyGit(repo, "worktree", "add", "-q", "-b", "ticket/247-history", worktree);
+  writeFileSync(join(worktree, "change.txt"), "change\n");
+  historyGit(worktree, "add", "change.txt");
+  historyGit(worktree, "commit", "-q", "-m", "change");
+  historyGit(repo, "branch", "--set-upstream-to=main", "ticket/247-history");
+  const candidate = historyGit(worktree, "rev-parse", "HEAD");
+  const orchestrator = join(root, "orchestrator");
+  const runDir = join(orchestrator, "run-a");
+  const siblingRunDir = join(orchestrator, "run-b");
+  mkdirSync(runDir, { recursive: true });
+  mkdirSync(siblingRunDir, { recursive: true });
+  const evidence = createHash("sha256").update("mailbox evidence\n").digest("hex");
+  mkdirSync(join(runDir, "evidence"));
+  writeFileSync(join(runDir, "evidence", `${evidence}.txt`), "mailbox evidence\n");
+  const joined = { run: "run-a", branch: "ticket/247-history", candidate, checks: [{ name: "unit", status: "PASS" }], evidence_ref: `ref:sha256:${evidence}` };
+  writeFileSync(join(runDir, "events.jsonl"), `${JSON.stringify({
+    ...joined, task: "I#247", state: "WORKING", lifecycle: "running", seq: 1, message_id: "event-1", event_id: "event-1", updated_at: "2026-10-09T10:00:00.000Z",
+  })}
+`);
+  writeFileSync(join(runDir, "I#247.json"), JSON.stringify({
+    ...joined, task: "I#247", state: "CLOSED", lifecycle: "closed", seq: 2, message_id: "record-2", updated_at: "2026-10-09T12:00:00.000Z",
+  }, null, 2));
+  writeFileSync(join(runDir, "I#248.json"), JSON.stringify({
+    task: "I#248", run: "run-a", state: "BLOCKED", seq: 1, message_id: "record-248", updated_at: "2026-10-09T11:00:00.000Z",
+  }));
+  writeFileSync(join(siblingRunDir, "I#999.json"), JSON.stringify({
+    task: "I#999", run: "run-b", state: "CLOSED", seq: 1, message_id: "record-999", branch: "ticket/247-history", updated_at: "2026-10-09T13:00:00.000Z",
+  }));
+  return { root, repo, worktree, candidate, orchestrator, runDir, evidence };
+}
+
+test("history joins run entries with worktree, upstream state, checks and evidence", () => {
+  const fixture = historyFixture();
+  try {
+    const result = history({ dir: fixture.runDir, run: "run-a", root: fixture.repo });
+    assert.equal(result.run, "run-a");
+    assert.equal(result.dir, fixture.runDir);
+    assert.deepEqual(result.entries.map(({ task, seq }) => [task, seq]), [["I#247", 1], ["I#248", 1], ["I#247", 2]]);
+    const [event, , closed] = result.entries;
+    assert.equal(event.source, "event");
+    assert.equal(closed.source, "record");
+    assert.equal(canonicalWorktree(closed.worktree), canonicalWorktree(fixture.worktree));
+    assert.equal(closed.worktree_state, "present");
+    assert.equal(closed.branch, "ticket/247-history");
+    assert.equal(closed.upstream, "main");
+    assert.equal(closed.upstream_state, "tracking");
+    assert.equal(closed.ahead, 1);
+    assert.equal(closed.behind, 0);
+    assert.equal(closed.candidate, fixture.candidate);
+    assert.equal(closed.candidate_state, "present");
+    assert.equal(closed.candidate_ahead, 1);
+    assert.deepEqual(closed.checks, [{ name: "unit", status: "PASS" }]);
+    assert.equal(closed.evidence, `ref:sha256:${fixture.evidence}`);
+    assert.ok(!result.entries.some((entry) => entry.task === "I#999"), "sibling run entries are not listed");
+    const filtered = history({ dir: fixture.runDir, run: "run-a", root: fixture.repo, task: "I#248" });
+    assert.deepEqual(filtered.entries.map((entry) => entry.task), ["I#248"]);
+    const display = historyRow(closed);
+    assert.equal(canonicalWorktree(display.worktree), canonicalWorktree(fixture.worktree));
+    assert.equal(display.upstream, "main +1/-0");
+    assert.equal(display.checks, "unit=PASS");
+    assert.equal(display.evidence, `ref:sha256:${fixture.evidence}`);
+
+    const cli = (args) => spawnSync(
+      process.execPath,
+      [join(dirname(fileURLToPath(import.meta.url)), "mailbox.mjs"), "history", "--run", "run-a", "--root", fixture.repo, ...args],
+      { encoding: "utf8", env: { ...process.env, ORCH_DIR: fixture.orchestrator } },
+    );
+    const json = cli(["--json"]);
+    assert.equal(json.status, 0, json.stderr);
+    assert.deepEqual(JSON.parse(json.stdout), result);
+    const text = cli([]);
+    assert.equal(text.status, 0, text.stderr);
+    for (const expected of [closed.worktree, "ticket/247-history", "main +1/-0", "unit=PASS", `ref:sha256:${fixture.evidence}`]) {
+      assert.ok(text.stdout.includes(expected), `text listing is missing ${expected}`);
+    }
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("history renders a removed worktree instead of failing", () => {
+  const fixture = historyFixture();
+  try {
+    historyGit(fixture.repo, "worktree", "remove", fixture.worktree);
+    const result = history({ dir: fixture.runDir, run: "run-a", root: fixture.repo });
+    const closed = result.entries.find((entry) => entry.task === "I#247" && entry.seq === 2);
+    assert.equal(closed.worktree, null);
+    assert.equal(closed.worktree_state, "missing");
+    assert.equal(closed.branch_state, "present");
+    assert.equal(closed.upstream_state, "tracking");
+    assert.equal(historyRow(closed).worktree, "(missing)");
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+// --- ORCH-05 residuals (#288) E8/E9/E5 ---
+function e8Binding(dir, task) {
+  const candidate = candidateAtHead();
+  const review = candidateReview(task, candidate, "4.6.0");
+  const linked = reviewerReportLink(dir, { ...review, ref: storeEvidence(dir, JSON.stringify(review)) });
+  return { candidate, binding: { task, run: "run-test", candidate, review: linked, memory: memoryEvidence(dir, task, candidate, `obs-${task.replace(/[^A-Za-z0-9-]/g, "")}`) } };
+}
+const terminalOpts = (dir, task, candidate, binding, extra = {}) => ({ dir, run: "run-test", task, candidate, state: "READY", summary: "residuals test", checks: ["unit=PASS"], required_checks: ["unit"], evidence_binding: binding, pew_run_id: PEW_RUN, session: PEW_SESSION, silent: true, nonBlocking: true, now, ...extra });
+// Expiry is checked against the real clock (see mailbox.mjs E9 gate), so
+// fixtures must be relative to Date.now(), not the injected report clock.
+const futureExpiry = new Date(Date.now() + 60 * min).toISOString();
+const pastExpiry = new Date(Date.now() - min).toISOString();
+
+test("E8: a PASS attestation without a reviewer-report link is BLOCKED, never READY (mutation: removing the E8 check flips it to READY)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e8-forge-"));
+  try {
+    const { candidate, binding } = e8Binding(dir, "I#e8-forge");
+    const unlinked = { ...binding.review };
+    delete unlinked.report_ref; delete unlinked.report_digest;
+    const result = verifiedReport()(terminalOpts(dir, "I#e8-forge", candidate, { ...binding, review: unlinked }));
+    assert.equal(result.state, "BLOCKED");
+    assert.equal(result.evidence_binding.status, "blocked");
+    assert.match(result.evidence_binding.reason, /reporter report|reviewer report/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("E8: a forged reviewer-report digest or mismatched report identity is BLOCKED; a real linked report is READY and persisted", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e8-link-"));
+  try {
+    const { candidate, binding } = e8Binding(dir, "I#e8-link");
+    const forgedDigest = { ...binding.review, report_digest: "0".repeat(64) };
+    assert.equal(verifiedReport()(terminalOpts(dir, "I#e8-link", candidate, { ...binding, review: forgedDigest })).state, "BLOCKED");
+    const wrongReport = { task: "I#e8-link", run: "run-test", candidate: "f".repeat(40), provider: binding.review.provider, status: "PASS", output_digest: binding.review.output_digest, scope_digest: binding.review.scope_digest };
+    const wrongContent = JSON.stringify(wrongReport);
+    const mismatched = { ...binding.review, report_ref: storeEvidence(dir, wrongContent), report_digest: createHash("sha256").update(wrongContent).digest("hex") };
+    assert.equal(verifiedReport()(terminalOpts(dir, "I#e8-link", candidate, { ...binding, review: mismatched })).state, "BLOCKED");
+    const good = verifiedReport()(terminalOpts(dir, "I#e8-link", candidate, binding));
+    assert.equal(good.state, "READY");
+    assert.equal(good.evidence_binding.review.report_ref, binding.review.report_ref);
+    assert.equal(good.evidence_binding.review.report_digest, binding.review.report_digest);
+    const replay = verifiedReport()(terminalOpts(dir, "I#e8-link", candidate, binding));
+    assert.equal(replay.state, "READY");
+    assert.equal(replay.seq, good.seq);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("E9: a bounded override waives only provider-unverified, persists consumption, and cannot be reused (mutation: removing it makes the first assertion BLOCKED)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e9-waive-"));
+  try {
+    const { candidate, binding } = e8Binding(dir, "I#e9-waive");
+    const unverifiedReport = createMailboxSupervisor({ providerVerifier: () => ({ status: "unverified", reason: "provider unavailable" }), pewRunReader: pewStubReader }).report;
+    const override = { overrideId: "ov-1", reason: "provider outage accepted by master", scope: "provider_unverified", expires_at: futureExpiry, task: "I#e9-waive", run: "run-test" };
+    assert.equal(unverifiedReport(terminalOpts(dir, "I#e9-waive", candidate, binding)).state, "BLOCKED");
+    const waived = unverifiedReport(terminalOpts(dir, "I#e9-waive", candidate, binding, { override, summary: "waived terminal" }));
+    assert.equal(waived.state, "READY");
+    assert.equal(waived.overrides.length, 1);
+    assert.equal(waived.overrides[0].overrideId, "ov-1");
+    assert.equal(waived.overrides[0].candidate, candidate);
+    assert.ok(waived.overrides[0].consumedAt);
+    assert.match(waived.evidence_binding.reason, /waived/);
+    // Same overrideId on a fresh terminal attempt: one-shot spent, BLOCKED.
+    const reuse = unverifiedReport(terminalOpts(dir, "I#e9-waive", candidate, binding, { override, summary: "reuse attempt" }));
+    assert.equal(reuse.state, "BLOCKED");
+    assert.equal(reuse.overrides.length, 1);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("E9: malformed, expired, wrong-scope and identity-mismatch overrides never waive (default-deny)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e9-deny-"));
+  try {
+    const { candidate, binding } = e8Binding(dir, "I#e9-deny");
+    const unverifiedReport = createMailboxSupervisor({ providerVerifier: () => ({ status: "unverified", reason: "provider unavailable" }), pewRunReader: pewStubReader }).report;
+    const base = { overrideId: "ov-x", reason: "r", scope: "provider_unverified", expires_at: futureExpiry };
+    for (const override of [
+      { ...base, reason: "" },
+      { ...base, expires_at: pastExpiry },
+      { ...base, scope: "identity" },
+      { ...base, task: "I#other" },
+      { reason: "r", scope: "provider_unverified", expires_at: futureExpiry },
+      "not-an-object",
+    ]) {
+      assert.equal(unverifiedReport(terminalOpts(dir, "I#e9-deny", candidate, binding, { override, summary: `deny ${JSON.stringify(override).slice(0, 30)}` })).state, "BLOCKED");
+    }
+    // Identity mismatch is blocked at the shape layer: override must not rescue it.
+    const wrongCandidate = { ...binding, review: { ...binding.review, candidate: "f".repeat(40) } };
+    const rescued = unverifiedReport(terminalOpts(dir, "I#e9-deny", candidate, wrongCandidate, { override: { ...base, overrideId: "ov-id" }, summary: "identity rescue attempt" }));
+    assert.equal(rescued.state, "BLOCKED");
+    assert.equal(rescued.evidence_binding.status, "blocked");
+    // Failing checks still gate even with a valid override.
+    const failing = unverifiedReport(terminalOpts(dir, "I#e9-deny", candidate, binding, { override: { ...base, overrideId: "ov-checks" }, checks: ["unit=FAIL"], summary: "override with failing checks" }));
+    assert.equal(failing.state, "BLOCKED");
+    assert.equal(failing.overrides.length, 0);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("E5: a FAILED unbound task cannot reach READY inline even with fresh valid evidence", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e5-unbound-"));
+  try {
+    const { candidate, binding } = e8Binding(dir, "I#e5-unbound");
+    verifiedReport()({ dir, run: "run-test", task: "I#e5-unbound", state: "FAILED", summary: "attempt failed", silent: true, nonBlocking: true, now });
+    assert.throws(() => verifiedReport()(terminalOpts(dir, "I#e5-unbound", candidate, binding)), /FAILED \(terminal per attempt\)/);
+    const saved = JSON.parse(readFileSync(join(dir, fileFor("I#e5-unbound")), "utf8"));
+    assert.equal(saved.state, "FAILED");
+    assert.throws(() => verifiedReport()({ dir, run: "run-test", task: "I#e5-unbound", state: "WORKING", summary: "inline resume", silent: true, nonBlocking: true, now }), /FAILED \(terminal per attempt\)/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("E5: BLOCKED without fresh proof stays BLOCKED; the legal provider-recovery retry still reaches READY", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-e5-blocked-"));
+  try {
+    const { candidate, binding } = e8Binding(dir, "I#e5-blocked");
+    let available = false;
+    const reportFn = createMailboxSupervisor({ providerVerifier: () => available ? ({ status: "verified" }) : ({ status: "unverified", reason: "provider unavailable" }), pewRunReader: pewStubReader }).report;
+    const blocked = reportFn(terminalOpts(dir, "I#e5-blocked", candidate, binding));
+    assert.equal(blocked.state, "BLOCKED");
+    const stillBlocked = reportFn(terminalOpts(dir, "I#e5-blocked", candidate, binding, { summary: "retry without proof" }));
+    assert.equal(stillBlocked.state, "BLOCKED");
+    available = true;
+    const recovered = reportFn(terminalOpts(dir, "I#e5-blocked", candidate, binding, { summary: "retry after recovery" }));
+    assert.equal(recovered.state, "READY");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

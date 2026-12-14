@@ -5,7 +5,88 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.13.0] - 2026-12-13
+
+### Added
+
+- **Pi Harness Governance CLI (`pi-harness-governance`, EAHG)**: `scripts/pi-harness-governance.mjs` with tests, SSG governance-events catalog, and `docs/governance-cli.md` / `docs/governance-events.md`. Governance companion slice stays in `pi-companion`; this package owns the harness-governance surface.
+- **Review gates (landed on `dev` since 1.12.1, in earlier merges)**: GGA gate (`scripts/gga-gate.mjs`), PR-Agent gate evaluator (`scripts/pr-agent-gate.mjs`), PR-Agent review workflow on `workflow_run` with fail-closed check-run publishing, and a release reconcile workflow. This release PR adds no workflow or gate code; #328 controlled-path evidence remains tracked separately.
+- **Release classification and staged publish**: `scripts/release-classify.mjs` plus a rewritten publish workflow (direct/staged modes, tag==version verification, provenance via npm trusted publishing).
+- **Conformance and hook-order evidence**: deterministic conformance scenario (`scripts/conformance-scenario.mjs`, #337), runtime `before_agent_start` hook-order probe and measurement record (#333).
+- **Mailbox residuals (#288)**: E8 reviewer-report link and E9 bounded provider-unverified override in the orchestrator mailbox.
+- **Companion transport**: `companion-transport.mjs` alongside the snapshot/controller governance slice.
+- **ICM documentation restructure**: catalogs at `docs/README.md`, `docs/architecture/INDEX.md`, and `docs/agent-harness-governance/CONTEXT.md`; dated evidence and compatibility records moved to `docs/evidence/` and `docs/compatibility/` shelves with history preserved.
+
+- **Universal bootstrap B3 check/dry-run/apply (`init-repository.mjs`, #331)**: `--check` read-only verification (0 initialized-ok, 1 NOT_INITIALIZED/conflict/misconfigured, 2 BLOCKED_UNVERIFIED, coded `CODE:` reasons) exempt from the baseline block, which now gates only `--apply` while dry-run still prints the full plan from non-baseline branches. Engram identity is canonical in the git common dir (divergent per-worktree identities are reported, never created or overwritten); apply writes are temp-file + rename behind a PID lock with stale-lock stealing and an append-only journal in the common dir; targets are handled with `lstat` semantics so broken symlinks fail coded (`BROKEN_SYMLINK`) instead of being followed or overwritten.
+
+### Fixed
+
+- **Actions startup failures (#328, #375)**: `${{ cancelled() }}` in step `env:` made GitHub reject the whole workflow file at push validation, failing every push run. Publish/review steps now use `if: always()` plus `job.status`.
+- **Governance binary renamed (#376)**: `pi-governance` -> `pi-harness-governance` (the unscoped `pi-governance` npm name belongs to an unrelated ACP permission extension; any future separable package ships unpinned as `npm:pi-harness-governance`).
+- **Typed wayfinder reference classification in snapshots (`companion-snapshot.mjs`)**: map-body refs are classified snapshot-side as child, hard-dependency, advisory, external-repo, decision-history, research-evidence or cross-map (`classifyIssueRefs`, per-map `references`/`referenceSummary`/`unknownReferences`). Unclassified prose refs are advisory (`prose-mention`) and no longer UNKNOWN the frontier; UNKNOWN is reserved for unresolved child/hard-dep refs, ambiguous external refs and dependency cycles (members named). Historical map bodies are never rewritten.
+
+## [1.12.1] - 2026-12-13
+
+### Fixed
+
+- **Mailbox terminal-journal gate (`mailbox.mjs`, #353)**: `READY` transitions now fail closed unless the report claims a PEW run joined to the reporter session or carries a pinned role/agent binding (`terminalJournal: "legacy"` is the explicit opt-out for pre-journal flows). CLOSED sibling inventory is no longer short-circuited by a bound stamp, and replies on CLOSED tasks are refused.
+- **macOS test paths (#350)**: capability-preflight fixtures realpath their temp roots so expected entrypoint paths match resolver output under the macOS `/var` -> `/private/var` symlink. Test-only change; CI green on ubuntu, macos, and windows.
+
+## [1.12.0] - 2026-12-13
+
+### Added
+
+- **Governance companion (`skills/pi-herdr-orchestrator/scripts/companion-snapshot.mjs`, `companion-controller.mjs`, `docs/architecture/adr-002-governance-companion.md`)**: deterministic, read-only governance snapshot over the five wayfinder maps (#283, #300, #138, #202, #90) with fail-closed UNKNOWN handling for unrecognized states, unproven claims, truncated child lists and unclassified references, plus a bounded read-only command controller (exact `--limit` integers, pathspec-magic refusal except containment-checked `:(literal)`, index-aware fingerprinting). Refs #283, #300, #138, #202, #90.
+
+### Fixed
+
+- **Pi runtime resolution after pnpm layout change (`capability-preflight.mjs`)**: the managed Pi runtime is now resolved by walking `node_modules` with realpath collapse (bin-only CLI declarations accepted) instead of `import.meta.resolve`, and stale role capability reports fail closed with the exact session-restart remedy. Fixes PiWorkflow role dispatch breaking after `pnpm update`. Refs #350.
+
+## [1.11.1] - 2026-12-11
+
+### Documentation
+
+- **EAHG governance evidence (`docs/agent-harness-governance/`)**: sanitized Evidence-Driven Agent Harness Governance research promoted (IMP-01, #327): ownership matrix, Repository Engineering Contract, live-host inventory (sanitized derivative), dependency/event-cascade graph, skill matrix, campaign register, benchmark protocol, relay ADR, lifecycle architecture, decision table, and the seeded machine-readable registry (28 components, 61 edges). Refs #300.
+- **Archify architecture diagram (`docs/archify/pi-herdr-orchestration.svg`)**: the README intro now shows an [Archify](https://github.com/tt-a1i/archify)-generated architecture diagram (Master control plane, Department Chiefs, PiWorkflow scheduler, Workers in isolated worktrees, mailbox evidence, integration gate) exported as a static SVG for the README.
+
+## [1.11.0] - 2026-12-10
+
+### Added
+
+- **Mailbox run history (`mailbox.mjs`)**: `mailbox history --run R [--task T] [--json]` lists every mailbox entry of a run (task records plus `events.jsonl`) joined with the Git worktree inventory, the branch's ahead/behind and upstream state, checks and evidence ref. A removed worktree renders as missing instead of failing, and the join test compares worktree paths canonically on every platform (Windows drive-letter case, 8.3 short names, slash direction). Refs #247.
+- **Experimental change-aware test selection (`scripts/test-changed.mjs`)**: maps changed files to test files through transitive static imports and takes one conservative union diff of committed, staged, unstaged and untracked changes against the base (deletions included, renames as deletion plus addition), falling back to the full suite on any unmapped file, dynamic import or `require`, subprocess dependency, package manifest, CI workflow, baseline, build config, fixture, unreadable inventory or empty inventory, and printing the file and reason for every fallback. It fails closed on unresolved imports, unreadable files, an empty inventory and runtime dependencies (a test reaching one is always selected); an empty selection is reported as unverified with exit code 2, and `--run` executes the selection (the full suite on fallback) and propagates its exit code. It stays an experimental opt-in tool (`npm run test:changed`): the measured static mapping covers 78% of source files, every sampled commit still fell back to the full suite, and the full suite takes 7.1 s, so #260 stays open. Refs #260.
+- **Per-tool-call timing (`execution-graph.mjs`)**: worker nodes project `toolCallTimings` (`toolCallId`, `durationMs`, optional `isError`) from `pi-workflows:tool-timing` transcript entries exposed as `transcripts[agentId]`, joined fail-closed by run, agent transcript and tool-call id. Malformed, negative, timestamp-inconsistent, duplicated, name-mismatched and unmatched entries are dropped, and a call without a unique match exposes no timing field at all: an unknown duration is never rendered as `0` or `null`. `toolCalls` stays exactly the persisted `{id, name, state}` projection, so no field is fabricated onto the `AgentRecord`. Refs #267.
+- **Herdsman boundary policy (`docs/pi-herdsman-boundary.md`)**: records the Herdsman control-plane boundary as repository policy (forbidden registrations and actions, run-id isolation, the task mailbox collision failure, a decision table), linked from `AGENTS.md`. Refs #264.
+- **Lifecycle and cleanup research (`research/lifecycle-model/FINDINGS.md`, `research/worktree-cleanup/FINDINGS.md`, `research/04-prototype-runbook/lifecycle-runbook-prototype.md`, `research/04-prototype-runbook/cleanup-gate-decision.md`)**: the reviewed lifecycle and cleanup contracts for the #138 map (#142, #143), with their base refs aligned to `origin/dev`.
+
+### Documentation
+
+- **Work-completion rules (`references/quality.md`, `references/reporting.md`)**: the two references now own three work-completion rules (probe before declaring blocked, reply hygiene, end-to-end change completion), with a doc-contract test; a fourth rule was discarded as already owned. Refs #248.
+
+### Fixed
+
+- **Worktree capability preflight (`capability-preflight.mjs`)**: `inspectWorktreeCapability` and `assertWorktreeCapability` now fail closed before any agent launch instead of passing silently. A `withWorktree` dispatch from a layer that does not support it is rejected: a subagent script, where the runtime fails with `INVALID_METADATA`, or a scoped step that needs `tools.*`, which the scope does not provide. The layer and the call form have no default, so an unstated fact is unsupported rather than assumed top-level/direct, and the preparation hook rejects a `worktree` agent option that the runtime ignores, which would otherwise let two "isolated" children share the caller checkout. `references/execution.md` states the top-level-only, no-alias and script-tools rules with their failures. Refs #261.
+
+## [1.10.0] - 2026-12-09
+
+### Added
+
+- **Execution graph observability (`execution-graph.mjs`)**: worker nodes now carry the model, token accounting (input/output/cacheRead/cacheWrite/cost), tool-call state, attempt errors and agent duration that PiWorkflow already records, plus a bounded per-model cost aggregate (`MAX_MODEL_TOTALS = 50` with explicit truncation reporting). An unknown value stays `null`, never `0`, and a field missing in any contributing attempt stays unknown instead of a partial sum; attempts without a model land in an explicit `unknown` bucket so the per-model totals reconcile with the run total. Cumulative snapshots are deduplicated per run id. No new store, price catalog, dependency or telemetry backend. Per-tool-call timing is not projectable because the persisted record keeps only id, name and state (#267). Refs #243.
+- **Bounded review scope (`review-contract.mjs`)**: review scope is planned and hashed before Guardian Angel runs (deterministic grouping, 40 files per group, 4000-token budget, per-file rule text, `scope_digest` recorded in `evidence_binding`), and every finding position (`path`, `start_line`, `end_line`, quoted snippet) is verified against the candidate tree before a review can reach READY. An ambiguous match is rejected, not guessed. Refs #242.
+- **Attach and continue (`references/supervision.md`)**: operator procedure for a stalled child, with the no-receipt caveat and the continuation-evidence rule (new session JSONL turn plus a higher-`seq` mailbox report), and the single-writer rule per worktree. Refs #245.
+- **Live terminal visibility (`references/live-visibility.md`)**: when to use a Herdr pane instead of the Pi `bash` tool, how to watch, search and gate output, inspect process state, answer prompts, reconnect and identify panes, and why display truncation is not data loss. Refs #246.
+- **In-tree project memory (`.ai/`)**: `CONTEXT.md`, `conventions.md`, `directives.md`, `todo.md`, `problems.md`, `changelog.md`, `manifest.yml` and ADRs, with `references/memory.md` stating that `.ai/` Markdown is authoritative and Engram is the local query cache rehydrated by `aimem bootstrap`. Refs #244.
+
+### Documentation
+
+- **Registered-function arguments (`references/execution.md`)**: `args` must be a structured object for object-input functions; a JSON-encoded string is rejected before any agent launch by a guard that the test extracts from the document itself. Refs #241.
+- Remote command state: `herdr pane process-info` observes the local pane, so it cannot establish remote state; verify on the remote side or with an application-level signal. Refs #269.
+
+## [1.9.0] - 2026-12-09
+
+### Added
+
+- **Bounded loop and advisory lessons (`loop-supervisor.mjs`, `lessons.mjs`, `extensions/index.mjs`)**: a blocking finding now becomes at most one bounded retry instead of an unbounded fix/review ping-pong. `orch_loop_step` decides from the persisted graph and the mailbox reports, applies at most one existing graph `retry`, writes one round report, and returns the `repo-orchestrator/loop/v1` record; there is no new state file, scheduler or review engine. The round counter is `retry_count` maximized with `agent_launches`, the cap is `min(policy, graph maxRetries, 3)`, a pending ask or a budget block stops the loop, a repeated call replays instead of retrying twice, and the same finding twice stops as `stalled`. Lessons are project-scoped Engram observations with a stable `topic_key`, five independent staleness reasons and a five-lesson injection bound; they inform the fix stage and can never change a check, a review or a mailbox state. Contract and design: `references/loop-and-lessons.md`, `docs/issue-254-loop-and-lessons-design.md`.
 
 ## [1.8.8] - 2026-12-08
 
@@ -14,6 +95,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Contribution policy (`CONTRIBUTING.md`, `.github/pull_request_template.md`, `.github/ISSUE_TEMPLATE/`)**: a contributor was told to branch from `main` while `AGENTS.md` makes `dev` the integration branch, and the validation gate named only `npm run check`, the environment check, so tests and lint never ran. The base, the rebase target and the `git switch` example now name `dev` and `origin/dev`; the gate runs `npm test && npm run lint && npm run check` in both the policy and the pull request template; `.github/ISSUE_TEMPLATE/` adds bug and scope examples, and the scope template requires those same commands as its acceptance criteria.
 - **Delegation policy (`skills/pi-herdr-orchestrator/SKILL.md`)**: PiWorkflow is the only delegation path. Native subagents, `pi-herdsman` agent tools and `gentle-ai` delegation are forbidden for orchestrated delegation.
 - **Remote access (`scripts/remote-access/enable-windows-ssh-admin.ps1`)**: added the Windows OpenSSH administrative setup script.
+- **Pi Agent 1.8.0 Compatibility (`docs/pi-1.8.0-compatibility.md`)**: records the managed upgrade from Pi 1.7.0 to 1.8.0, the full installed-package and direct-extension matrix, the `pi-herdr-orchestration@1.8.10` registry blocker, the `pi-tool-display` peer-range gap, and the verified global/project startup probe.
 - **Pi Runtime Compatibility (`docs/pi-runtime-1.7.0-compatibility.md`)**: the recorded compatibility baseline still described Pi 1.5.2 and `pi-vcc` 0.11.2. The audit now scopes the 1.8.7 install proof to parent sessions on the default profile, records the outstanding dotenv 1.8.1 pin and release back-merge as unauthorized next actions, inventories the package and direct-extension load sources, proves with recorded child runs on Pi 1.7.0 and 1.8.0 that the supported routed-child loadout excludes `pi-herdr-orchestration`, corrects the `pi-model-fit` dev-worktree command and the explicit #191 closure path, and adds an isolated Pi 1.8.0 startup probe. Recorded evidence and selected command-output excerpts are in `docs/release-cycle-evidence-20261203.md`.
 
 ## [1.8.7] - 2026-12-03

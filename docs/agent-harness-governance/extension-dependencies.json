@@ -1,0 +1,458 @@
+{
+  "schema_version": 1,
+  "generated_by": "docs/agent-harness-governance/research/build-registry.mjs",
+  "generated_at": "2026-12-11T09:19:50Z",
+  "ticket": "EAHG-13 (#313)",
+  "claimed_edge_count": 63,
+  "extracted_edge_count": 61,
+  "discrepancy": {
+    "claimed_edge_count": 63,
+    "extracted_edge_count": 61,
+    "delta": -2,
+    "evidence": {
+      "ticket": "EAHG-06 (#306)",
+      "branch": "research/eahg-06-cascades",
+      "commit": "cee8f252ef0939472c4d2da3e8f6b711d04a75b1",
+      "path": "docs/agent-harness-governance/research/eahg-06-cascades.md",
+      "line": 252
+    },
+    "note": "Report claims 63 edges (s8 line and s11 verdict table); the TSV fence between markers contains 61 lines with exactly 3 tabs. No edge invented to close the gap."
+  },
+  "source_reports": [
+    {
+      "ticket": "EAHG-06 (#306)",
+      "branch": "research/eahg-06-cascades",
+      "commit": "cee8f252ef0939472c4d2da3e8f6b711d04a75b1",
+      "path": "docs/agent-harness-governance/research/eahg-06-cascades.md"
+    }
+  ],
+  "edges": [
+    {
+      "from": "pi-config(local tree)",
+      "to": "extensions/questionnaire.ts tools (questionnaire)",
+      "type": "requires",
+      "evidence": "runtime: declared tool set this session",
+      "source_line": 255
+    },
+    {
+      "from": "pi-herdr-orchestration",
+      "to": "pi-extensible-workflows/registry",
+      "type": "requires",
+      "evidence": "workflow-autostart.mjs:15-31",
+      "source_line": 256
+    },
+    {
+      "from": "pi-herdr-orchestration",
+      "to": "system prompt (appended P-Header directive, returned {systemPrompt})",
+      "type": "overrides",
+      "evidence": "workflow-autostart.mjs:26",
+      "source_line": 257
+    },
+    {
+      "from": "pi-ext-roles",
+      "to": "pi-extensible-workflows/registry",
+      "type": "requires",
+      "evidence": "src/extension.ts:27-31",
+      "source_line": 258
+    },
+    {
+      "from": "pi-ext-roles",
+      "to": "workflow child model via layeredModelAliases",
+      "type": "overrides",
+      "evidence": "src/workflow.ts:53-60,85,110-111",
+      "source_line": 259
+    },
+    {
+      "from": "pi-ext-roles",
+      "to": "workflow child tools/skills/extensions selectors",
+      "type": "writes",
+      "evidence": "src/workflow.ts:113",
+      "source_line": 260
+    },
+    {
+      "from": "pi-ext-roles",
+      "to": "pi-ext-roles/settings.json modelAliases (shared layer)",
+      "type": "reads",
+      "evidence": "census settings read 2026-12-11",
+      "source_line": 261
+    },
+    {
+      "from": "pi-extensible-workflows",
+      "to": "pi-extensible-workflows/settings.json modelAliases (consumer static)",
+      "type": "reads",
+      "evidence": "census settings read",
+      "source_line": 262
+    },
+    {
+      "from": "pi-extensible-workflows/starter",
+      "to": "5 *-model keys to root model (dynamic resolve; dead on both paths, see F1)",
+      "type": "overrides",
+      "evidence": "dist/starter/index.js:87-103",
+      "source_line": 263
+    },
+    {
+      "from": "pi-extensible-workflows",
+      "to": "workflow:run-state-changed",
+      "type": "emits",
+      "evidence": "dist/src/index.js:75,7161",
+      "source_line": 264
+    },
+    {
+      "from": "pi-extensible-workflows",
+      "to": "WORKFLOW_BLOCKED_EVENT",
+      "type": "emits",
+      "evidence": "dist/src/index.js:14878-14880",
+      "source_line": 265
+    },
+    {
+      "from": "pi-extensible-workflows",
+      "to": "child Pi sessions (executor)",
+      "type": "invokes",
+      "evidence": "dist/src/index.js:16026,6319-6320",
+      "source_line": 266
+    },
+    {
+      "from": "@piewf/herdr",
+      "to": "pi-extensible-workflows (WORKFLOW_* constants)",
+      "type": "requires",
+      "evidence": "dist/index.js:7",
+      "source_line": 267
+    },
+    {
+      "from": "@piewf/herdr",
+      "to": "WORKFLOW_BLOCKED_EVENT -> emits herdr:blocked",
+      "type": "subscribes",
+      "evidence": "dist/index.js:574-575",
+      "source_line": 268
+    },
+    {
+      "from": "@piewf/herdr",
+      "to": "herdr:working",
+      "type": "emits",
+      "evidence": "dist/index.js:581-596",
+      "source_line": 269
+    },
+    {
+      "from": "@piewf/herdr",
+      "to": "Herdr live pane + bridge.sock tool proxy",
+      "type": "invokes",
+      "evidence": "dist/index.js:186-248,350",
+      "source_line": 270
+    },
+    {
+      "from": "pi-omplike-advisor",
+      "to": "workflow:run-state-changed",
+      "type": "subscribes",
+      "evidence": "extensions/lib/controller.ts:526",
+      "source_line": 271
+    },
+    {
+      "from": "pi-omplike-advisor",
+      "to": "pi.events HANDOFF_SESSION_REPLACED_CHANNEL",
+      "type": "subscribes",
+      "evidence": "controller.ts:525",
+      "source_line": 272
+    },
+    {
+      "from": "pi-omplike-advisor",
+      "to": "pi-extensible-workflows registry (advisor bridge)",
+      "type": "optional-integration",
+      "evidence": "lib/workflow.ts:102-121",
+      "source_line": 273
+    },
+    {
+      "from": "pi-omplike-advisor",
+      "to": "advisor LLM per turn_end",
+      "type": "invokes",
+      "evidence": "extensions/lib/controller.ts:377,449",
+      "source_line": 274
+    },
+    {
+      "from": "gentle-engram",
+      "to": "before_agent_start (inject MEMORY_INSTRUCTIONS)",
+      "type": "subscribes",
+      "evidence": "index.ts:3259-3295",
+      "source_line": 275
+    },
+    {
+      "from": "gentle-engram",
+      "to": "engram server POST /prompts (user prompt capture)",
+      "type": "writes",
+      "evidence": "index.ts:3315-3340",
+      "source_line": 276
+    },
+    {
+      "from": "gentle-engram",
+      "to": "engram server POST /observations/passive (tool results)",
+      "type": "writes",
+      "evidence": "index.ts:3341-3376",
+      "source_line": 277
+    },
+    {
+      "from": "gentle-engram",
+      "to": "engram server compaction summary archive",
+      "type": "reads",
+      "evidence": "index.ts:3220-3258",
+      "source_line": 278
+    },
+    {
+      "from": "gentle-engram",
+      "to": "mcp__engram__mem_* (same 23 tools, MCP)",
+      "type": "competes-with",
+      "evidence": "pi mcp list 2026-12-11; EAHG-05 s6",
+      "source_line": 279
+    },
+    {
+      "from": "gentle-engram",
+      "to": "session JSONL custom entries (effective-session)",
+      "type": "writes",
+      "evidence": "index.ts:1719-1819",
+      "source_line": 280
+    },
+    {
+      "from": "@sting8k/pi-vcc",
+      "to": "Pi built-in compaction result",
+      "type": "overrides",
+      "evidence": "pi-vcc-config.json overrideDefaultCompaction=true; before-compact.ts:482,726-733",
+      "source_line": 281
+    },
+    {
+      "from": "@sting8k/pi-vcc",
+      "to": "context (strip AUTO_CONTINUE)",
+      "type": "subscribes",
+      "evidence": "before-compact.ts:465-471",
+      "source_line": 282
+    },
+    {
+      "from": "@sting8k/pi-vcc",
+      "to": "pi.sendUserMessage follow-up after compact",
+      "type": "emits",
+      "evidence": "before-compact.ts:753-756",
+      "source_line": 283
+    },
+    {
+      "from": "pi-goal",
+      "to": "agent_settled -> dispatchContinuation",
+      "type": "subscribes",
+      "evidence": "dist/index.ts:1045-1059",
+      "source_line": 284
+    },
+    {
+      "from": "pi-goal",
+      "to": "bash tool_call (blocks stale/budget calls)",
+      "type": "competes-with",
+      "evidence": "dist/index.ts:840-860",
+      "source_line": 285
+    },
+    {
+      "from": "pi-goal",
+      "to": "persisted goal state (persistGoal)",
+      "type": "reads/writes",
+      "evidence": "dist/index.ts:870-873",
+      "source_line": 286
+    },
+    {
+      "from": "pi-goal",
+      "to": "session_compact (compaction_retry claim)",
+      "type": "subscribes",
+      "evidence": "dist/index.ts:727,1061-1068",
+      "source_line": 287
+    },
+    {
+      "from": "pi-high-availability",
+      "to": "HA config (saveConfig) + reads auth.json (source only)",
+      "type": "writes",
+      "evidence": "extensions/index.ts:836-852",
+      "source_line": 288
+    },
+    {
+      "from": "pi-high-availability",
+      "to": "provider failover on turn_end error",
+      "type": "invokes",
+      "evidence": "extensions/index.ts:854-900",
+      "source_line": 289
+    },
+    {
+      "from": "model-preflight(local)",
+      "to": "HA routes config file",
+      "type": "writes",
+      "evidence": "extensions/model-preflight.mjs:280,312-332",
+      "source_line": 290
+    },
+    {
+      "from": "model-preflight(local)",
+      "to": "ctx.model/thinking via pi.setModel/setThinkingLevel",
+      "type": "overrides",
+      "evidence": "model-preflight.mjs:389-396",
+      "source_line": 291
+    },
+    {
+      "from": "model-preflight(local)",
+      "to": "pi-ha-role-groups.json roleGroups",
+      "type": "reads",
+      "evidence": "model-preflight.mjs:92-105",
+      "source_line": 292
+    },
+    {
+      "from": "bash-fixer(ext-pack)",
+      "to": "bash tool input (timeout rewrite) + blocks head/tail",
+      "type": "overrides",
+      "evidence": "extensions/bash-fixer/index.ts:1752-1774; runtime block this session",
+      "source_line": 293
+    },
+    {
+      "from": "dcg-guard(ext-pack)",
+      "to": "bash-fixer on tool_call",
+      "type": "competes-with",
+      "evidence": "extras/dcg-guard/index.ts:26-39",
+      "source_line": 294
+    },
+    {
+      "from": "pi-tool-display",
+      "to": "pi.registerTool (global wrapper)",
+      "type": "overrides",
+      "evidence": "src/tool-overrides.ts:2091-2115",
+      "source_line": 295
+    },
+    {
+      "from": "questionnaire(local)",
+      "to": "pi.events herdr:blocked",
+      "type": "emits",
+      "evidence": "extensions/questionnaire.ts:136,430",
+      "source_line": 296
+    },
+    {
+      "from": "herdr-nvim-blocked(local)",
+      "to": "pi.events herdr:blocked",
+      "type": "emits",
+      "evidence": "extensions/herdr-nvim-blocked/index.ts:45,51",
+      "source_line": 297
+    },
+    {
+      "from": "herdr-agent-state(local)",
+      "to": "herdr:blocked -> Herdr socket write",
+      "type": "subscribes",
+      "evidence": "extensions/herdr-agent-state.ts:11-19,211",
+      "source_line": 298
+    },
+    {
+      "from": "beacon(local ext)",
+      "to": "/var/log/beacon-agent/runtime.jsonl (via beacon-hooks binary)",
+      "type": "writes",
+      "evidence": "extensions/beacon.ts:11,147-162",
+      "source_line": 299
+    },
+    {
+      "from": "beacon-local(MCP)",
+      "to": "/var/log/beacon-agent/runtime.jsonl (serve --log-path)",
+      "type": "writes",
+      "evidence": "pi mcp list 2026-12-11",
+      "source_line": 300
+    },
+    {
+      "from": "workflow-intent(local)",
+      "to": "user input text (dispatch transform)",
+      "type": "overrides",
+      "evidence": "extensions/workflow-intent.mjs:328-339",
+      "source_line": 301
+    },
+    {
+      "from": "workflow-intent(local)",
+      "to": "pi-extensible-workflows catalog fn",
+      "type": "requires",
+      "evidence": "extensions/workflow-intent.mjs:286-299",
+      "source_line": 302
+    },
+    {
+      "from": "gentle-pi skill-registry",
+      "to": "disk skill roots every before_agent_start",
+      "type": "reads",
+      "evidence": "extensions/skill-registry.ts:991-1010",
+      "source_line": 303
+    },
+    {
+      "from": "gentle-pi gentle-todo",
+      "to": "appendSystemPrompt (rules block)",
+      "type": "overrides",
+      "evidence": "extensions/gentle-todo.ts:384-398",
+      "source_line": 304
+    },
+    {
+      "from": "gentle-pi gentle-fast",
+      "to": "provider payload service tier (when selection set)",
+      "type": "overrides",
+      "evidence": "extensions/gentle-fast.ts:48-67",
+      "source_line": 305
+    },
+    {
+      "from": "gentle-pi child-safety",
+      "to": "inert in primary (env guard)",
+      "type": "unverified",
+      "evidence": "extensions/child-safety.ts:14-16",
+      "source_line": 306
+    },
+    {
+      "from": "cliproxyapi",
+      "to": "gentle-fast on before_provider_request",
+      "type": "competes-with",
+      "evidence": "extensions/index.ts:608 (pause await)",
+      "source_line": 307
+    },
+    {
+      "from": "pi-herdr-orchestration",
+      "to": "ORCH_DIR mailbox (orch_report/ask/reply)",
+      "type": "writes",
+      "evidence": "extensions/index.mjs tools (9 orch_*); EAHG-05 s8",
+      "source_line": 308
+    },
+    {
+      "from": "ponytail",
+      "to": "returned {systemPrompt} legacy path",
+      "type": "overrides",
+      "evidence": "pi-extension/index.js:230-252",
+      "source_line": 309
+    },
+    {
+      "from": "i-have-adhd",
+      "to": "session custom entry i-have-adhd-state",
+      "type": "writes",
+      "evidence": "extensions/i-have-adhd.ts:22,190",
+      "source_line": 310
+    },
+    {
+      "from": "i-have-adhd",
+      "to": "skill file + i-have-adhd.json",
+      "type": "reads",
+      "evidence": "extensions/i-have-adhd.ts:52,72",
+      "source_line": 311
+    },
+    {
+      "from": "pi-promptimize",
+      "to": "ctx.modelRegistry.streamSimple on command only",
+      "type": "invokes",
+      "evidence": "extensions/promptimize/index.ts:464-489",
+      "source_line": 312
+    },
+    {
+      "from": "pi-promptimize",
+      "to": "settings promptimize.auto consumer",
+      "type": "unverified",
+      "evidence": "settings.json promptimize.auto=true; no pi.on in closure",
+      "source_line": 313
+    },
+    {
+      "from": "gga(pre-commit hook)",
+      "to": "gga run (fallback; wrapper absent)",
+      "type": "invokes",
+      "evidence": ".git/hooks/pre-commit per EAHG-05 s1.11",
+      "source_line": 314
+    },
+    {
+      "from": "pi-extensible-workflows",
+      "to": "trajectory port 8190 + ~/.pi/workflows/projects/",
+      "type": "writes",
+      "evidence": "settings extensionSettings.trajectory.port=8190; ss 2026-12-11",
+      "source_line": 315
+    }
+  ]
+}

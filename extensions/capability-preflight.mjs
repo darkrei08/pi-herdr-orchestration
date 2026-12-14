@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { assertLiveAgentCapabilities } from "../skills/pi-herdr-orchestrator/scripts/capability-preflight.mjs";
+import { assertLiveAgentCapabilities, assertManagedPiRuntime, assertWorktreeOption, resolveManagedPiRuntime } from "../skills/pi-herdr-orchestrator/scripts/capability-preflight.mjs";
 
 const REGISTRY_SPECIFIER = "pi-extensible-workflows/registry";
 
@@ -45,11 +45,19 @@ export default async function registerCapabilityPreflight(dependencies = {}) {
       capabilityPreflight: {
         priority: Number.MAX_SAFE_INTEGER,
         prepare(configuration, context) {
+          // A `worktree` agent option is ignored by the runtime, so two "isolated"
+          // children would silently share the caller checkout. Reject before launch.
+          assertWorktreeOption(context.options);
           assertLiveAgentCapabilities({
             configuration,
             context,
             roleHookAvailable: registry.loadingRegistry().agentPreparationHooks().some((hook) => hook.name === "roles"),
           });
+          // The PEW context exposes no piRuntime, so resolve the managed runtime
+          // independently: a pruned entrypoint captured by a stale parent must fail
+          // here, before launch, instead of dying inside the child pane (#338).
+          const managedRuntime = dependencies.managedPiRuntime ?? resolveManagedPiRuntime({ resolveModule: dependencies.resolvePiModule });
+          assertManagedPiRuntime(managedRuntime);
         },
       },
     },

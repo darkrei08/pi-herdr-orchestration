@@ -12,14 +12,21 @@ import {
   readEvidence,
   paneLabel,
   renamePane,
-  report,
+  createMailboxSupervisor,
+  resolvePinnedVerifierCommands,
   usageSummary,
   ask,
   reply,
+  readReports,
+  latestReport,
 } from "../skills/pi-herdr-orchestrator/scripts/mailbox.mjs";
+import { loopRecord, planLoopStep } from "../skills/pi-herdr-orchestrator/scripts/loop-supervisor.mjs";
+import { readLessons } from "../skills/pi-herdr-orchestrator/scripts/lessons.mjs";
 import { buildExecutionReport } from "../skills/pi-herdr-orchestrator/scripts/execution-graph.mjs";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { join, resolve } from "node:path";
 import {
   loadGraphState,
   persistGraphState,
@@ -28,7 +35,69 @@ import {
   stepGraphState,
 } from "../skills/pi-herdr-orchestrator/scripts/graph-supervisor.mjs";
 
+// The project scope of a lesson comes from the repository identity file, never
+// from a hard-coded repository name.
+function engramProject(root) {
+  const git = spawnSync("git", ["rev-parse", "--git-common-dir"], { cwd: root, encoding: "utf8" });
+  if (git.status !== 0) return null;
+  try {
+    const identity = JSON.parse(readFileSync(join(resolve(root, git.stdout.trim()), "engram-project-identity.json"), "utf8"));
+    return typeof identity.project === "string" ? identity.project : null;
+  } catch {
+    return null;
+  }
+}
+
+// Staleness needs the current history and file hashes, memoized because many
+// lessons share the same paths.
+function lessonContext(root, { candidate = null, paths = [], now }) {
+  const cache = new Map();
+  const memo = (key, compute) => {
+    if (!cache.has(key)) cache.set(key, compute());
+    return cache.get(key);
+  };
+  return {
+    now,
+    paths,
+    candidate,
+    isAncestor: (ancestor, descendant) => memo(`a:${ancestor}:${descendant}`, () =>
+      spawnSync("git", ["merge-base", "--is-ancestor", ancestor, descendant], { cwd: root }).status === 0),
+    fileHash: (path) => memo(`f:${path}`, () => {
+      const shown = spawnSync("git", ["show", `${candidate ?? "HEAD"}:${path}`], { cwd: root, encoding: null });
+      return shown.status === 0 ? createHash("sha256").update(shown.stdout).digest("hex") : null;
+    }),
+  };
+}
+
+function readEngramLessons({ directory, root, project, context, provider = null }) {
+  if (typeof provider === "function") return readLessons({ provider, project, context });
+  const file = join(directory, `.engram-lessons-${process.pid}-${randomUUID()}.json`);
+  try {
+    const memory = spawnSync(process.env.ORCH_ENGRAM_VERIFY_COMMAND ?? "engram", ["export", file], {
+      cwd: root,
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    if (memory.error || memory.status !== 0) return readLessons({});
+    return readLessons({ provider: () => JSON.parse(readFileSync(file, "utf8")), project, context });
+  } catch {
+    return readLessons({});
+  } finally {
+    rmSync(file, { force: true });
+  }
+}
+
 export default function (pi, deps = {}) {
+  // Supervisor pinned once at extension startup from this process env (F6):
+  // tool params spread into report can no longer inject a verifier, and env
+  // changes after startup cannot manufacture a provider receipt.
+  //NOTE: readEngramLessons below still reads ORCH_ENGRAM_VERIFY_COMMAND per
+  // call; that is a non-gate lessons read, deferred follow-up (ORCH-05 E7).
+  const supervisor = createMailboxSupervisor({
+    verifierCommands: resolvePinnedVerifierCommands(process.env),
+    pewRunReader: deps.pewRunReader,
+    pewScanRoots: deps.pewScanRoots,
+  });
   // 1. Tool: orch_report
   pi.registerTool({
     name: "orch_report",
@@ -87,6 +156,8 @@ export default function (pi, deps = {}) {
                 output_digest: { type: "string" },
                 file_hashes: { type: "object", additionalProperties: { type: "string" } },
                 deleted_files: { type: "array", items: { type: "object" } },
+                report_ref: { type: "string", description: "Stored reviewer-report artifact ref (E8); must link to a report bound to task/run/candidate" },
+                report_digest: { type: "string", description: "sha256 of the stored reviewer-report artifact content (E8)" },
                 reason: { type: "string" }
               }
             },
@@ -106,6 +177,20 @@ export default function (pi, deps = {}) {
           }
         },
         run: { type: "string", description: "Run identifier (defaults to ORCH_RUN env)" },
+        override: {
+          type: "object",
+          description: "E9 bounded override: waives only a provider-layer unverified result for a terminal report; never waives identity mismatch, allowlist violations, blocked evidence, failing checks or admission failures. Single use per overrideId, persisted with consumedAt.",
+          properties: {
+            overrideId: { type: "string" },
+            reason: { type: "string" },
+            scope: { type: "string", enum: ["provider_unverified"] },
+            expires_at: { type: "string" },
+            task: { type: "string" },
+            run: { type: "string" }
+          },
+          required: ["overrideId", "reason", "scope", "expires_at"]
+        },
+        pew_run_id: { type: "string", description: "Claimed PEW workflow run id; validated against the supervisor-pinned local journal reader and against the task PEW binding when one is stamped (ORCH-05 E1/E2)" },
         agent: { type: "string", description: "Herdr agent name" },
         usage: {
           type: "object",
@@ -118,7 +203,7 @@ export default function (pi, deps = {}) {
         },
         budget: {
           type: "object",
-          description: "Per-run ceiling for this report; defaults to ORCH_RUN_BUDGET as JSON. Any dimension over its limit blocks the transition",
+          description: "Per-run advisory budget echo for this report; defaults to ORCH_RUN_BUDGET as JSON. PEW WorkflowBudget is the sole budget authority: a dimension over its limit is recorded as budget_block (advisory) and never blocks the transition or vetoes a PEW-raised budget",
           properties: {
             agent_launches: { type: "number", minimum: 0 },
             wall_ms: { type: "number", minimum: 0 },
@@ -130,8 +215,31 @@ export default function (pi, deps = {}) {
       },
       required: ["task", "state"]
     },
-    async execute(_id, params) {
-      const entry = report({ ...params, silent: true, nonBlocking: true });
+    async execute(_id, params, _signal, _onUpdate, ctx) {
+      // Claim propagation (#360): when the caller omits pew_run_id, derive it
+      // read-only from the task's bound record in the mailbox dir. Fail-open
+      // to the caller value only when no binding exists (or lookup fails):
+      // an unbound legacy report keeps its current behaviour, a bound task
+      // report without a claim is still refused by mailbox admission.
+      const reportParams = { ...params };
+      if (!reportParams.pew_run_id && !reportParams.pewRunId && !reportParams["pew-run-id"] && reportParams.task) {
+        try {
+          const boundRunId = latestReport(runDir(reportParams), reportParams.task)?.pew_binding?.runId;
+          if (boundRunId) reportParams.pew_run_id = boundRunId;
+        } catch { /* no readable binding: keep the caller value as-is */ }
+      }
+      // Session propagation (#360): only an authoritative host source counts
+      // (extension deps deps.sessionId/deps.session, or the Pi tool ctx) —
+      // never the task record's stored identity (a predecessor claim) and
+      // never an invented value. A caller-supplied session passes through
+      // exactly as before (mailbox E3-joins it against the journal); when
+      // neither caller nor host supplies one, the field is omitted and the
+      // gate relies on the pinned role/agent binding.
+      if (!reportParams.session) {
+        const authoritativeSession = deps.sessionId ?? deps.session ?? ctx?.sessionId ?? null;
+        if (typeof authoritativeSession === "string" && authoritativeSession) reportParams.session = authoritativeSession;
+      }
+      const entry = supervisor.report({ ...reportParams, silent: true, nonBlocking: true });
       // Talking label: presentation only, derived from the persisted task and
       // state, never from caller free text. A skip is a warning, not a failure.
       renamePane(entry.identity?.pane ?? params.pane ?? process.env.HERDR_PANE_ID, paneLabel(entry.task, entry.state), deps);
@@ -275,7 +383,106 @@ export default function (pi, deps = {}) {
     },
   });
 
-  // 5. Tool: orch_ask
+  // 5. Tool: orch_loop_step
+  pi.registerTool({
+    name: "orch_loop_step",
+    label: "Advance Orchestrator Loop",
+    description: "Decide one bounded retry for a blocking finding: applies at most one graph retry, reports the round, and returns the bounded loop record. Does not invoke a model or launch an agent.",
+    parameters: {
+      type: "object",
+      properties: {
+        run: { type: "string", description: "Run identifier" },
+        task: { type: "string", description: "Task identifier, e.g. 'I#254'" },
+        node_id: { type: "string", description: "Graph node id (defaults to task:<task>)" },
+        policy: {
+          type: "object",
+          properties: {
+            max_rounds: { type: "integer", minimum: 0, description: "Round cap; the effective cap is min(this, graph budget.maxRetries, 3)" },
+            previous_finding_id: { type: "string", description: "Finding id from the previous loop record, for the no-progress rule" },
+            writer: {
+              type: "object",
+              properties: {
+                worktree: { type: "string" },
+                branch: { type: "string" },
+                role: { type: "string" },
+              },
+            },
+            findings: { type: "array", items: { type: "object" }, description: "Additional findings; only severity 'blocking' is accepted" },
+          },
+        },
+      },
+      required: ["task"],
+    },
+    async execute(_id, params) {
+      const run = params.run ?? process.env.ORCH_RUN;
+      const directory = runDir({ run });
+      const graphDirectory = join(directory, "graph");
+      const graph = loadGraphState(graphDirectory);
+      const entry = latestReport(directory, params.task);
+      const plan = planLoopStep({
+        graph,
+        reports: readReports(directory),
+        policy: {
+          task: params.task,
+          nodeId: params.node_id,
+          maxRounds: params.policy?.max_rounds,
+          previousFindingId: params.policy?.previous_finding_id,
+          writer: params.policy?.writer,
+          findings: params.policy?.findings,
+        },
+      });
+      const findingRef = plan.graph_action && plan.finding ? storeEvidence(directory, JSON.stringify(plan.finding)) : null;
+      const root = process.cwd();
+      const read = readEngramLessons({
+        directory,
+        root,
+        project: deps.project ?? engramProject(root),
+        provider: deps.lessonsProvider,
+        context: lessonContext(root, {
+          candidate: entry?.candidate ?? null,
+          paths: plan.finding?.file ? [plan.finding.file] : [],
+          now: new Date().toISOString(),
+        }),
+      });
+      const record = loopRecord(plan, {
+        entry,
+        run,
+        findingRef,
+        lessons: {
+          status: read.status,
+          applied: read.selected.map((lesson) => lesson.id),
+          stale: read.stale,
+          proposed: [],
+        },
+      });
+      // Write order is evidence, graph, mailbox: a failed graph step leaves no
+      // round report, and the graph reason already names the finding evidence.
+      if (plan.graph_action) {
+        const action = { ...plan.graph_action, reason: `${plan.graph_action.reason} evidence=${findingRef}` };
+        persistGraphState(graphDirectory, stepGraphState(graph, action));
+      }
+      if (plan.mailbox_action) {
+        // Usage is accumulated by the mailbox from each report; resending the
+        // entry's running totals as a delta would double-count the run budget.
+        supervisor.report({
+          run,
+          task: params.task,
+          id: `loop:${params.task}:${plan.decision}:${plan.round}`,
+          state: plan.mailbox_action.state,
+          phase: plan.mailbox_action.phase,
+          summary: plan.mailbox_action.summary,
+          checks: plan.mailbox_action.checks,
+          next: plan.mailbox_action.next,
+          evidence: JSON.stringify(record),
+          silent: true,
+          nonBlocking: true,
+        });
+      }
+      return { content: [{ type: "text", text: JSON.stringify(record) }] };
+    },
+  });
+
+  // 6. Tool: orch_ask
   pi.registerTool({
     name: "orch_ask",
     label: "Orchestrator Ask Master",
@@ -297,7 +504,7 @@ export default function (pi, deps = {}) {
     }
   });
 
-  // 4. Tool: orch_reply
+  // 7. Tool: orch_reply
   pi.registerTool({
     name: "orch_reply",
     label: "Orchestrator Reply to Worker",
@@ -319,7 +526,7 @@ export default function (pi, deps = {}) {
     }
   });
 
-  // 5. Tool: orch_execution_graph
+  // 8. Tool: orch_execution_graph
   pi.registerTool({
     name: "orch_execution_graph",
     label: "Execution Graph Report",
@@ -341,7 +548,7 @@ export default function (pi, deps = {}) {
     }
   });
 
-  // 6. Tool: orch_evidence
+  // 9. Tool: orch_evidence
   pi.registerTool({
     name: "orch_evidence",
     label: "Orchestrator Store or Read Evidence",
@@ -376,7 +583,7 @@ export default function (pi, deps = {}) {
     }
   });
 
-  // 6. Interactive Command: /orch
+  // 10. Interactive Command: /orch
   if (typeof pi.registerCommand === "function") {
     pi.registerCommand("orch", {
       description: "Display current multi-agent orchestration status",

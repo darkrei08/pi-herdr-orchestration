@@ -50,6 +50,26 @@ test("dispatch contract documents fallback and failure states for missing runtim
   assert.match(execution, /Herdr unavailable/);
 });
 
+test("work-completion rules are owned by reviewed reference sections", () => {
+  const quality = read("skills/pi-herdr-orchestrator/references/quality.md");
+  const reporting = read("skills/pi-herdr-orchestrator/references/reporting.md");
+
+  assert.match(quality, /## Blocked claims/);
+  assert.match(quality, /Owns: when a task may be reported as blocked or impossible/);
+  assert.match(quality, /Attempt the task with the real command/);
+  assert.match(quality, /exact command and its error/);
+  assert.match(quality, /`UNKNOWN`, not `BLOCKED`/);
+
+  assert.match(quality, /## End-to-end changes/);
+  assert.match(quality, /every place the thing is declared or referenced/);
+  assert.match(quality, /read the changed files back/);
+  assert.match(quality, /newly started process or session/);
+
+  assert.match(reporting, /## Reply hygiene/);
+  assert.match(reporting, /tool-call syntax/);
+  assert.match(reporting, /invoked only through the harness/);
+});
+
 test("workflow auto-start has one repo-owned extension", () => {
   const manifest = JSON.parse(read("package.json"));
   const owner = JSON.parse(read(".pi/workflow-owner.json"));
@@ -64,7 +84,7 @@ test("workflow auto-start has one repo-owned extension", () => {
   assert.match(autostart, /agentPreparationHooks/);
   assert.match(autostart, /foreground: true/);
   assert.match(autostart, /omit timeoutMs/);
-  assert.match(autostart, /no budget/);
+  assert.match(autostart, /typed PEW budget/);
   assert.match(autostart, /pi-ext-roles/);
   assert.match(autostart, /pi-herdr-orchestrator/);
   assert.match(autostart, /builtin:codemode/);
@@ -87,8 +107,8 @@ test("workflow auto-start has one repo-owned extension", () => {
   assert.match(autostart, /createRequire/);
   assert.match(autostart, /pathToFileURL/);
   assert.match(autostart, /homedir\(\)/);
-  assert.match(autostart, /@sting8k\/pi-vcc/);
-  assert.match(autostart, /vcc_recall/);
+  assert.match(autostart, /compaction owner/);
+  assert.match(autostart, /typed PEW budget/);
   assert.match(autostart, /gentle-engram/);
   assert.match(autostart, /300000/);
   assert.match(autostart, /localForks/);
@@ -184,7 +204,7 @@ test("dispatch contract names deterministic workflow fan-out and explicit role l
   assert.match(skill, /Herdr tabs and panes are inspectable transport/);
   assert.match(routing, /capability rejection is a pre-dispatch routing result/);
   assert.match(execution, /foreground: true/);
-  assert.match(execution, /no budget/);
+  assert.match(execution, /typed PEW budget/);
   for (const source of [skill, routing, readme]) {
     assert.match(source, /skills:\s*\[\"!\*\",/);
     assert.match(source, /extensions:\s*(?:\[\"!\*\",|mcpExtensions)/);
@@ -197,6 +217,22 @@ test("dispatch contract names deterministic workflow fan-out and explicit role l
   assert.match(dispatch, /canonical source remains a validated JSON/);
   assert.match(dispatch, /no structured-directive consumer/);
   assert.match(environment, /@piewf\/pi-ext-roles/);
+});
+
+test("worktree isolation comes from the withWorktree scope, not an agent option", () => {
+  const skill = read("skills/pi-herdr-orchestrator/SKILL.md");
+  const routing = read("skills/pi-herdr-orchestrator/references/routing.md");
+  const dispatch = read("skills/pi-herdr-orchestrator/references/dispatch.md");
+  const stateProtocol = read("skills/pi-herdr-orchestrator/references/state-protocol.md");
+  const readme = read("README.md");
+  // A `worktree` key inside agent options is ignored by the runtime: the isolated worktree
+  // only exists inside the withWorktree callback scope (verified 2026-12-08, issue #239).
+  for (const [name, source] of Object.entries({ skill, routing, readme })) {
+    assert.doesNotMatch(source, /worktree:\s*["']/, `${name} passes worktree as an agent option`);
+  }
+  for (const [name, source] of Object.entries({ skill, routing, dispatch, stateProtocol, readme })) {
+    assert.match(source, /withWorktree/, `${name} documents the withWorktree isolation scope`);
+  }
 });
 
 test("MCP checker reports reachability without leaking registry secrets", async () => {
@@ -300,4 +336,59 @@ test("delegation policy names PiWorkflow as the only scheduler", () => {
   assert.match(skill, /native subagents, `pi-herdsman` agent tools and `gentle-ai` delegation are forbidden/);
   assert.match(guidelines, /Only `pi-extensible-workflows` \(the `workflow` tool\), `pi-ext-roles` roles and this package's control plane delegate/);
   assert.match(guidelines, /`pi-herdsman` agent tools and `gentle-ai` delegation are outside the supported path/);
+});
+
+// The guard is executed exactly as published in references/execution.md, so the
+// documented contract and the tested one cannot drift.
+function documentedArgsGuard() {
+  const block = /<!-- args-guard:start -->\s*```js\n([\s\S]*?)```\s*<!-- args-guard:end -->/.exec(read("skills/pi-herdr-orchestrator/references/execution.md"));
+  assert.ok(block, "execution.md does not publish the args guard between the args-guard markers");
+  return new Function(`${block[1]}\nreturn requireObjectArgs;`)();
+}
+
+test("a string args is rejected with an actionable message before any agent launch", () => {
+  const execution = read("skills/pi-herdr-orchestrator/references/execution.md");
+  const requireObjectArgs = documentedArgsGuard();
+  const launches = [];
+  const run = (args) => {
+    const input = requireObjectArgs(args);
+    launches.push(input.task);
+    return input;
+  };
+
+  assert.match(execution, /must be a structured object/);
+  assert.match(execution, /rejected with `RESULT_INVALID` before any agent starts/);
+  assert.match(execution, /names the received type and the expected shape/);
+  assert.match(execution, /Accept a plain string only when the function's declared `input` is a string/);
+
+  // A JSON-encoded object reaches a registered function as a string, so the
+  // guard names the received type and the expected shape instead of passing it on.
+  for (const args of ['{"task":"I#42","prompt":"work"}', "I#42"]) {
+    assert.throws(() => run(args), (error) => {
+      assert.equal(error.name, "TypeError");
+      assert.match(error.message, /args must be an object/);
+      assert.match(error.message, /received string/);
+      assert.match(error.message, /"task"/);
+      return true;
+    });
+  }
+  for (const args of [null, 7, ["I#42"], undefined]) {
+    assert.throws(() => run(args), /received (?:null|number|array|undefined)/);
+  }
+  assert.deepEqual(launches, []);
+});
+
+test("a structured args object passes the guard and reaches the launch", () => {
+  const requireObjectArgs = documentedArgsGuard();
+  const launches = [];
+  const run = (args) => {
+    const input = requireObjectArgs(args);
+    launches.push(input.task);
+    return input;
+  };
+
+  const input = run({ task: "I#42", prompt: "work" });
+
+  assert.deepEqual(input, { task: "I#42", prompt: "work" });
+  assert.deepEqual(launches, ["I#42"]);
 });

@@ -19,6 +19,16 @@ function clone(value) {
   return JSON.parse(JSON.stringify(value));
 }
 
+// Canonical JSON with recursively sorted object keys: structural
+// equality independent of key insertion order (ORCH-09 gate compare).
+function canonical(value) {
+  if (Array.isArray(value)) return `[${value.map((item) => canonical(item)).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
 function object(value, label) {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new TypeError(`${label} must be an object`);
@@ -97,6 +107,12 @@ function normalizeState(input) {
   if (!Number.isSafeInteger(state.transition_count) || state.transition_count < 0) throw new TypeError("transition_count must be a non-negative safe integer");
   if (!Number.isSafeInteger(state.revision) || state.revision < 0) throw new TypeError("revision must be a non-negative safe integer");
   if (!Array.isArray(state.transitions)) throw new TypeError("transitions must be an array");
+  const transitionIndexes = new Set();
+  for (const transition of state.transitions) {
+    if (!Number.isSafeInteger(transition?.index) || transition.index < 1) throw new TypeError("transition.index must be a positive safe integer");
+    if (transitionIndexes.has(transition.index)) throw new TypeError(`duplicate transition index: ${transition.index}`);
+    transitionIndexes.add(transition.index);
+  }
   return state;
 }
 
@@ -371,6 +387,79 @@ export function saveGraphState(directory, state) {
   mkdirSync(directory, { recursive: true });
   const file = graphFile(directory);
   return withLock(file, () => {
+    // Consistency gate (ORCH-09 mode 10b): derive persisted transitions
+    // BEFORE touching graph.json from BOTH durable copies — events.jsonl
+    // AND the current graph.json. A crash between the graph rename and
+    // the events append leaves the newest transition only in graph.json;
+    // checking the log alone would let a stale writer pass and overwrite
+    // it permanently. A writer colliding by index with a different
+    // payload, or holding a strict-prefix (shorter) history, is refused.
+    // Comparison is canonical (recursively key-sorted JSON).
+    const eventsFile = join(directory, "events.jsonl");
+    // A crash mid-append can leave one truncated trailing line: the
+    // file does NOT end with "\n" and the last segment is unparseable.
+    // Parse tolerantly only in that shape, and backfill the missing
+    // transition from graph.json below. An unparseable line in a
+    // newline-terminated file is corruption, not a crash shape: throw
+    // (fail closed) instead of rewriting/deleting it. Corruption in a
+    // non-final line throws for the same reason.
+    const rawContent = existsSync(eventsFile) ? readFileSync(eventsFile, "utf8") : "";
+    const endsWithNewline = rawContent.endsWith("\n");
+    const rawLines = rawContent ? rawContent.split("\n").filter(Boolean) : [];
+    const existingEvents = [];
+    let droppedTruncatedTail = false;
+    for (const [position, line] of rawLines.entries()) {
+      try {
+        existingEvents.push(JSON.parse(line));
+      } catch (error) {
+        if (position === rawLines.length - 1 && !endsWithNewline) { droppedTruncatedTail = true; break; }
+        throw error;
+      }
+    }
+    // Fail closed on any duplicate index in the persisted log: a Map
+    // built by index would silently keep only the last payload and let
+    // two conflicting transitions at one index pass the gate.
+    const persistedByIndex = new Map();
+    for (const event of existingEvents) {
+      if (persistedByIndex.has(event.index)) {
+        throw new Error(`saveGraphState refused: events.jsonl has duplicate transition index ${event.index} (corrupt log)`);
+      }
+      persistedByIndex.set(event.index, canonical(event));
+    }
+    let persistedLength = existingEvents.length;
+    if (existsSync(file)) {
+      const current = loadGraphState(directory);
+      for (const event of current?.transitions ?? []) {
+        const known = persistedByIndex.get(event.index);
+        if (known !== undefined && known !== canonical(event)) {
+          throw new Error(`saveGraphState refused: graph.json and events.jsonl diverge at transition index ${event.index}`);
+        }
+        persistedByIndex.set(event.index, canonical(event));
+      }
+      persistedLength = Math.max(persistedLength, persistedByIndex.size);
+    }
+    for (const event of normalized.transitions) {
+      const persisted = persistedByIndex.get(event.index);
+      if (persisted !== undefined && persisted !== canonical(event)) {
+        throw new Error(`saveGraphState refused: transition index ${event.index} already persisted with a different payload (stale or divergent writer)`);
+      }
+    }
+    // Retention: the new state must contain EVERY persisted index.
+    // Without this, a same-length state like [1,3] over persisted [1,2]
+    // would pass the collision/prefix checks and silently drop 2.
+    const retained = new Set(normalized.transitions.map((event) => event.index));
+    for (const index of persistedByIndex.keys()) {
+      if (!retained.has(index)) {
+        throw new Error(`saveGraphState refused: state drops persisted transition index ${index} (stale or divergent writer)`);
+      }
+    }
+    if (persistedLength > 0 && normalized.transitions.length < persistedLength) {
+      const ordered = [...persistedByIndex.entries()].sort((a, b) => a[0] - b[0]);
+      const isPrefix = normalized.transitions.every((event, position) => ordered[position]?.[1] === canonical(event));
+      if (isPrefix) {
+        throw new Error(`saveGraphState refused: state has ${normalized.transitions.length} transitions but persisted history has ${persistedLength} (stale writer)`);
+      }
+    }
     const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`;
     try {
       writeFileSync(temporary, `${JSON.stringify(normalized, null, 2)}\n`, { flag: "wx" });
@@ -379,13 +468,19 @@ export function saveGraphState(directory, state) {
       if (existsSync(temporary)) unlinkSync(temporary);
     }
     if (normalized.transitions.length > 0) {
-      const eventsFile = join(directory, "events.jsonl");
-      const events = existsSync(eventsFile)
-        ? readFileSync(eventsFile, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line))
-        : [];
-      const event = normalized.transitions.at(-1);
-      if (!events.some((candidate) => candidate.index === event.index)) {
-        appendFileSync(eventsFile, `${JSON.stringify(event)}\n`);
+      // Backfill every missing transition, not only the last: a crash
+      // between the graph.json rename above and the events append would
+      // otherwise lose transitions permanently (ORCH-09 mode 10b).
+      const seen = new Set(existingEvents.map((candidate) => candidate.index));
+      const missing = normalized.transitions.filter((event) => !seen.has(event.index));
+      if (missing.length > 0 || droppedTruncatedTail) {
+        // Rewrite the whole log from the union (persisted + new) so a
+        // dropped truncated tail cannot leave a partial line that the
+        // next append would glue onto.
+        const byIndex = new Map(existingEvents.map((event) => [event.index, event]));
+        for (const event of normalized.transitions) if (!byIndex.has(event.index)) byIndex.set(event.index, event);
+        const ordered = [...byIndex.values()].sort((a, b) => a.index - b.index);
+        writeFileSync(eventsFile, ordered.map((event) => `${JSON.stringify(event)}\n`).join(""));
       }
     }
     return normalized;

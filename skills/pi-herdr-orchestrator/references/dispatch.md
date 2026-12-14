@@ -24,7 +24,7 @@ Direct (small, isolated) / dedicated session (real investigation or implementati
 
 ## Ownership reservation
 
-Before a worker starts, reserve its area in the registry (for example `frontend/auth/* -> I#42`). Overlapping reservations are a conflict: resolve by serialization or grouping, never by hoping merges work out. One writer per worktree.
+Before a worker starts, reserve its area in the registry (for example `frontend/auth/* -> I#42`). Overlapping reservations are a conflict: resolve by serialization or grouping, never by hoping merges work out. One writer per worktree, and the worktree is created by a scope, not an option: `await withWorktree(name, () => agent(brief, options))`. A `worktree` key inside the agent options is ignored by the runtime, so two "isolated" children would share the caller checkout.
 
 ## Master does not implement
 

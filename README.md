@@ -2,7 +2,11 @@
 
 Deterministic, provider-agnostic multi-agent repository orchestration for coding agents. Dynamically coordinates task discovery, dependency graphs, isolated Git worktrees, terminal multiplexing with Herdr, and evidence-based verification across your entire development lifecycle.
 
-The skill runs on **Pi**, **Claude Code**, **OpenAI Codex**, and **Google Antigravity**. It works out-of-the-box with plain Git and a single agent, and dynamically discovers optional high-leverage integrations at runtime: **PiWorkflow**, **Pi Agent roster (`list_agents`)**, **Gentle AI / Engram**, **Herdr**, **Guardian Angel (GGA)**, **Engineering Excellence**, **Matt Pocock's skill suite**, and context reduction engines.
+The skill runs on **Pi**, **Claude Code**, **OpenAI Codex**, and **Google Antigravity**. It works out-of-the-box with plain Git and a single agent, and dynamically discovers optional high-leverage integrations at runtime: **PiWorkflow**, **Pi Agent roster (`list_agents`, discovery only — never a delegation path)**, **Gentle AI / Engram**, **Herdr**, **Guardian Angel (GGA)**, **Engineering Excellence**, **Matt Pocock's skill suite**, and context reduction engines. Delegation itself runs only through **PiWorkflow** and **`pi-ext-roles`**; `pi-herdsman` agent tools and Gentle AI delegation are outside the supported path.
+
+[![Pi Herdr Orchestration architecture](docs/archify/pi-herdr-orchestration.svg)](docs/archify/pi-herdr-orchestration.svg)
+
+*Architecture generated with [Archify](https://github.com/tt-a1i/archify): the Master control plane delegates through Department Chiefs to PiWorkflow, which runs Workers in isolated worktrees (Herdr tabs are transport only); Workers report evidence to the mailbox and pass the integration gate before the merge queue.*
 
 ---
 
@@ -93,14 +97,14 @@ The orchestrator enforces a clean separation of concerns across three distinct o
 - **Golden Rule:** **The master never writes or implements code.** A master session editing code while coordinating workers is an architectural defect.
 
 #### 2. Department Chiefs (Bounded Supervision)
-When the host supports multiple sessions or subagents, the master delegates operational areas to specialized chiefs:
+In a PiWorkflow run, the master delegates operational areas to specialized chiefs (PiWorkflow-launched sessions, never native subagents or `pi-herdsman` agent tools):
 - **`[CHIEF/SCOUT]` (Discovery & Triage):** Maps monorepo boundaries, default branches, CI configurations, and clusters issues by root cause.
 - **`[CHIEF/BUILD]` (Implementation & Worktrees):** Provisions worktrees, assigns tasks to workers, and supervises progress.
 - **`[CHIEF/QUALITY]` (Verification & Reviews):** Orchestrates test execution, auto-grilling, adversarial reviews, and quality gates.
 - **`[CHIEF/MEMORY]` (Hydration & Persistence):** Recalls historical ADRs and conventions via Engram and writes durable post-task learnings.
 - **`[CHIEF/AUDIT]` (Reconciliation & Teardown):** Audits overall repository health and verifies resource cleanup.
 
-*Fallback:* If the host cannot create independent subagents, the master flattens the hierarchy into structured phase headers without simulating false parallel execution.
+*Fallback:* If PiWorkflow cannot launch independent child sessions, the master flattens the hierarchy into structured phase headers without simulating false parallel execution.
 
 #### 3. Workers (Task Execution Sessions)
 - **Role:** Execute a single, bounded contract (`[I#42]`, `[PR#87]`, `[REV#12]`).
@@ -116,7 +120,7 @@ The orchestrator guarantees clean workspace boundaries:
 - **Single-Writer Rule:** Exactly one writer modifies a given worktree at any time.
 - **Herdr Terminal Multiplexing:**
   - Each workflow agent launches in its own Herdr tab inside the workflow workspace, created in `parallel`/`pipeline` admission order and titled with a stable numbered label (`#1 [CHIEF/SCOUT] Discovery`, `#2 [CHIEF/BUILD] Implementation`).
-  - PiWorkflow agents are launched with explicit `label`, `skills`, `extensions`, and isolated `worktree` options. One named workflow run owns the tabs it launches; a new workspace or cwd happens only when the user explicitly requests it.
+  - PiWorkflow agents are launched inside a `withWorktree` scope with explicit `label`, `skills` and `extensions`. One named workflow run owns the tabs it launches; a new workspace or cwd happens only when the user explicitly requests it.
   - Terminal state and processes remain persistent and inspectable even during agent context switches; tab liveness never replaces mailbox or Git evidence.
 
 ---
@@ -133,7 +137,7 @@ Concurrency is treated as an optimization tool, not an automatic default. Before
 | --- | --- | --- |
 | **Independent** | Zero overlap in files, APIs, schemas, or migrations | Dispatched concurrently in isolated worktrees |
 | **Related** | Common subsystem or feature domain | Grouped into a single session or an ordered chain |
-| **Sequential** | Task B depends on the output of Task A | B waits until A merges or starts directly from A's branch |
+| **Sequential** | Task B depends on the output of Task A | B waits until A merges into `dev`, then starts from the updated `origin/dev` |
 | **Conflicting** | Overlapping files, database schemas, or infrastructure | Strictly serialized; base change landed first |
 | **Duplicate / Superseded** | Redundant reports or obsolete requests | De-duplicated and closed with reference |
 | **Merge-Ready** | Code already exists in branch/PR | Routed to review-only session (no new code authored) |
@@ -249,10 +253,10 @@ These points are aligned with upstream `boadij/pi-herdsman` v0.55.0 (2026-11-25,
 ### 6. Two-Tier Integration & Merge Queue
 
 The master categorizes completed work based on empirical evidence:
-- **`STABLE`:** All acceptance criteria, tests, and reviews pass. Ready to merge or publish to the primary branch (`main`).
+- **`STABLE`:** All acceptance criteria, tests, and reviews pass. Ready to merge into `dev`; only `dev` is promoted to `main` as a release merge.
 - **`DEVELOPMENT`:** Incomplete, exploratory, or partially verified work. Preserved on an isolated feature branch with a documented handoff state.
 
-Before merging individual green branches into `main`, the master executes an **Integration Pass** on the combined branch. Independent tasks that pass in isolation can still conflict when combined; the integration pass prevents broken main branches. A successful pass does not authorize delivery: commit, merge, and publish still require explicit operator authorization.
+Before merging individual green branches into `dev`, the master executes an **Integration Pass** on the combined branch. Independent tasks that pass in isolation can still conflict when combined; the integration pass prevents a broken `dev`. A successful pass does not authorize delivery: each work unit is committed locally once its checks pass; merge and publication still require explicit operator authorization.
 
 When a change reaches beta, staging, production, or a live runtime claim, the master follows the ordered [production lifecycle](skills/pi-herdr-orchestrator/references/production-lifecycle.md): immutable artifact promotion with no rebuild between environments, a fresh temporary PiWorkflow/Herdr runtime smoke that observes the exact candidate, explicit approval gates, post-deploy health evidence, and a rollback decision. Documentation-only changes record the inapplicable stages explicitly.
 
@@ -266,7 +270,7 @@ Pi Herdr Orchestration dynamically bridges and routes between major AI coding ag
 - **Role:** Execution engine substrate. PiWorkflow is the single child scheduler: it owns workflow lifetime, waits for independent child results, and returns the normalized result to the Master Chief. Pi Herdr Orchestration owns scope, routing, supervision, integration, and cleanup; Herdr tabs and panes are inspectable transport and presentation only, never a second scheduler.
 - **Capabilities Used:**
   - Deterministic orchestration: `workflow`, `parallel(...)`, `pipeline(...)`, `withWorktree(...)`, `shell(...)`, and persistent `agent.create(...)` handles.
-  - **Explicit child loadouts:** Every routed child receives a named `@piewf/pi-ext-roles` `role`, stable `label`, verified `skills` selectors reset with `!*`, `extensions` reset with `!*` and then set to `["builtin:codemode", "builtin:tool-search", "builtin:mcp"]`, no preset `timeoutMs` or budget, and an isolated `worktree` when it writes. `builtin:codemode` is the stable bridge to MCP tools. Resetting inherited selectors prevents an unrelated unavailable role default such as `design-taste` from blocking a non-visual task before dispatch.
+  - **Explicit child loadouts:** Every routed child receives a named `@piewf/pi-ext-roles` `role`, stable `label`, verified `skills` selectors reset with `!*`, `extensions` reset with `!*` and then set to `["builtin:codemode", "builtin:tool-search", "builtin:mcp"]`, no preset `timeoutMs` or budget, and a `withWorktree` scope when it writes. `builtin:codemode` is the stable bridge to MCP tools. Resetting inherited selectors prevents an unrelated unavailable role default such as `design-taste` from blocking a non-visual task before dispatch.
   - **Fully inspectable Herdr transport:** Repository initialization writes trusted `.pi/pi-extensible-workflows/settings.json` with `extensionSettings.herdr.enableFullyInspectableMode: true`. When Pi runs inside Herdr and `@piewf/herdr` is loaded, every workflow agent launches as its own numbered, labeled tab inside the workflow workspace, in admission order; each write-capable agent keeps its isolated worktree.
   - **Aggregated Telemetry (#318):** Automatic calculation of elapsed execution time and total token usage per phase and function, including nested child agents.
   - **Effort-Aware Model Resolution (#314):** Native parsing and propagation of namespaced and colon-bearing model strings (`cliproxyapi/gpt-5.6-luna:high`, `cliproxyapi/gemini-3.8-flash-high`).
@@ -277,25 +281,23 @@ Example dispatch inside a named workflow (`name: "repository-audit"`):
 
 ```javascript
 const reports = await parallel("repository-audit", {
-  scout: () => agent("Ticket A1. Scope: discover the implementation path and existing checks for the requested behavior. Allowed files: none (read-only). Forbidden: writing any file, all repository changes, and git add, commit, merge, push, tag, branch deletion, or worktree removal. Verify exactly with: git status --short && find src/ test/ -maxdepth 2 -type f. Report back with findings, relevant paths, command results, test evidence, and an explicit NOT RUN statement for anything not run.", {
+  scout: () => withWorktree("scout", () => agent("Ticket A1. Scope: discover the implementation path and existing checks for the requested behavior. Allowed files: none (read-only). Forbidden: writing any file, all repository changes, and git add, commit, merge, push, tag, branch deletion, or worktree removal. Verify exactly with: git status --short && find src/ test/ -maxdepth 2 -type f. Report back with findings, relevant paths, command results, test evidence, and an explicit NOT RUN statement for anything not run.", {
     role: "scout",
     label: "#1 [CHIEF/SCOUT] Discovery",
     skills: ["!*", "pi-herdr-orchestrator", "engineering-excellence", "diagnosing-bugs"],
     extensions: ["!*", "builtin:codemode", "builtin:tool-search", "builtin:mcp"],
-    worktree: "scout",
-  }),
-  tests: () => agent("Ticket A2. Scope: define and run focused checks for the parser behavior. Allowed files: test/parser.test.js and test/fixtures/** only. Forbidden: src/**, docs/**, configuration files, every other file, and git add, commit, merge, push, tag, branch deletion, or worktree removal. Verify exactly with: npm test && npm run lint && git diff --check. Report back with changed test files, line ranges, command results, test evidence, and an explicit NOT RUN statement for anything not run.", {
+  })),
+  tests: () => withWorktree("tests", () => agent("Ticket A2. Scope: define and run focused checks for the parser behavior. Allowed files: test/parser.test.js and test/fixtures/** only. Forbidden: src/**, docs/**, configuration files, every other file, and git merge, push, tag, branch deletion, or worktree removal. Commit locally on your task branch once the checks above pass; publication stays deferred. Verify exactly with: npm test && npm run lint && git diff --check. Report back with changed test files, line ranges, command results, test evidence, and an explicit NOT RUN statement for anything not run.", {
     role: "tests-expert",
     label: "#2 [CHIEF/QUALITY] Tests",
     skills: ["!*", "pi-herdr-orchestrator", "engineering-excellence", "tdd"],
     extensions: ["!*", "builtin:codemode", "builtin:tool-search", "builtin:mcp"],
-    worktree: "tests",
-  }),
+  })),
 });
 return reports;
 ```
 
-Launch named workflows with `foreground: true` and no budget; omit `timeoutMs` on child agents because Vekexasia's runner treats omission as no timer. Use `pipeline(...)` for ordered stages. Native `subagents_run` is forbidden for orchestration. Do not use `Promise.all`/`map` agent fan-out, omit required roles or extensions, or claim Herdr tabs when the runtime capability report says Herdr is unavailable; a missing requested skill is `BLOCKED` before dispatch, and an unavailable Herdr or PiWorkflow transport is reported as `NOT APPLICABLE` instead of being faked. Run the read-only MCP smoke check with `node skills/pi-herdr-orchestrator/scripts/check-mcp.mjs --json --timeout-ms 2000`; it reports redacted transport reachability and HTTP health status without printing credentials, arguments, or environment values. A URL MCP `initialize` probe verifies the HTTP MCP endpoint when it returns a protocol response; stdio executable probes remain `unverified` because they do not start the server.
+Launch named workflows with `foreground: true` and a typed PEW budget; omit `timeoutMs` on child agents because Vekexasia's runner treats omission as no timer. Use `pipeline(...)` for ordered stages. Native `subagents_run` is forbidden for orchestration. Do not use `Promise.all`/`map` agent fan-out, omit required roles or extensions, or claim Herdr tabs when the runtime capability report says Herdr is unavailable; a missing requested skill is `BLOCKED` before dispatch, and an unavailable Herdr or PiWorkflow transport is reported as `NOT APPLICABLE` instead of being faked. Run the read-only MCP smoke check with `node skills/pi-herdr-orchestrator/scripts/check-mcp.mjs --json --timeout-ms 2000`; it reports redacted transport reachability and HTTP health status without printing credentials, arguments, or environment values. A URL MCP `initialize` probe verifies the HTTP MCP endpoint when it returns a protocol response; stdio executable probes remain `unverified` because they do not start the server.
 
 ### Pi Extensible Roles (`@piewf/pi-ext-roles` v0.2.1)
 - **Role:** Independent role authoring, configuration, and runtime preparation.
@@ -305,7 +307,7 @@ Launch named workflows with `foreground: true` and no budget; omit `timeoutMs` o
   - Native workflow preparation adapter: the isolated `@piewf/pi-ext-roles/workflow` export registers one `agentPreparationHooks.roles` hook before the workflow registry freezes, so role resolution stays decoupled from the workflow core.
 
 ### Host Agent Roster (`list_agents`)
-- **Role:** Live discovery of effective Agent definitions available to the current controller.
+- **Role:** Live discovery of effective Agent definitions available to the current controller. Discovery only: the roster never enables delegation, and `pi-herdsman` agent tools and Gentle AI delegation remain outside the supported path.
 - **Capability contract:** Use the roster result to select Agents by effective capabilities; a configured definition is not proof that it is runnable.
 - **Failure contract:** If roster validation fails, report `BLOCKED` with the exact definition path and field error. Do not simulate delegation or infer availability from filenames.
 - **Roster diagnostic:** [`scripts/agent-roster-diagnostic.mjs`](scripts/agent-roster-diagnostic.mjs) validates a roster read-only. `inspectAgentRoster({ definitions, errors })` parses names, `tools` arrays and delegation fields (`mode`, `thinking`); `readAgentRoster({ root, readdir, readFile })` adds a filesystem that is injectable for deterministic tests. The report carries `state` (`healthy`, `malformed`, `unavailable`), `verdict` (`usable`, `blocked`), `usableAgents` (`name`, `path`, declared `tools`) or `problems` entries with the exact definition path, field and error. Object entries such as `- "*": false` are malformed tools. A malformed or unavailable roster reports `blocked`, an empty `usableAgents`, and never authorizes delegation; `assertUsableRoster(report)` throws before dispatch instead of simulating one.
@@ -367,7 +369,7 @@ The orchestrator dynamically routes tasks to the minimal sufficient skill set ba
 | **Large ambiguous feature** | Root-only Matt Pocock `wayfinder` $\rightarrow$ `to-spec`; Engineering Excellence `sdd` reference |
 | **Decomposing plan into work items** | Matt Pocock `to-spec` $\rightarrow$ `to-tickets`; Engineering Excellence `sdd` |
 | **Reproducible or hard bug** | Matt Pocock `diagnosing-bugs` $\rightarrow$ `tdd` regression test; Gentle AI `gentle-ai-rdd-defect-workflow` |
-| **Defined feature implementation** | Matt Pocock `implement` (`tdd` $\rightarrow$ review $\rightarrow$ operator-authorized commit); EE `sdd` + `tdd` |
+| **Defined feature implementation** | Matt Pocock `implement` (`tdd` $\rightarrow$ review $\rightarrow$ local commit on the task branch); EE `sdd` + `tdd` |
 | **Refactoring** | Behavior-preservation tests first (`tdd`); Matt Pocock `codebase-design` |
 | **Infrastructure / Containers / CI** | Engineering Excellence `docker`, `ci`, `production-readiness`; `container-test-matrix` |
 | **Production delivery or live runtime verification** | Pi Herdr Orchestration `production-lifecycle`; Engineering Excellence `production-readiness`, `ci-cd-and-publishing` |
@@ -474,7 +476,7 @@ node scripts/init-repo.mjs --dir /path/to/my-repo --apply --bootstrap
 node scripts/init-repositories.mjs --parent /path/to/repos --apply --bootstrap
 ```
 
-The recursive command only covers the supplied parent and its deduplicated Git roots; a checkout is on the baseline when its branch is main, or its HEAD is detached at refs/remotes/origin/main; anything else is not the baseline and is refused before mutation. Its bootstrap is not evidence for Windows or Proxmox/LXC; run those authorized runtime checks separately. A conflicting `.pi/workflow-owner.json` is reported as `BLOCKED` and is never overwritten. Invalid PiWorkflow settings block `--bootstrap` before mutations, and the standalone bootstrap requires `enableFullyInspectableMode: true`.
+The recursive command only covers the supplied parent and its deduplicated Git roots; a checkout is on the baseline when its branch is main, or its HEAD is detached at refs/remotes/origin/main; anything else is not the baseline and is refused before mutation. The initializer creates `dev` from that pristine checkout; task work itself always starts from `origin/dev`. Its bootstrap is not evidence for Windows or Proxmox/LXC; run those authorized runtime checks separately. A conflicting `.pi/workflow-owner.json` is reported as `BLOCKED` and is never overwritten. Invalid PiWorkflow settings block `--bootstrap` before mutations, and the standalone bootstrap requires `enableFullyInspectableMode: true`.
 
 This command automatically configures:
 - **Git Baseline:** Uses the baseline definition above and creates `.worktrees/`.
@@ -549,7 +551,7 @@ npm run factory
 npm run factory -- --json
 ```
 
-Live Herdr pane fan-out and live PiWorkflow agent dispatch are always reported as `NOT RUN`, because the runner starts no session, writes no mailbox record, and creates no worktree or process. Gate order, status meanings, cleanup checks and the report template are in [`docs/local-factory-run.md`](docs/local-factory-run.md).
+Live Herdr pane fan-out and live PiWorkflow agent dispatch are always reported as `NOT RUN`, because the runner starts no session, writes no mailbox record, and creates no worktree or process. Gate order, status meanings, cleanup checks and the report template are in [`docs/evidence/local-factory-run.md`](docs/evidence/local-factory-run.md).
 
 ### Read-only profiling
 
@@ -602,6 +604,9 @@ Supervise distributed worker sessions and inspect the shared mailbox:
 # Check current run status and flagged tasks against Herdr agent liveness
 node scripts/mailbox.mjs status --run <run-id>
 # or: npm run mailbox:status -- --run <run-id>
+
+# Joined history of a run: mailbox entries, worktrees, ahead/behind, checks, evidence
+node scripts/mailbox.mjs history --run <run-id> [--task <task-id>] [--json]
 
 # Run the zero-dependency source linter and unit tests
 npm run lint

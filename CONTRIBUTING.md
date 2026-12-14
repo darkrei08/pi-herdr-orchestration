@@ -2,6 +2,8 @@
 
 Same policy across every repository of mine, so a contributor learns it once. `README.md` says what this repository is; this file says how a change gets accepted.
 
+`.github/pr-contract.json` is the machine-readable version of that policy: base branch, branch pattern, gate commands, the evidence a pull request must carry, the labels and the review configuration. An agent loads that file instead of interpreting this prose. When the two disagree, the contract wins and this file is the bug.
+
 ## Before you start
 
 - Open an issue before non-trivial work: new behaviour, configuration, install step, public or runtime integration, architecture. Docs-only typo fixes and narrowly scoped obvious bug fixes may go straight to a pull request; ask in an issue when unsure.
@@ -21,7 +23,7 @@ npm test && npm run lint && npm run check
 git diff --check
 ```
 
-The three commands are the ones `.github/workflows/validate.yml` runs, so a green local gate means the required checks have already passed on this machine; `npm run check` alone is only the environment check.
+The three commands are the ones `.github/workflows/validate.yml` runs, so a green local gate means the required checks have already passed on this machine; `npm run check` alone is only the environment check. The command list itself is `gate.commands` in `.github/pr-contract.json`, so edit that file rather than this paragraph when the gate changes.
 
 Rules that keep the result honest:
 
