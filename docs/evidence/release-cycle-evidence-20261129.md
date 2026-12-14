@@ -6,7 +6,7 @@ This document records the repository-defined development, evidence, GitHub Relea
 
 | Operator term | Repository definition | Evidence |
 | --- | --- | --- |
-| comkinoush | deterministic local factory cycle | `docs/local-factory-run.md:14-22`, `package.json:35` |
+| comkinoush | deterministic local factory cycle | `docs/evidence/local-factory-run.md:14-22`, `package.json:35` |
 | evidnese | `ref:sha256:...` evidence contract | `README.md:207-209`, `skills/pi-herdr-orchestrator/scripts/mailbox.mjs:749-768` |
 | relase github | GitHub Release via `Release & Publish` workflow | `.github/workflows/publish.yml:1,100-109`, `docs/releasing.md:49-67` |
 | dnpm | npm publish with OIDC trusted publishing | `.github/workflows/publish.yml:120`, `docs/releasing.md:28` |

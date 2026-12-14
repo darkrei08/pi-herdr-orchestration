@@ -47,7 +47,7 @@ For each installed package and direct user/project extension:
 2. Verify `pi-herdr-orchestration` 1.8.10 from its published package and inspect its changelog before changing the repository pin or release metadata. **Completed:** npm and Git tags show no 1.8.10; latest remains 1.8.7, so no fictitious pin was made.
 3. Update only repository-owned compatibility pins or code paths that are directly required by the evidence. Do not edit third-party installed packages. **Decision:** no code change is required; `pi-tool-display` has a third-party peer-range gap and is recorded as NEEDS UPDATE without modifying it.
 4. Update the dotenv repository only if its checks demonstrate a required pin or integration change; keep it in a separate branch and PR. **Completed before this pass:** dotenv PR #146 already pins 1.8.7 and its prescribed checks pass; no second dotenv change is justified.
-5. Add a compatibility matrix and verification evidence to repository documentation. Keep issue #73 open unless its complete `pi-extension-pack` role-distribution acceptance criteria are satisfied. **In progress in this branch:** `docs/pi-1.8.0-compatibility.md` and the changelog entry record the matrix and limits.
+5. Add a compatibility matrix and verification evidence to repository documentation. Keep issue #73 open unless its complete `pi-extension-pack` role-distribution acceptance criteria are satisfied. **In progress in this branch:** `docs/compatibility/pi-1.8.0-compatibility.md` and the changelog entry record the matrix and limits.
 
 ## Gates
 

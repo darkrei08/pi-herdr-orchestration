@@ -78,7 +78,7 @@ the exact per-scenario wall-clock and cumulative launch count each run):
 All children are sequential `node` subprocesses in temp dirs that are
 removed afterwards; no leftover processes, no Docker, no network.
 
-### Comparison with ORCH-10b (`docs/orch-10b-remeasure.md`)
+### Comparison with ORCH-10b (`docs/evidence/orch-10b-remeasure.md`)
 
 | ORCH-10b metric (n=1, busy host) | This suite |
 |---|---|

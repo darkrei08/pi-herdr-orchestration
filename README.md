@@ -551,7 +551,7 @@ npm run factory
 npm run factory -- --json
 ```
 
-Live Herdr pane fan-out and live PiWorkflow agent dispatch are always reported as `NOT RUN`, because the runner starts no session, writes no mailbox record, and creates no worktree or process. Gate order, status meanings, cleanup checks and the report template are in [`docs/local-factory-run.md`](docs/local-factory-run.md).
+Live Herdr pane fan-out and live PiWorkflow agent dispatch are always reported as `NOT RUN`, because the runner starts no session, writes no mailbox record, and creates no worktree or process. Gate order, status meanings, cleanup checks and the report template are in [`docs/evidence/local-factory-run.md`](docs/evidence/local-factory-run.md).
 
 ### Read-only profiling
 
