@@ -1,6 +1,6 @@
 # ORCH-11 preliminary: upstream/local ownership split (#294)
 
-- Status: PRELIMINARY decision draft for operator ratification (grilling inputs).
+- Status: superseded — preliminary decision draft for operator ratification (grilling inputs); final confirmation is ORCH-11b (#298), see `docs/orch-11b-ownership.md` (ICM catalog 2026-12-13).
   This is **not** the final confirmation. Final confirmation is ORCH-11b (#298),
   after ORCH-05 (#288) enforcement findings exist.
 - Date of evidence snapshot: 2026-12-11 (rechecked with `gh` on this date).
