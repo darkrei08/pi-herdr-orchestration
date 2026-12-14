@@ -2401,3 +2401,75 @@ test("#360 CLOSED: session joining bound expectedAgentId with fresh evidence pas
     assert.equal(closed.pew_binding.expectedAgentId, `${RUN_B}:1`);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+// #360 residual (a): unstamped-predecessor successor derivation
+// (mailbox.mjs successorBinding passes bound.baseCommit ?? null, so an
+// unstamped predecessor lets the successor derive its own base via
+// bindingFromRecord/resolveBaseCommit). Journal worktree base wins.
+test("#360 residual (a): successor of unstamped predecessor derives baseCommit from successor journal worktree base", () => {
+  const repo = gitRepo();
+  try {
+    const dir = mkdtempSync(join(tmpdir(), "orch-360-base-unstamped-journal-"));
+    try {
+      const runs = new Map([
+        [RUN_A, pewRun()],
+        [RUN_B, pewRun({ id: RUN_B, retry: { sourceRunId: RUN_A }, worktrees: [{ owner: "o", path: repo.dir, branch: "ticket/288-bound", base: repo.base }] })],
+      ]);
+      const sup = supervisorWith(runs);
+      const first = sup.bindTask({ dir, run: "r1", task: "I#360-unstamped-journal", pew_run_id: RUN_A });
+      assert.equal(first.pew_binding.baseCommit, undefined);
+      runs.set(RUN_A, pewRun({ state: "failed" }));
+      const successor = sup.bindTask({ dir, run: "r1", task: "I#360-unstamped-journal", pew_run_id: RUN_B });
+      assert.equal(successor.pew_binding.runId, RUN_B);
+      assert.equal(successor.pew_binding.baseCommit, repo.base);
+      assert.equal(readRecord(dir, "I#360-unstamped-journal").pew_binding.baseCommit, repo.base);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { rmSync(repo.dir, { recursive: true, force: true }); }
+});
+
+// #360 residual (a): without a journal base the successor derives the
+// bound-worktree HEAD at successor bind; with no derivation source at all
+// the stamp stays absent and full-candidate coverage fails closed.
+// GAP #360: deriving HEAD narrows the coverage window to successor-bind
+// time instead of the original task base (ADR-003 intent); pinned as-is,
+// product fix is out of scope for this test-only addendum.
+test("#360 residual (a): unstamped-predecessor successor derives HEAD without journal base, stays unstamped with no source and blocks coverage", () => {
+  const repo = gitRepo();
+  try {
+    // Journal worktree without base: HEAD of the bound worktree wins.
+    {
+      const dir = mkdtempSync(join(tmpdir(), "orch-360-base-unstamped-head-"));
+      try {
+        const runs = new Map([
+          [RUN_A, pewRun()],
+          [RUN_B, pewRun({ id: RUN_B, retry: { sourceRunId: RUN_A }, worktrees: [{ owner: "o", path: repo.dir, branch: "ticket/288-bound" }] })],
+        ]);
+        const sup = supervisorWith(runs);
+        assert.equal(sup.bindTask({ dir, run: "r1", task: "I#360-unstamped-head", pew_run_id: RUN_A }).pew_binding.baseCommit, undefined);
+        runs.set(RUN_A, pewRun({ state: "failed" }));
+        const successor = sup.bindTask({ dir, run: "r1", task: "I#360-unstamped-head", pew_run_id: RUN_B });
+        assert.equal(successor.pew_binding.baseCommit, repo.boundHead);
+        assert.notEqual(successor.pew_binding.baseCommit, repo.base);
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    }
+    // No worktree, no cwd: nothing to derive from, stamp stays absent.
+    {
+      const dir = mkdtempSync(join(tmpdir(), "orch-360-base-unstamped-none-"));
+      try {
+        const runs = new Map([
+          [RUN_A, pewRun()],
+          [RUN_B, pewRun({ id: RUN_B, retry: { sourceRunId: RUN_A } })],
+        ]);
+        const sup = supervisorWith(runs);
+        sup.bindTask({ dir, run: "r1", task: "I#360-unstamped-none", pew_run_id: RUN_A });
+        runs.set(RUN_A, pewRun({ state: "failed" }));
+        const successor = sup.bindTask({ dir, run: "r1", task: "I#360-unstamped-none", pew_run_id: RUN_B });
+        assert.equal(successor.pew_binding.runId, RUN_B);
+        assert.equal(successor.pew_binding.baseCommit, undefined);
+        const coverage = fullCandidateCoverage({ task: "I#360-unstamped-none", dir, candidate: repo.boundHead });
+        assert.equal(coverage.status, "blocked");
+        assert.match(coverage.reason, /baseCommit/);
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    }
+  } finally { rmSync(repo.dir, { recursive: true, force: true }); }
+});
