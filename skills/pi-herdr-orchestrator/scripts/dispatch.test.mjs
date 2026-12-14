@@ -210,6 +210,12 @@ test("dispatch contract names deterministic workflow fan-out and explicit role l
     assert.match(source, /extensions:\s*(?:\[\"!\*\",|mcpExtensions)/);
   }
   assert.match(routing, /extensions:\s*\[/);
+  // Provider-registration authorization: the cliproxyapi provider pattern must
+  // sit AFTER the !* reset in every dispatch loadout, or extension-registered
+  // models are unresolvable in child sessions (PEW #22).
+  for (const source of [skill, routing, execution]) {
+    assert.match(source, /"!\*", "builtin:codemode", "builtin:tool-search", "builtin:mcp", "\*\*\/pi-cliproxyapi-provider\/extensions\/index\.ts"/);
+  }
   assert.match(routing, /label/);
   assert.match(execution, /numbered/);
   assert.match(execution, /worktree/);
