@@ -33,7 +33,7 @@ Do not set a preset `timeoutMs` on workflow-owned role sessions: omit `timeoutMs
 node skills/pi-herdr-orchestrator/scripts/check-mcp.mjs --json --timeout-ms 2000
 ```
 
-The checker reports configured server names, redacted transport reachability, and HTTP health status; it never prints command arguments, environment values, headers, or credentials. URL MCP `initialize` probes verify the HTTP MCP endpoint when a protocol response is returned; stdio executable probes do not start the server and remain `unverified`. Record its JSON output as evidence. `builtin:codemode` remains the stable MCP bridge, with `builtin:tool-search` and `builtin:mcp` required in every workflow role loadout. Native `subagents_run` is not an orchestration fallback.
+The checker reports configured server names, redacted transport reachability, and HTTP health status; it never prints command arguments, environment values, headers, or credentials. URL MCP `initialize` probes verify the HTTP MCP endpoint when a protocol response is returned; stdio executable probes do not start the server and remain `unverified`. Record its JSON output as evidence. `builtin:codemode` remains the stable MCP bridge, with `builtin:tool-search` and `builtin:mcp` required in every workflow role loadout, plus the explicitly authorized provider-registration extension pattern listed after the `!*` reset (see SKILL.md dispatch contract). Native `subagents_run` is not an orchestration fallback.
 
 ## Terminal failure envelope
 

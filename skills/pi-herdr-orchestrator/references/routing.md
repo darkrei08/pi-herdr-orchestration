@@ -11,7 +11,7 @@ await withWorktree("quality", () => agent(taskPrompt, {
   role: "reviewer",
   label: "#1 [CHIEF/QUALITY] Verification",
   skills: ["!*", "pi-herdr-orchestrator", "engineering-excellence", "tdd"],
-  extensions: ["!*", "builtin:codemode", "builtin:tool-search", "builtin:mcp"],
+  extensions: ["!*", "builtin:codemode", "builtin:tool-search", "builtin:mcp", "**/pi-cliproxyapi-provider/extensions/index.ts"],
 }));
 ```
 
