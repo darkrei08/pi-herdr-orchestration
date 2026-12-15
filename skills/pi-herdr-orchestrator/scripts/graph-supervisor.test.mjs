@@ -8,6 +8,7 @@ import {
   GRAPH_VERSION,
   NODE_TYPES,
   buildGraphState,
+  computeFrontier,
   createGraphState,
   loadGraphState,
   normalizeGraphInput,
@@ -140,6 +141,23 @@ test("blocks a transition before exceeding the configured budget", () => {
   assert.equal(blocked.budget_reason, "budget-exhausted");
   assert.equal(blocked.nodes[0].status, "running");
   assert.equal(blocked.transition_count, 1);
+});
+
+test("resume at budget exhaustion is budget-blocked and records no transition", () => {
+  const state = createGraphState({
+    runId: "run-resume-budget",
+    budget: { maxTransitions: 1 },
+    nodes: [{ id: "task", type: "task", status: "ready" }],
+  });
+  const paused = stepGraphState(state, { type: "pause", reason: "human review" }, { now: "2026-11-18T12:04:00.000Z" });
+  assert.equal(paused.paused, true);
+  assert.equal(paused.transition_count, 1);
+  const blocked = stepGraphState(paused, { type: "resume" }, { now: "2026-11-18T12:05:00.000Z" });
+  assert.equal(blocked.status, "blocked");
+  assert.equal(blocked.budget_reason, "budget-exhausted");
+  assert.equal(blocked.transition_count, 1);
+  assert.deepEqual(blocked.transitions, paused.transitions);
+  assert.equal(blocked.transitions.some((transition) => transition.action.type === "resume"), false);
 });
 
 test("fails an unreported branch and keeps the failure reason until a retry", () => {
@@ -387,4 +405,160 @@ test("defaults recovery to one retry and fails closed for an invalid retry limit
 
   assert.equal(planSupervisorRecovery(report, liveAgents)[0].to, "worker-b");
   assert.deepEqual(planSupervisorRecovery(report, liveAgents, { maxRetries: "unbounded" }), []);
+});
+
+function frontierGraph(extra = {}) {
+  return createGraphState({
+    runId: "run-frontier",
+    nodes: [
+      { id: "task:a", type: "task", ...(extra.a ?? {}) },
+      { id: "task:b", type: "task", ...(extra.b ?? {}) },
+      { id: "task:c", type: "task", ...(extra.c ?? {}) },
+      { id: "task:d", type: "task", ...(extra.d ?? {}) },
+      ...(extra.nodes ?? []),
+    ],
+    edges: [
+      { id: "a-d", type: "waits-for", from: "task:a", to: "task:d" },
+      ...(extra.edges ?? []),
+    ],
+  });
+}
+
+const FRONTIER_MISSION = {
+  status: "active",
+  expires_at: "2030-01-01T00:00:00.000Z",
+  repositories: [{ name: "darkrei08/pi-herdr-orchestration" }],
+  permitted_operations: ["commit_local"],
+  protected_operations: [],
+  issued_by: "master",
+};
+const FRONTIER_NOW = "2026-12-15T00:00:00.000Z";
+const FRONTIER_REPO = "darkrei08/pi-herdr-orchestration";
+
+test("frontier: independent pending nodes are ready, dependent waits, rerun is pure", () => {
+  const graph = frontierGraph();
+  const before = structuredClone({ graph });
+  const inputs = { graph, mailboxEntries: [], now: FRONTIER_NOW };
+  const first = computeFrontier(inputs);
+  // task:a first by fan-out (task:d waits-for it), then id order.
+  assert.deepEqual(first, {
+    ready: ["task:a", "task:b", "task:c"],
+    excluded: [{ id: "task:d", reason: "dependency-pending" }],
+  });
+  assert.deepEqual(computeFrontier(inputs), first);
+  assert.deepEqual({ graph }, before);
+});
+
+test("frontier: completing the prerequisite via stepGraphState makes the dependent ready", () => {
+  let graph = frontierGraph();
+  graph = stepGraphState(graph, { type: "advance" }, { now: FRONTIER_NOW });
+  graph = stepGraphState(graph, { type: "start", nodeId: "task:a" }, { now: FRONTIER_NOW });
+  graph = stepGraphState(graph, { type: "complete", nodeId: "task:a" }, { now: FRONTIER_NOW });
+  assert.deepEqual(computeFrontier({ graph, mailboxEntries: [], now: FRONTIER_NOW }), {
+    ready: ["task:d"],
+    excluded: [],
+  });
+});
+
+test("frontier: failing a node blocks its dependent and leaves siblings untouched", () => {
+  let graph = frontierGraph({
+    nodes: [{ id: "task:e", type: "task" }],
+    edges: [{ id: "c-e", type: "waits-for", from: "task:c", to: "task:e" }],
+  });
+  graph = stepGraphState(graph, { type: "fail", nodeId: "task:c", reason: "boom" }, { now: FRONTIER_NOW });
+  const frontier = computeFrontier({ graph, mailboxEntries: [], now: FRONTIER_NOW });
+  assert.deepEqual(frontier.ready, ["task:a", "task:b"]);
+  assert.deepEqual(frontier.excluded, [
+    { id: "task:d", reason: "dependency-pending" },
+    { id: "task:e", reason: "dependency-blocked" },
+  ]);
+});
+
+test("frontier: live mailbox state or non-terminal pew_binding owns a pending node", () => {
+  const graph = frontierGraph();
+  const mailboxEntries = [
+    { task: "a", state: "READY", pew_binding: { runId: "run-done", state: "completed" } },
+    { task: "b", state: "WORKING" },
+    { task: "c", state: "READY", pew_binding: { runId: "run-live", state: "running" } },
+  ];
+  assert.deepEqual(computeFrontier({ graph, mailboxEntries, now: FRONTIER_NOW }), {
+    ready: ["task:a"],
+    excluded: [
+      { id: "task:b", reason: "owned" },
+      { id: "task:c", reason: "owned" },
+      { id: "task:d", reason: "dependency-pending" },
+    ],
+  });
+});
+
+test("frontier: mission gates produce per-node exclusions and never throw", () => {
+  const graph = frontierGraph();
+  const call = (overrides = {}) => computeFrontier({
+    graph,
+    mailboxEntries: [],
+    mission: FRONTIER_MISSION,
+    repository: FRONTIER_REPO,
+    operation: "commit_local",
+    now: FRONTIER_NOW,
+    ...overrides,
+  });
+  assert.deepEqual(call().ready, ["task:a", "task:b", "task:c"]);
+
+  const reasonFor = (frontier, id) => frontier.excluded.find((entry) => entry.id === id)?.reason;
+  const expired = call({ mission: { ...FRONTIER_MISSION, expires_at: "2026-01-01T00:00:00.000Z" } });
+  assert.deepEqual(expired.ready, []);
+  assert.equal(reasonFor(expired, "task:a"), "mission-expired");
+  assert.equal(reasonFor(expired, "task:b"), "mission-expired");
+
+  const protectedMerge = call({
+    mission: { ...FRONTIER_MISSION, permitted_operations: ["commit_local", "merge_to_main"], protected_operations: ["merge_to_main"] },
+    operation: "merge_to_main",
+  });
+  assert.equal(reasonFor(protectedMerge, "task:a"), "mission-operation-protected");
+
+  // merge_to_main/publish stay protected-equivalent even when listed only as permitted.
+  assert.equal(reasonFor(call({ mission: { ...FRONTIER_MISSION, permitted_operations: ["publish"] }, operation: "publish" }), "task:a"), "mission-operation-protected");
+
+  assert.equal(reasonFor(call({ repository: "darkrei08/other" }), "task:a"), "mission-repo-out-of-scope");
+  assert.equal(reasonFor(call({ mission: null }), "task:a"), "mission-missing");
+  assert.equal(reasonFor(call({ mission: { ...FRONTIER_MISSION, status: "revoked" } }), "task:a"), "mission-inactive");
+  assert.equal(reasonFor(call({ operation: "delete_branch" }), "task:a"), "mission-operation-not-permitted");
+});
+
+test("frontier: priority ordering is criticality, fan-out, risk, id; invalid priority is 0", () => {
+  const graph = createGraphState({
+    runId: "run-frontier-priority",
+    nodes: [
+      { id: "task:invalid", type: "task", priority: { criticality: "3", risk: 99 } },
+      { id: "task:low-risk", type: "task", priority: { criticality: 1, risk: 0 } },
+      { id: "task:fanout", type: "task", priority: { criticality: 1, risk: 3 } },
+      { id: "task:crit", type: "task", priority: { criticality: 99, risk: 1 } },
+      { id: "task:crit-first", type: "task", priority: { criticality: 3, risk: 2 } },
+      { id: "task:dep1", type: "task" },
+      { id: "task:dep2", type: "task" },
+      { id: "task:dep3", type: "task" },
+    ],
+    edges: [
+      { id: "f1", type: "waits-for", from: "task:fanout", to: "task:dep1" },
+      { id: "f2", type: "waits-for", from: "task:fanout", to: "task:dep2" },
+      { id: "c1", type: "waits-for", from: "task:crit-first", to: "task:dep3" },
+    ],
+  });
+  const frontier = computeFrontier({ graph, mailboxEntries: [], now: FRONTIER_NOW });
+  // crit-first (crit3, fan-out1) before crit (crit clamped 3, fan-out0);
+  // fanout (crit1, fan-out2) before low-risk (crit1, fan-out0, risk0) despite risk;
+  // invalid counts as criticality 0.
+  assert.deepEqual(frontier.ready, ["task:crit-first", "task:crit", "task:fanout", "task:low-risk", "task:invalid"]);
+});
+
+test("frontier: maxClaims slices ready without changing excluded", () => {
+  const graph = frontierGraph();
+  const full = computeFrontier({ graph, mailboxEntries: [], now: FRONTIER_NOW });
+  const sliced = computeFrontier({ graph, mailboxEntries: [], now: FRONTIER_NOW, maxClaims: 2 });
+  assert.deepEqual(sliced.ready, full.ready.slice(0, 2));
+  assert.deepEqual(sliced.excluded, full.excluded);
+  const zero = computeFrontier({ graph, mailboxEntries: [], now: FRONTIER_NOW, maxClaims: 0 });
+  assert.deepEqual(zero.ready, []);
+  assert.deepEqual(zero.excluded, full.excluded);
+  assert.deepEqual(computeFrontier({ graph, mailboxEntries: [], now: FRONTIER_NOW, maxClaims: undefined }).ready, full.ready);
 });

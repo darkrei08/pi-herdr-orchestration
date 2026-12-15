@@ -225,6 +225,93 @@ export function planGraph(input) {
   return { ready, blocked, pending };
 }
 
+const FRONTIER_SATISFIED = new Set(["completed", "closed"]);
+const FRONTIER_ACTIVE_STATES = new Set(["ASSIGNED", "WORKING", "DEVELOPMENT"]);
+const FRONTIER_PEW_TERMINAL = new Set(["completed", "failed", "stopped", "interrupted", "cancelled"]);
+const FRONTIER_ALWAYS_PROTECTED = new Set(["merge_to_main", "publish"]);
+
+function frontierPriority(value) {
+  return Number.isInteger(value) ? Math.min(3, Math.max(0, value)) : 0;
+}
+
+function frontierTimeMs(value) {
+  if (value instanceof Date) return value.getTime();
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string") return Date.parse(value);
+  return Number.NaN;
+}
+
+function frontierNames(values) {
+  if (!Array.isArray(values)) return [];
+  return values.map((value) => (typeof value === "string" ? value : value?.name ?? value?.slug)).filter((value) => typeof value === "string");
+}
+
+// Pure derived advice for pending nodes only; never authorization (CAME-02
+// assertMissionScope at bind stays the enforcer). planGraph is untouched:
+// its SATISFIED includes graph "ready", frontier requires completed/closed.
+export function computeFrontier({ graph, mailboxEntries = [], mission, repository, operation, now, maxClaims } = {}) {
+  const state = normalizeState(graph);
+  const nodes = new Map(state.nodes.map((node) => [node.id, node]));
+  const dependencies = new Map();
+  const fanOut = new Map();
+  for (const edge of state.edges) {
+    if (edge.type !== "waits-for") continue;
+    const list = dependencies.get(edge.to) ?? [];
+    list.push(edge.from);
+    dependencies.set(edge.to, list);
+    fanOut.set(edge.from, (fanOut.get(edge.from) ?? 0) + 1);
+  }
+  const owned = new Set();
+  for (const entry of supervisorReports(mailboxEntries)) {
+    if (!entry || typeof entry !== "object") continue;
+    const binding = entry.pew_binding && typeof entry.pew_binding === "object" ? entry.pew_binding : null;
+    const liveBinding = binding !== null && !FRONTIER_PEW_TERMINAL.has(String(binding.state ?? "").toLowerCase());
+    if (!FRONTIER_ACTIVE_STATES.has(String(entry.state ?? "").toUpperCase()) && !liveBinding) continue;
+    for (const candidate of [entry.task, entry.id]) {
+      if (typeof candidate !== "string" || !candidate) continue;
+      owned.add(candidate);
+      owned.add(`task:${candidate}`);
+    }
+  }
+  let missionReason = null;
+  if (mission !== undefined) {
+    const expiresMs = mission && typeof mission === "object" ? frontierTimeMs(mission.expires_at) : Number.NaN;
+    const invalid = !mission || typeof mission !== "object" || Array.isArray(mission)
+      || typeof mission.status !== "string" || !mission.status
+      || !Number.isFinite(expiresMs)
+      || !Array.isArray(mission.repositories) || !Array.isArray(mission.permitted_operations)
+      || (mission.protected_operations !== undefined && !Array.isArray(mission.protected_operations));
+    if (invalid) missionReason = "mission-missing";
+    else if (mission.status !== "active") missionReason = "mission-inactive";
+    else if ((Number.isFinite(frontierTimeMs(now)) ? frontierTimeMs(now) : Date.now()) >= expiresMs) missionReason = "mission-expired";
+    else if (repository !== undefined && !frontierNames(mission.repositories).includes(repository)) missionReason = "mission-repo-out-of-scope";
+    else if (operation !== undefined && (FRONTIER_ALWAYS_PROTECTED.has(operation) || frontierNames(mission.protected_operations ?? []).includes(operation))) missionReason = "mission-operation-protected";
+    else if (operation !== undefined && !frontierNames(mission.permitted_operations).includes(operation)) missionReason = "mission-operation-not-permitted";
+  }
+  const readyNodes = [];
+  const excluded = [];
+  for (const node of state.nodes) {
+    if (node.status !== "pending") continue;
+    const dependencyNodes = (dependencies.get(node.id) ?? []).map((id) => nodes.get(id));
+    if (dependencyNodes.some((dependency) => dependency && BLOCKING.has(dependency.status))) excluded.push({ id: node.id, reason: "dependency-blocked" });
+    else if (!dependencyNodes.every((dependency) => dependency && FRONTIER_SATISFIED.has(dependency.status))) excluded.push({ id: node.id, reason: "dependency-pending" });
+    else if (owned.has(node.id)) excluded.push({ id: node.id, reason: "owned" });
+    else if (missionReason) excluded.push({ id: node.id, reason: missionReason });
+    else readyNodes.push(node);
+  }
+  readyNodes.sort((left, right) => {
+    const byCriticality = frontierPriority(right.priority?.criticality) - frontierPriority(left.priority?.criticality);
+    if (byCriticality !== 0) return byCriticality;
+    const byFanOut = (fanOut.get(right.id) ?? 0) - (fanOut.get(left.id) ?? 0);
+    if (byFanOut !== 0) return byFanOut;
+    const byRisk = frontierPriority(left.priority?.risk) - frontierPriority(right.priority?.risk);
+    if (byRisk !== 0) return byRisk;
+    return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
+  });
+  const ready = readyNodes.map((node) => node.id);
+  return { ready: Number.isSafeInteger(maxClaims) && maxClaims >= 0 ? ready.slice(0, maxClaims) : ready, excluded };
+}
+
 function nodeFor(state, nodeId) {
   identifier(nodeId, "action.nodeId");
   const node = state.nodes.find((candidate) => candidate.id === nodeId);
@@ -274,7 +361,7 @@ export function stepGraphState(input, action, { now = new Date().toISOString() }
   object(action, "action");
   identifier(action.type, "action.type");
   if (state.paused && action.type !== "resume") return state;
-  if (action.type !== "resume" && Number.isSafeInteger(state.budget.maxTransitions)
+  if (Number.isSafeInteger(state.budget.maxTransitions)
     && state.transition_count >= state.budget.maxTransitions) {
     return budgetBlocked(state, now);
   }
