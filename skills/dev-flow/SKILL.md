@@ -15,7 +15,7 @@ Select exactly one route before implementation:
 - **Engineering-excellence SDD**: `engineering-excellence` owns the SDD shape, then `tdd` -> `code-review` -> `work-unit-commits`.
 - **Gentle SDD**: `gentle-ai` owns the SDD and review authority, then `tdd` -> `code-review` -> `work-unit-commits`.
 
-These are alternatives. Never run two spec-to-code pipelines for one task. Capability-check every selected skill and skip unavailable optional skills rather than pretending they ran.
+These are alternatives. Never run two spec-to-code pipelines for one task. Capability-check every selected skill and skip unavailable optional skills rather than pretending they ran. Pi Product Engineering stages attach after Chart as conditional phase skills inside the chosen route, never as a competing route (N02=A, #400).
 
 ## Ordered phases
 

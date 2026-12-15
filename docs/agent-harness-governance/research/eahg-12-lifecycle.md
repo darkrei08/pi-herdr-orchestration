@@ -160,6 +160,10 @@ its owner repo.
 | N04 | Authorize any s7 implementation unit | A: none now (this ticket is decision-only, per #312 Allowed scope) · B: name the units (IDs from s7) to commission as separate tickets |
 | — | Upstream choices this matrix depends on (exact texts in source) | EAHG-07 D01-D14 (`eahg-07-skill-matrix.md:133-148`), esp. D02 (stage 4), D05 (stages 6/8), D11 (C-01), D13 (stage 9); EAHG-10 D01-D07 (`eahg-10-cireview.md:157-165`), esp. D01 (stage 16 gate), D05/D06 (stage 14); EAHG-11 PoC authorization (`eahg-11-relay.md:167-206`) |
 
+### Successor note (N02 ratified, appended 2026-12-15)
+
+N02 = A was ratified by master on #400 (CAME-07, 2026-12-15): Pi Product Engineering owns specialist paths only once its workflow content lands; interim capability stays with `multi-repo-product-workflow` / incumbent skills. PE stages attach after Chart as conditional phase skills inside the chosen dev-flow route, never a competing route or spec owner. The §6 N02 row above is historical text and is not rewritten.
+
 ## 7. Downstream implementation backlog (unexecuted; separate authorized units)
 
 | ID | Unit | Depends on | Owner repo |
