@@ -2473,3 +2473,35 @@ test("#360 residual (a): unstamped-predecessor successor derives HEAD without jo
     }
   } finally { rmSync(repo.dir, { recursive: true, force: true }); }
 });
+
+test("CAME-02: a mission-mode claim without --mission-id is refused at bind and persists nothing; a legacy bind stays unstamped", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-came02-mode-"));
+  try {
+    const sup = supervisorWith(new Map([[RUN_A, pewRun()]]));
+    assert.throws(
+      () => sup.bindTask({ dir, run: "r1", task: "I#395", pew_run_id: RUN_A, operation: "commit_local" }),
+      /mission-mode bind requires --mission-id/,
+    );
+    assert.throws(() => readRecord(dir, "I#395"), /ENOENT/);
+    const bound = sup.bindTask({ dir, run: "r1", task: "I#395", pew_run_id: RUN_A });
+    assert.equal("mission_binding" in bound, false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("CAME-02 G1: a mission bind without --operation is refused at bind and persists nothing; a legacy bind needs no operation", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-came02-noop-"));
+  try {
+    const sup = supervisorWith(new Map([[RUN_A, pewRun()]]));
+    assert.throws(
+      () => sup.bindTask({ dir, run: "r1", task: "I#395", pew_run_id: RUN_A, mission_id: "mission-came02" }),
+      /mission-mode bind requires --operation/,
+    );
+    assert.throws(() => readRecord(dir, "I#395"), /ENOENT/);
+    const bound = sup.bindTask({ dir, run: "r1", task: "I#395", pew_run_id: RUN_A });
+    assert.equal("mission_binding" in bound, false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
