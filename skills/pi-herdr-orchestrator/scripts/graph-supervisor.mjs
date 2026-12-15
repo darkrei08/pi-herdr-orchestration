@@ -229,6 +229,8 @@ const FRONTIER_SATISFIED = new Set(["completed", "closed"]);
 const FRONTIER_ACTIVE_STATES = new Set(["ASSIGNED", "WORKING", "DEVELOPMENT"]);
 const FRONTIER_PEW_TERMINAL = new Set(["completed", "failed", "stopped", "interrupted", "cancelled"]);
 const FRONTIER_ALWAYS_PROTECTED = new Set(["merge_to_main", "publish"]);
+export const BLOCKER_CLASSES = Object.freeze(["test", "review", "quota", "provider", "workflow", "mission-config", "operator", "unknown"]);
+const BLOCKER_CLASS_SET = new Set(BLOCKER_CLASSES);
 
 function frontierPriority(value) {
   return Number.isInteger(value) ? Math.min(3, Math.max(0, value)) : 0;
@@ -262,6 +264,15 @@ export function computeFrontier({ graph, mailboxEntries = [], mission, repositor
     fanOut.set(edge.from, (fanOut.get(edge.from) ?? 0) + 1);
   }
   const owned = new Set();
+  const entryByNodeId = new Map();
+  for (const entry of supervisorReports(mailboxEntries)) {
+    if (!entry || typeof entry !== "object") continue;
+    for (const candidate of [entry.task, entry.id]) {
+      if (typeof candidate !== "string" || !candidate) continue;
+      entryByNodeId.set(candidate, entry);
+      entryByNodeId.set(`task:${candidate}`, entry);
+    }
+  }
   for (const entry of supervisorReports(mailboxEntries)) {
     if (!entry || typeof entry !== "object") continue;
     const binding = entry.pew_binding && typeof entry.pew_binding === "object" ? entry.pew_binding : null;
@@ -288,14 +299,41 @@ export function computeFrontier({ graph, mailboxEntries = [], mission, repositor
     else if (operation !== undefined && (FRONTIER_ALWAYS_PROTECTED.has(operation) || frontierNames(mission.protected_operations ?? []).includes(operation))) missionReason = "mission-operation-protected";
     else if (operation !== undefined && !frontierNames(mission.permitted_operations).includes(operation)) missionReason = "mission-operation-not-permitted";
   }
+  // A pending node carrying an unresolved blocker (mailbox entry first,
+  // node.blocker second) is deferred; dependents read it as dependency-blocked.
+  const validBlocker = (value) => value && typeof value === "object" && BLOCKER_CLASS_SET.has(value.class) ? value : null;
+  const blockerFor = (node) => validBlocker(entryByNodeId.get(node.id)?.blocker) ?? validBlocker(node.blocker);
+  const blockerResolved = (blocker, entry) => {
+    const kind = blocker?.recovery?.kind;
+    if (kind === "dependency") {
+      const ref = typeof blocker.recovery.ref === "string" ? blocker.recovery.ref : "";
+      const target = nodes.get(ref) ?? nodes.get(`task:${ref}`);
+      return Boolean(target) && FRONTIER_SATISFIED.has(target.status);
+    }
+    if (kind === "mission") return missionReason === null;
+    if (kind === "operator-decision") return !(entry?.pending_ask);
+    return false;
+  };
+  const deferredIds = new Set();
+  for (const node of state.nodes) {
+    if (node.status !== "pending") continue;
+    const blocker = blockerFor(node);
+    if (blocker && !blockerResolved(blocker, entryByNodeId.get(node.id))) deferredIds.add(node.id);
+  }
   const readyNodes = [];
   const excluded = [];
   for (const node of state.nodes) {
+    if (BLOCKING.has(node.status)) {
+      const blockerClass = blockerFor(node)?.class ?? (BLOCKER_CLASS_SET.has(node.failure_class) ? node.failure_class : null);
+      excluded.push({ id: node.id, reason: "blocked", ...(blockerClass ? { blocker_class: blockerClass } : {}) });
+      continue;
+    }
     if (node.status !== "pending") continue;
     const dependencyNodes = (dependencies.get(node.id) ?? []).map((id) => nodes.get(id));
-    if (dependencyNodes.some((dependency) => dependency && BLOCKING.has(dependency.status))) excluded.push({ id: node.id, reason: "dependency-blocked" });
+    if (dependencyNodes.some((dependency) => dependency && (BLOCKING.has(dependency.status) || deferredIds.has(dependency.id)))) excluded.push({ id: node.id, reason: "dependency-blocked" });
     else if (!dependencyNodes.every((dependency) => dependency && FRONTIER_SATISFIED.has(dependency.status))) excluded.push({ id: node.id, reason: "dependency-pending" });
     else if (owned.has(node.id)) excluded.push({ id: node.id, reason: "owned" });
+    else if (deferredIds.has(node.id)) excluded.push({ id: node.id, reason: "deferred" });
     else if (missionReason) excluded.push({ id: node.id, reason: missionReason });
     else readyNodes.push(node);
   }
@@ -321,7 +359,7 @@ function nodeFor(state, nodeId) {
 
 function transitionAction(action) {
   return Object.fromEntries(Object.entries(action)
-    .filter(([key]) => ["type", "nodeId", "status", "reason", "satisfied"].includes(key))
+    .filter(([key]) => ["type", "nodeId", "status", "reason", "satisfied", "failure_class"].includes(key))
     .map(([key, value]) => [key, typeof value === "string" ? value.slice(0, 512) : value]));
 }
 
@@ -419,6 +457,7 @@ export function stepGraphState(input, action, { now = new Date().toISOString() }
     if (!["pending", "ready", "running", "waiting"].includes(node.status)) throw new Error(`node cannot fail: ${node.id}`);
     to = "failed";
     nextNode.failure_reason = typeof action.reason === "string" ? action.reason.slice(0, 512) : "unreported";
+    if (BLOCKER_CLASS_SET.has(action.failure_class)) nextNode.failure_class = action.failure_class;
   } else if (action.type === "poll") {
     if (node.status !== "waiting") throw new Error(`node is not waiting: ${node.id}`);
     to = action.satisfied ? "completed" : "waiting";
@@ -431,6 +470,7 @@ export function stepGraphState(input, action, { now = new Date().toISOString() }
     to = "pending";
     nextNode.retry_count = retries + 1;
     delete nextNode.failure_reason;
+    delete nextNode.failure_class;
   } else {
     throw new Error(`unsupported graph action: ${action.type}`);
   }

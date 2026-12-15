@@ -183,3 +183,22 @@ test("the loop record is bounded and names replay and re-execute stages", () => 
   assert.equal(record.usage.tokens, 1000);
   assert.equal(JSON.stringify(record).includes(long), false);
 });
+
+test("blocker class gate: quota-class failure is not retried, test-class still retries", () => {
+  const quota = plan({ reports: [entry({ blocker: { class: "quota", recovery: { kind: "quota", ref: "" } } })] });
+  assert.notEqual(quota.decision, "retry");
+  assert.equal(quota.decision, "blocked");
+  assert.equal(quota.graph_action, null);
+  const testClass = plan({ reports: [entry({ blocker: { class: "test" } })], policy: { previousFindingId: "sha256:other" } });
+  assert.equal(testClass.decision, "retry");
+});
+
+test("retry caps are clamped to 3 in code even when policy and graph allow 5", () => {
+  assert.equal(maxRounds(graph({ budget: { maxRetries: 5 } }), { maxRounds: 5 }), 3);
+  const third = plan({ state: graph({ budget: { maxRetries: 5 }, retryCount: 2 }), policy: { maxRounds: 5 } });
+  assert.equal(third.decision, "retry");
+  assert.equal(third.max_rounds, 3);
+  const fourth = plan({ state: graph({ budget: { maxRetries: 5 }, retryCount: 3 }), policy: { maxRounds: 5 } });
+  assert.equal(fourth.decision, "cap");
+  assert.equal(fourth.max_rounds, 3);
+});

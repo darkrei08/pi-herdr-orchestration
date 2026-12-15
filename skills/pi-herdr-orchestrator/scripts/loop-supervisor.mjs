@@ -134,7 +134,7 @@ function consumedAttempts(node, entry) {
 export function maxRounds(graph, policy = {}) {
   const policyCap = Number.isSafeInteger(policy.maxRounds) && policy.maxRounds >= 0 ? policy.maxRounds : DEFAULT_MAX_ROUNDS;
   const graphCap = Number.isSafeInteger(graph?.budget?.maxRetries) ? graph.budget.maxRetries : DEFAULT_MAX_ROUNDS;
-  return Math.min(policyCap, graphCap);
+  return Math.min(policyCap, graphCap, 3);
 }
 
 function writerTarget(policy, entry, node) {
@@ -260,6 +260,12 @@ export function planLoopStep({ graph = null, reports = [], policy = {} } = {}) {
     });
   }
   if (RETRYABLE_NODE.has(node.status)) {
+    // Class gate: only test/review/workflow retry autonomously; every other
+    // recorded class defers onto the existing "blocked" decision.
+    const blockerClass = entry?.blocker?.class ?? node.failure_class ?? node.blocker?.class;
+    if (blockerClass && !["test", "review", "workflow"].includes(blockerClass)) {
+      return decide("blocked", `blocker class ${blockerClass} is not autonomously retryable`, { next_action: "escalate to the master or operator" });
+    }
     if (!finding) return decide("blocked", "the node is failed or blocked without a blocking finding", { next_action: "record the defect or reassign the task" });
     if (!writer) return decide("blocked", "no writer target for the fix stage", { finding, entry_kind: "blocking-finding", checks: blockingChecks(entry), next_action: "assign a writer" });
     return decide("retry", "blocking finding with budget available", {

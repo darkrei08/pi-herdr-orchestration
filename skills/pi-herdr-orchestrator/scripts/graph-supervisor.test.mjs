@@ -469,6 +469,7 @@ test("frontier: failing a node blocks its dependent and leaves siblings untouche
   const frontier = computeFrontier({ graph, mailboxEntries: [], now: FRONTIER_NOW });
   assert.deepEqual(frontier.ready, ["task:a", "task:b"]);
   assert.deepEqual(frontier.excluded, [
+    { id: "task:c", reason: "blocked" },
     { id: "task:d", reason: "dependency-pending" },
     { id: "task:e", reason: "dependency-blocked" },
   ]);
@@ -561,4 +562,71 @@ test("frontier: maxClaims slices ready without changing excluded", () => {
   assert.deepEqual(zero.ready, []);
   assert.deepEqual(zero.excluded, full.excluded);
   assert.deepEqual(computeFrontier({ graph, mailboxEntries: [], now: FRONTIER_NOW, maxClaims: undefined }).ready, full.ready);
+});
+
+test("frontier: pending node with unresolved dependency blocker is deferred; recovery re-enters", () => {
+  const graph = createGraphState({
+    runId: "run-frontier-blocker",
+    nodes: [
+      { id: "task:p", type: "task" },
+      { id: "task:a", type: "task" },
+      { id: "task:b", type: "task" },
+      { id: "task:d", type: "task" },
+    ],
+    edges: [{ id: "a-d", type: "waits-for", from: "task:a", to: "task:d" }],
+  });
+  const mailboxEntries = [{
+    task: "a",
+    state: "BLOCKED",
+    blocker: {
+      class: "test", summary: "waiting on p", scope: "ticket", owner: "agent",
+      recovery: { kind: "dependency", ref: "task:p" }, decision_class: "autonomous",
+      retry_eligible: true, recorded_at: FRONTIER_NOW,
+    },
+  }];
+  const frontier = computeFrontier({ graph, mailboxEntries, now: FRONTIER_NOW });
+  assert.deepEqual(frontier.ready, ["task:b", "task:p"]);
+  assert.deepEqual(frontier.excluded, [
+    { id: "task:a", reason: "deferred" },
+    { id: "task:d", reason: "dependency-blocked" },
+  ]);
+  const recoveredGraph = structuredClone(graph);
+  recoveredGraph.nodes.find((node) => node.id === "task:p").status = "completed";
+  const recovered = computeFrontier({ graph: recoveredGraph, mailboxEntries, now: FRONTIER_NOW });
+  assert.ok(recovered.ready.includes("task:a"), "a re-enters once its recovery prerequisite completes");
+  assert.equal(recovered.excluded.some((entry) => entry.id === "task:a"), false);
+});
+
+test("frontier: blocked and failed nodes appear in excluded; expired mission lists every pending unit", () => {
+  let graph = frontierGraph();
+  graph = stepGraphState(graph, { type: "fail", nodeId: "task:c", reason: "boom", failure_class: "test" }, { now: FRONTIER_NOW });
+  const failedNode = graph.nodes.find((node) => node.id === "task:c");
+  assert.equal(failedNode.failure_class, "test");
+  const frontier = computeFrontier({ graph, mailboxEntries: [], now: FRONTIER_NOW });
+  assert.deepEqual(
+    frontier.excluded.find((entry) => entry.id === "task:c"),
+    { id: "task:c", reason: "blocked", blocker_class: "test" },
+  );
+  const allExcluded = computeFrontier({
+    graph: frontierGraph(),
+    mailboxEntries: [],
+    mission: { ...FRONTIER_MISSION, expires_at: "2026-01-01T00:00:00.000Z" },
+    repository: FRONTIER_REPO,
+    operation: "commit_local",
+    now: FRONTIER_NOW,
+  });
+  assert.deepEqual(allExcluded.ready, []);
+  assert.deepEqual(allExcluded.excluded.map((entry) => entry.id).sort(), ["task:a", "task:b", "task:c", "task:d"]);
+});
+
+test("graph fail: invalid failure_class is ignored and retry clears failure_class", () => {
+  let graph = frontierGraph();
+  graph = stepGraphState(graph, { type: "fail", nodeId: "task:b", reason: "boom", failure_class: "bogus" }, { now: FRONTIER_NOW });
+  assert.equal(graph.nodes.find((node) => node.id === "task:b").failure_class, undefined);
+  graph = stepGraphState(graph, { type: "fail", nodeId: "task:a", reason: "boom", failure_class: "quota" }, { now: FRONTIER_NOW });
+  assert.equal(graph.nodes.find((node) => node.id === "task:a").failure_class, "quota");
+  graph = stepGraphState(graph, { type: "retry", nodeId: "task:a" }, { now: FRONTIER_NOW });
+  const retried = graph.nodes.find((node) => node.id === "task:a");
+  assert.equal(retried.status, "pending");
+  assert.equal(retried.failure_class, undefined);
 });
