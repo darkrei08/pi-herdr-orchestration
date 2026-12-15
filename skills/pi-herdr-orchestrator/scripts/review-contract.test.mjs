@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { resolveTicketSupervision, thinkingLevel } from "./resolve-ticket-supervision.mjs";
-import { buildReviewScope, estimateTokens, verifyFinding, verifyFindings } from "./review-contract.mjs";
+import { buildReviewScope, changedPathsBetween, estimateTokens, fullCandidateCoverage, verifyFinding, verifyFindings } from "./review-contract.mjs";
 
 const protocol = readFileSync(new URL("../references/state-protocol.md", import.meta.url), "utf8");
 
@@ -285,6 +285,57 @@ test("findings are verified byte-for-byte against the candidate tree, rejecting 
     assert.equal(verifyFinding(root, candidate, { path: "code.mjs", start_line: 1, end_line: 1, snippet: "" }).status, "blocked");
     assert.equal(verifyFinding(root, candidate, { path: "missing.mjs", start_line: 1, end_line: 1, snippet: "x" }).status, "blocked");
     assert.equal(verifyFinding(root, candidate, { path: "code.mjs", start_line: 4, end_line: 4, snippet: "x" }).status, "blocked");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// #360 residual (b): wrong/non-ancestor baseCommit fails closed even
+// when the supplied reviewed set would cover the candidate diff.
+test("#360 residual (b): fullCandidateCoverage rejects non-ancestor and unknown baseCommit fail-closed", () => {
+  const root = mkdtempSync(join(tmpdir(), "orch-360-nonancestor-"));
+  const git = (args) => {
+    const r = spawnSync("git", args, { cwd: root, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+  try {
+    git(["init", "-q", "-b", "main"]);
+    git(["config", "user.email", "test@example.com"]);
+    git(["config", "user.name", "Test"]);
+    writeFileSync(join(root, "seed.txt"), "seed\n");
+    git(["add", "."]);
+    git(["commit", "-qm", "base"]);
+    const base = git(["rev-parse", "HEAD"]);
+    writeFileSync(join(root, "commit1.txt"), "one\n");
+    git(["add", "."]);
+    git(["commit", "-qm", "commit1"]);
+    writeFileSync(join(root, "commit2.txt"), "two\n");
+    git(["add", "."]);
+    git(["commit", "-qm", "commit2"]);
+    const candidate = git(["rev-parse", "HEAD"]);
+    // Divergent commit: shares the base, but is not an ancestor of candidate.
+    git(["checkout", "-q", "-b", "divergent", base]);
+    writeFileSync(join(root, "other.txt"), "other\n");
+    git(["add", "."]);
+    git(["commit", "-qm", "divergent"]);
+    const divergent = git(["rev-parse", "HEAD"]);
+    // Descendant of candidate: also not an ancestor of candidate.
+    git(["checkout", "-q", "main"]);
+    writeFileSync(join(root, "later.txt"), "later\n");
+    git(["add", "."]);
+    git(["commit", "-qm", "later"]);
+    const descendant = git(["rev-parse", "HEAD"]);
+    const reviewedPaths = ["commit1.txt", "commit2.txt", "other.txt", "later.txt", "seed.txt"];
+    for (const badBase of [divergent, descendant, "0".repeat(40)]) {
+      assert.equal(changedPathsBetween(root, badBase, candidate), null);
+      const blocked = fullCandidateCoverage({ baseCommit: badBase, candidate, dir: root, reviewedPaths });
+      assert.equal(blocked.status, "blocked", badBase);
+      assert.match(blocked.reason, /ancestor/);
+    }
+    // Control: the true ancestor base with full coverage verifies.
+    const ok = fullCandidateCoverage({ baseCommit: base, candidate, dir: root, reviewedPaths: ["commit1.txt", "commit2.txt"] });
+    assert.equal(ok.status, "verified", ok.reason);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

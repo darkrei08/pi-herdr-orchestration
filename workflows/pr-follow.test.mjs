@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { ask, fileFor, reply, report } from "../skills/pi-herdr-orchestrator/scripts/mailbox.mjs";
+import { ask, createMailboxSupervisor, fileFor, reply, report } from "../skills/pi-herdr-orchestrator/scripts/mailbox.mjs";
 import registerPrFollowExtension, {
   MAX_DEV_CYCLES,
   MAX_POLL_ATTEMPTS,
@@ -222,6 +224,109 @@ test("full-candidate coverage gates merge: uncovered blocks, verified completes"
   const completed = await verified.run({ target: "pr", id: 27, merge: "auto" });
   assert.equal(completed.status, "COMPLETED");
   rmSync(verified.dir, { recursive: true, force: true });
+});
+
+// #360 residual (c): REAL workflowPorts.fullCoverage integration. Drives
+// PR_FOLLOW_EXTENSION.functions.prFollow.run (the only public entry to the
+// unexported workflowPorts) with a fake host context whose shell answers
+// the real gh command shapes, a real git fixture, and a bound mailbox
+// record seeded as a bound developer report persists it (pew_binding with
+// pinned baseCommit + worktreePath, candidate, evidence review hashes).
+// workflowPorts.fullCoverage then runs mailbox.mjs fullCandidateCoverage
+// against that record: no stub coverage port is injected.
+test("#360 residual (c): real workflowPorts.fullCoverage gates merge on a real git fixture (tip-only blocked, full verified)", async () => {
+  const sha = (text) => createHash("sha256").update(text).digest("hex");
+  const RUN_A = "11111111-1111-4111-8111-111111111111";
+  const previousOrchDir = process.env.ORCH_DIR;
+  const scenario = async (fileHashes) => {
+    const repo = mkdtempSync(join(tmpdir(), "pr-follow-360-repo-"));
+    const git = (args) => {
+      const r = spawnSync("git", args, { cwd: repo, encoding: "utf8" });
+      assert.equal(r.status, 0, r.stderr);
+      return r.stdout.trim();
+    };
+    git(["init", "-q", "-b", "main"]);
+    git(["config", "user.email", "test@example.com"]);
+    git(["config", "user.name", "Test"]);
+    writeFileSync(join(repo, "seed.txt"), "seed\n");
+    git(["add", "."]);
+    git(["commit", "-qm", "base"]);
+    const base = git(["rev-parse", "HEAD"]);
+    writeFileSync(join(repo, "commit1.txt"), "one\n");
+    git(["add", "."]);
+    git(["commit", "-qm", "commit1"]);
+    writeFileSync(join(repo, "commit2.txt"), "two\n");
+    git(["add", "."]);
+    git(["commit", "-qm", "commit2"]);
+    const candidate = git(["rev-parse", "HEAD"]);
+    const orchRoot = mkdtempSync(join(tmpdir(), "pr-follow-360-orch-"));
+    process.env.ORCH_DIR = orchRoot;
+    const runId = "run360real";
+    const dir = join(orchRoot, runId);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, fileFor("PR#27")), JSON.stringify({
+      v: "repo-orchestrator/v1", run: runId, task: "PR#27", seq: 0, state: "WORKING", candidate,
+      pew_binding: { runId: RUN_A, parentRunId: null, sourceRunId: null, state: "running", branch: "main", worktreePath: repo, owner: "o", baseCommit: base },
+      evidence_binding: { task: "PR#27", run: runId, candidate, review: { file_hashes: fileHashes, deleted_files: [] }, memory: null, status: "verified", reason: "seeded bound report" },
+      checks: [], required_checks: [], message_ids: [],
+    }));
+    const pewRun = {
+      id: RUN_A, state: "running", parentRunId: null, retry: null, cwd: repo, sessionId: null,
+      agents: [{ id: `${RUN_A}:1`, name: "dev", label: "dev", state: "running", parentId: null, structuralPath: [], model: null, requestedModel: null, sessionId: null, sessionIds: [] }],
+      agentConfigurations: [{ label: "dev", settingsRole: "developer" }],
+      budget: { tokens: { soft: 100000, hard: 200000 }, agentLaunches: { hard: 32 } }, budgetVersion: 1,
+      worktrees: [{ owner: "o", path: repo, branch: "main", base }],
+    };
+    const sup = createMailboxSupervisor({ providerVerifier: () => ({ status: "verified" }), pewRunReader: () => pewRun });
+    const shell = async (command) => {
+      if (command.includes("gh pr checks")) return { exitCode: 0, stdout: '{"pending":false,"failure":false}' };
+      if (command.includes("pulls/27/reviews")) return { exitCode: 0, stdout: '[{"body":"ok","user":{"login":"alice","type":"User"}}]' };
+      if (command.includes("reviewDecision")) return { exitCode: 0, stdout: "APPROVED" };
+      if (command.includes("mergeable")) return { exitCode: 0, stdout: '{"mergeable":"MERGEABLE","merge_state":"CLEAN"}' };
+      if (command.includes("issues/27")) return { exitCode: 0, stdout: "true" };
+      return { exitCode: 1, stdout: "" };
+    };
+    const context = {
+      run: { runId },
+      shell,
+      agent: async () => "PASS",
+      tools: {
+        async orch_report(args) {
+          sup.report({ ...args, dir, pew_run_id: RUN_A, silent: true, nonBlocking: true });
+          return { content: [{ type: "text", text: "reported" }] };
+        },
+        async orch_ask(args) {
+          ask({ ...args, dir, silent: true });
+          return { content: [{ type: "text", text: `question_id=${args.id}` }] };
+        },
+      },
+    };
+    try {
+      const result = await PR_FOLLOW_EXTENSION.functions.prFollow.run({ target: "pr", id: 27, merge: "auto" }, context);
+      const record = JSON.parse(readFileSync(join(dir, fileFor("PR#27")), "utf8"));
+      return { result, record, base, candidate };
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+      rmSync(orchRoot, { recursive: true, force: true });
+    }
+  };
+  try {
+    // Tip-commit-only reviewed set: commit1.txt (earlier commit) uncovered.
+    const blocked = await scenario({ "commit2.txt": sha("two\n") });
+    assert.equal(blocked.result.status, "BLOCKED");
+    assert.equal(blocked.result.reason, REASON.MERGE_BLOCKED);
+    assert.ok(blocked.record.summary.includes("commit1.txt"), blocked.record.summary);
+    assert.ok(blocked.record.checks.some((check) => check.name === "merge" && check.status === "FAIL"));
+    assert.equal(blocked.record.pew_binding.baseCommit, blocked.base);
+    assert.equal(blocked.record.candidate, blocked.candidate);
+    // Fully covered reviewed set with recomputed hashes: verified end-to-end.
+    const verified = await scenario({ "commit1.txt": sha("one\n"), "commit2.txt": sha("two\n") });
+    assert.equal(verified.result.status, "COMPLETED");
+    assert.ok(verified.record.checks.some((check) => check.name === "merge" && check.status === "PASS"));
+  } finally {
+    if (previousOrchDir === undefined) delete process.env.ORCH_DIR;
+    else process.env.ORCH_DIR = previousOrchDir;
+  }
 });
 
 test("the workflow registers through the existing workflow extension registry", () => {
