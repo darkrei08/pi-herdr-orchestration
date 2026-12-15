@@ -376,6 +376,23 @@ test("G1: a mission-mode bind without a requested operation is refused and persi
   }
 });
 
+test("T8: a mission-mode bind without --pew-run-id is refused and persists nothing; mission_binding without pew_binding is unreachable via bindTask", () => {
+  const repo = gitRepo();
+  const mailboxDir = mkdtempSync(join(tmpdir(), "orch-mission-box-"));
+  try {
+    writeMission(mailboxDir);
+    const sup = supervisorWith(new Map([[RUN_A, missionRun(repo)]]));
+    assert.throws(
+      () => sup.bindTask({ dir: mailboxDir, run: "r1", task: "I#398", mission_id: MISSION_ID, operation: "commit_local" }),
+      /--pew-run-id is required/,
+    );
+    assert.throws(() => readRecord(mailboxDir, "I#398"), /ENOENT/);
+  } finally {
+    rmSync(repo.dir, { recursive: true, force: true });
+    rmSync(mailboxDir, { recursive: true, force: true });
+  }
+});
+
 test("G1: READY recheck revalidates the stamped operation against the current mission record", () => {
   const repo = gitRepo();
   const mailboxDir = mkdtempSync(join(tmpdir(), "orch-mission-box-"));
