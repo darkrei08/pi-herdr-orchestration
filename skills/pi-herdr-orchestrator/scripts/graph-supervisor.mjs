@@ -14,6 +14,13 @@ const NODE_STATUSES = new Set(["pending", "ready", "running", "waiting", "blocke
 const SATISFIED = new Set(["ready", "completed", "closed"]);
 const BLOCKING = new Set(["blocked", "failed"]);
 const RUN_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+// Canonical repository slug (CAME-10): owner/repo or <host>/owner/repo;
+// segments exclude separators/whitespace/#/colon and must not be . or ...
+const REPOSITORY_SLUG = /^[^/\s#:]+\/[^/\s#:]+(\/[^/\s#:]+)?$/;
+function repositorySlugValid(value) {
+  return typeof value === "string" && REPOSITORY_SLUG.test(value)
+    && !value.split("/").some((segment) => segment === "." || segment === "..");
+}
 
 function clone(value) {
   return JSON.parse(JSON.stringify(value));
@@ -63,6 +70,19 @@ function normalizeNode(input) {
   if (!NODE_TYPES.includes(node.type)) throw new TypeError(`node.type must be one of ${NODE_TYPES.join(", ")}`);
   node.status ??= "pending";
   if (!NODE_STATUSES.has(node.status)) throw new TypeError(`invalid node status: ${node.status}`);
+  if (node.repository !== undefined && !repositorySlugValid(node.repository)) {
+    throw new TypeError(`node.repository must be a canonical slug (owner/repo or <host>/owner/repo): ${node.repository}`);
+  }
+  if (node.external_waits_for !== undefined) {
+    if (!Array.isArray(node.external_waits_for)) throw new TypeError("node.external_waits_for must be an array of <slug>#<nodeId> refs");
+    for (const ref of node.external_waits_for) {
+      const hash = typeof ref === "string" ? ref.indexOf("#") : -1;
+      if (hash < 0 || !repositorySlugValid(ref.slice(0, hash))) {
+        throw new TypeError(`node.external_waits_for entries must be <slug>#<nodeId> refs: ${ref}`);
+      }
+      identifier(ref.slice(hash + 1), "node.external_waits_for nodeId");
+    }
+  }
   return node;
 }
 
@@ -149,6 +169,8 @@ function sourceNodes(source, sourceName) {
       title: value.title ?? value.task,
       summary: typeof value.summary === "string" ? value.summary.slice(0, 512) : undefined,
       agent: value.agent,
+      repository: value.repository,
+      external_waits_for: value.external_waits_for,
       source: sourceName,
       updated_at: value.updated_at,
     };
@@ -162,7 +184,16 @@ function sourceEdges(source) {
 export function buildGraphState({ runId, budget, trajectory = [], mailbox = [], edges = [] }, options = {}) {
   const records = new Map();
   for (const node of sourceNodes(trajectory, "trajectory")) records.set(node.id, node);
-  for (const node of sourceNodes(mailbox, "mailbox")) records.set(node.id, node);
+  for (const node of sourceNodes(mailbox, "mailbox")) {
+    // A mailbox report that omits cross-repo fields must not silently drop
+    // the gates a trajectory node already declared (GGA #403).
+    const previous = records.get(node.id);
+    if (previous) {
+      node.repository ??= previous.repository;
+      node.external_waits_for ??= previous.external_waits_for;
+    }
+    records.set(node.id, node);
+  }
   if (![...records.values()].some((node) => node.type === "run")) {
     records.set(`run:${runId}`, { id: `run:${runId}`, type: "run", status: "running", source: "derived" });
   }
@@ -251,7 +282,7 @@ function frontierNames(values) {
 // Pure derived advice for pending nodes only; never authorization (CAME-02
 // assertMissionScope at bind stays the enforcer). planGraph is untouched:
 // its SATISFIED includes graph "ready", frontier requires completed/closed.
-export function computeFrontier({ graph, mailboxEntries = [], mission, repository, operation, now, maxClaims } = {}) {
+export function computeFrontier({ graph, mailboxEntries = [], mission, repository, operation, now, maxClaims, externalNodes } = {}) {
   const state = normalizeState(graph);
   const nodes = new Map(state.nodes.map((node) => [node.id, node]));
   const dependencies = new Map();
@@ -335,6 +366,10 @@ export function computeFrontier({ graph, mailboxEntries = [], mission, repositor
     else if (owned.has(node.id)) excluded.push({ id: node.id, reason: "owned" });
     else if (deferredIds.has(node.id)) excluded.push({ id: node.id, reason: "deferred" });
     else if (missionReason) excluded.push({ id: node.id, reason: missionReason });
+    // Cross-repo gates (CAME-10) come after the existing precedence above:
+    // blocked/deferred/owned/mission exclusions keep their reason.
+    else if (repository !== undefined && node.repository !== undefined && node.repository !== repository) excluded.push({ id: node.id, reason: "repository-mismatch" });
+    else if (Array.isArray(node.external_waits_for) && node.external_waits_for.some((ref) => !FRONTIER_SATISFIED.has(externalNodes?.[ref]))) excluded.push({ id: node.id, reason: "dependency-pending-external" });
     else readyNodes.push(node);
   }
   readyNodes.sort((left, right) => {

@@ -619,6 +619,100 @@ test("frontier: blocked and failed nodes appear in excluded; expired mission lis
   assert.deepEqual(allExcluded.excluded.map((entry) => entry.id).sort(), ["task:a", "task:b", "task:c", "task:d"]);
 });
 
+test("frontier cross-repo: external_waits_for is fail-closed without a completed snapshot", () => {
+  const graph = createGraphState({
+    runId: "run-frontier-crossrepo",
+    nodes: [
+      { id: "task:local", type: "task", external_waits_for: ["other/repo#task:x"] },
+      { id: "task:plain", type: "task" },
+    ],
+  });
+  const reasonFor = (frontier, id) => frontier.excluded.find((entry) => entry.id === id)?.reason;
+  // (a) no externalNodes param at all -> unsatisfied
+  let frontier = computeFrontier({ graph, mailboxEntries: [], now: FRONTIER_NOW });
+  assert.equal(reasonFor(frontier, "task:local"), "dependency-pending-external");
+  assert.ok(frontier.ready.includes("task:plain"), "fieldless node unaffected (e)");
+  // (b) snapshot completed (and closed) satisfies
+  frontier = computeFrontier({ graph, mailboxEntries: [], now: FRONTIER_NOW, externalNodes: { "other/repo#task:x": "completed" } });
+  assert.deepEqual(frontier.ready.sort(), ["task:local", "task:plain"]);
+  frontier = computeFrontier({ graph, mailboxEntries: [], now: FRONTIER_NOW, externalNodes: { "other/repo#task:x": "closed" } });
+  assert.ok(frontier.ready.includes("task:local"));
+  // (c) restricted set: ready/pending do not satisfy; malformed non-string neither
+  for (const value of ["ready", "pending", 42, null]) {
+    frontier = computeFrontier({ graph, mailboxEntries: [], now: FRONTIER_NOW, externalNodes: { "other/repo#task:x": value } });
+    assert.equal(reasonFor(frontier, "task:local"), "dependency-pending-external", `external status ${JSON.stringify(value)}`);
+  }
+  // host-form slug ref
+  const hostGraph = createGraphState({
+    runId: "run-frontier-crossrepo-host",
+    nodes: [{ id: "task:local", type: "task", external_waits_for: ["github.com/other/repo#task:x"] }],
+  });
+  frontier = computeFrontier({ graph: hostGraph, mailboxEntries: [], now: FRONTIER_NOW, externalNodes: { "github.com/other/repo#task:x": "completed" } });
+  assert.deepEqual(frontier.ready, ["task:local"]);
+});
+
+test("frontier cross-repo: repository mismatch excludes only when caller scopes by repository", () => {
+  const graph = createGraphState({
+    runId: "run-frontier-repo",
+    nodes: [
+      { id: "task:mine", type: "task", repository: "a/b" },
+      { id: "task:plain", type: "task" },
+    ],
+  });
+  const reasonFor = (frontier, id) => frontier.excluded.find((entry) => entry.id === id)?.reason;
+  // (d) mismatch
+  let frontier = computeFrontier({ graph, mailboxEntries: [], now: FRONTIER_NOW, repository: "c/d" });
+  assert.equal(reasonFor(frontier, "task:mine"), "repository-mismatch");
+  assert.ok(frontier.ready.includes("task:plain"), "fieldless node is never repo-filtered (e)");
+  // (d) match
+  frontier = computeFrontier({ graph, mailboxEntries: [], now: FRONTIER_NOW, repository: "a/b" });
+  assert.deepEqual(frontier.ready.sort(), ["task:mine", "task:plain"]);
+  // omitted repository param -> no filtering (backcompat)
+  frontier = computeFrontier({ graph, mailboxEntries: [], now: FRONTIER_NOW });
+  assert.ok(frontier.ready.includes("task:mine"));
+});
+
+test("(f) normalizeNode rejects malformed repository and external_waits_for", () => {
+  const withNode = (extra) => () => createGraphState({
+    runId: "run-crossrepo-invalid",
+    nodes: [{ id: "task:x", type: "task", ...extra }],
+  });
+  for (const repository of ["bad slug", "a/b/c/d", "/b", "a/", "noslash", "a#b/c", "owner/..", "../repo", "./repo", "https:/owner/repo", 42]) {
+    assert.throws(withNode({ repository }), /repository/, `repository=${JSON.stringify(repository)}`);
+  }
+  for (const external_waits_for of ["other/repo#task:x", ["no-hash"], ["bad slug/repo#task:x"], ["other/repo#"], [42]]) {
+    assert.throws(withNode({ external_waits_for }), /external_waits_for/, `external_waits_for=${JSON.stringify(external_waits_for)}`);
+  }
+  // valid host-form repository is accepted and cloned through
+  const state = createGraphState({
+    runId: "run-crossrepo-host",
+    nodes: [{ id: "task:x", type: "task", repository: "github.com/a/b", external_waits_for: ["codeberg.org/o/r#task:y"] }],
+  });
+  assert.equal(state.nodes[0].repository, "github.com/a/b");
+  assert.deepEqual(state.nodes[0].external_waits_for, ["codeberg.org/o/r#task:y"]);
+});
+
+test("buildGraphState preserves cross-repo fields on derived task nodes (GGA #403)", () => {
+  const state = buildGraphState({
+    runId: "run-crossrepo-build",
+    mailbox: [{ task: "I#1", state: "WORKING", agent: "worker", repository: "a/b", external_waits_for: ["other/repo#task:x"] }],
+  });
+  const node = state.nodes.find((candidate) => candidate.id === "task:I#1");
+  assert.equal(node.repository, "a/b");
+  assert.deepEqual(node.external_waits_for, ["other/repo#task:x"]);
+});
+
+test("buildGraphState keeps cross-repo fields when a mailbox report omits them (GGA #403)", () => {
+  const state = buildGraphState({
+    runId: "run-crossrepo-merge",
+    trajectory: [{ task: "I#1", state: "WORKING", agent: "worker", repository: "a/b", external_waits_for: ["other/repo#task:x"] }],
+    mailbox: [{ task: "I#1", state: "READY", summary: "verified" }],
+  });
+  const node = state.nodes.find((candidate) => candidate.id === "task:I#1");
+  assert.equal(node.repository, "a/b");
+  assert.deepEqual(node.external_waits_for, ["other/repo#task:x"]);
+});
+
 test("graph fail: invalid failure_class is ignored and retry clears failure_class", () => {
   let graph = frontierGraph();
   graph = stepGraphState(graph, { type: "fail", nodeId: "task:b", reason: "boom", failure_class: "bogus" }, { now: FRONTIER_NOW });
