@@ -365,6 +365,8 @@ export default function (pi, deps = {}) {
             status: { type: "string", enum: ["completed", "closed"] },
             // fail and pause; fail defaults to "unreported" when omitted.
             reason: { type: "string", maxLength: 512 },
+            // fail only; recorded on the node as failure_class when valid.
+            failure_class: { type: "string", enum: ["test", "review", "quota", "provider", "workflow", "mission-config", "operator", "unknown"] },
             satisfied: { type: "boolean" },
           },
           required: ["type"],

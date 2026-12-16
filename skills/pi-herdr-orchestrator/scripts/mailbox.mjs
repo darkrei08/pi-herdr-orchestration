@@ -20,6 +20,52 @@ import { canonicalPath, parseWorktreeEntries } from "../../../scripts/worktree-f
 import { createPewRunReader } from "./pew-run-reader.mjs";
 
 export const STATES = ["ASSIGNED", "WORKING", "READY", "DEVELOPMENT", "BLOCKED", "FAILED", "CLOSED"];
+export const BLOCKER_CLASSES = Object.freeze(["test", "review", "quota", "provider", "workflow", "mission-config", "operator", "unknown"]);
+const BLOCKER_CLASS_SET = new Set(BLOCKER_CLASSES);
+const BLOCKER_SCOPES = new Set(["ticket", "mission"]);
+const BLOCKER_OWNERS = new Set(["agent", "master", "operator", "provider"]);
+const BLOCKER_RECOVERY_KINDS = new Set(["dependency", "mission", "quota", "environment", "operator-decision", "none"]);
+const BLOCKER_DECISION_CLASSES = new Set(["autonomous", "operator"]);
+// mailbox stores the caller/derived retry_eligible; loop-supervisor owns the retry gate.
+const BLOCKER_RETRYABLE = new Set(["test", "review", "workflow"]);
+
+function blockerDecisionClass(blockerClass) {
+  return BLOCKER_RETRYABLE.has(blockerClass) || blockerClass === "quota" || blockerClass === "provider" ? "autonomous" : "operator";
+}
+
+function deriveBlockerClass({ pendingAsk, budgetBlock, reviewStatus, checks }) {
+  if (pendingAsk) return "operator";
+  if (budgetBlock) return "quota";
+  if (reviewStatus === "FAIL" || reviewStatus === "BLOCKED") return "review";
+  if ((checks ?? []).some((check) => check.status === "FAIL" || check.status === "BLOCKED")) return "test";
+  return "unknown";
+}
+
+function normalizeBlocker(raw, { summary, derivedClass, recordedAt }) {
+  const fail = (field, values) => { throw new Error(`blocker.${field} must be one of ${[...values].join("|")}`); };
+  const supplied = raw && typeof raw === "object" ? raw : {};
+  const blockerClass = supplied.class ?? derivedClass;
+  if (!BLOCKER_CLASS_SET.has(blockerClass)) fail("class", BLOCKER_CLASS_SET);
+  const scope = supplied.scope ?? "ticket";
+  if (!BLOCKER_SCOPES.has(scope)) fail("scope", BLOCKER_SCOPES);
+  const owner = supplied.owner ?? (blockerClass === "operator" ? "operator" : "agent");
+  if (!BLOCKER_OWNERS.has(owner)) fail("owner", BLOCKER_OWNERS);
+  const recoveryIn = supplied.recovery && typeof supplied.recovery === "object" ? supplied.recovery : {};
+  const recoveryKind = recoveryIn.kind ?? (blockerClass === "operator" ? "operator-decision" : blockerClass === "quota" ? "quota" : "none");
+  if (!BLOCKER_RECOVERY_KINDS.has(recoveryKind)) fail("recovery.kind", BLOCKER_RECOVERY_KINDS);
+  const decisionClass = supplied.decision_class ?? blockerDecisionClass(blockerClass);
+  if (!BLOCKER_DECISION_CLASSES.has(decisionClass)) fail("decision_class", BLOCKER_DECISION_CLASSES);
+  return {
+    class: blockerClass,
+    summary: String(supplied.summary ?? summary ?? "").slice(0, 512),
+    scope,
+    owner,
+    recovery: { kind: recoveryKind, ref: String(recoveryIn.ref ?? "").slice(0, 512) },
+    decision_class: decisionClass,
+    retry_eligible: typeof supplied.retry_eligible === "boolean" ? supplied.retry_eligible : BLOCKER_RETRYABLE.has(blockerClass),
+    recorded_at: recordedAt,
+  };
+}
 export const LIFECYCLE_STATES = ["pending", "running", "ready", "blocked", "failed", "closed"];
 
 // A metric the runtime never exposed is unknown, never zero: zero would let a
@@ -2586,6 +2632,9 @@ function reportWithSupervisor(opts, supervisorVerifier, providerVerification, pe
 
   const nowMs = resolveNow(opts.now);
   const now = new Date(nowMs).toISOString();
+  // Validate a caller blocker eagerly (same throw convention as --check);
+  // it is only persisted when the resulting state is BLOCKED or FAILED.
+  if (opts.blocker !== undefined) normalizeBlocker(opts.blocker, { derivedClass: "unknown", recordedAt: now });
   const terminalState = ["READY", "CLOSED"].includes(opts.state);
   const suppliedBinding = opts.evidence_binding ?? opts.evidenceBinding;
   let entry = null;
@@ -2842,6 +2891,18 @@ function reportWithSupervisor(opts, supervisorVerifier, providerVerification, pe
     };
     if (requiresTerminalEvidence && (state === "READY" || state === "CLOSED") && providerResult?.status !== "verified") {
       throw new Error("terminal evidence provider verification must complete before persistence");
+    }
+    if (state === "BLOCKED" || state === "FAILED") {
+      entry.blocker = normalizeBlocker(opts.blocker, {
+        summary: opts.summary ?? "",
+        derivedClass: deriveBlockerClass({
+          pendingAsk: prev.pending_ask,
+          budgetBlock,
+          reviewStatus: evidenceBinding?.review?.status ?? prev.evidence_binding?.review?.status,
+          checks: currentChecks,
+        }),
+        recordedAt: now,
+      });
     }
     if (isPresent(candidate)) entry.candidate = candidate;
     if (admissionBinding) entry.pew_binding = admissionBinding;

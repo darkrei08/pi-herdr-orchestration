@@ -14,6 +14,13 @@ const NODE_STATUSES = new Set(["pending", "ready", "running", "waiting", "blocke
 const SATISFIED = new Set(["ready", "completed", "closed"]);
 const BLOCKING = new Set(["blocked", "failed"]);
 const RUN_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+// Canonical repository slug (CAME-10): owner/repo or <host>/owner/repo;
+// segments exclude separators/whitespace/#/colon and must not be . or ...
+const REPOSITORY_SLUG = /^[^/\s#:]+\/[^/\s#:]+(\/[^/\s#:]+)?$/;
+function repositorySlugValid(value) {
+  return typeof value === "string" && REPOSITORY_SLUG.test(value)
+    && !value.split("/").some((segment) => segment === "." || segment === "..");
+}
 
 function clone(value) {
   return JSON.parse(JSON.stringify(value));
@@ -63,6 +70,19 @@ function normalizeNode(input) {
   if (!NODE_TYPES.includes(node.type)) throw new TypeError(`node.type must be one of ${NODE_TYPES.join(", ")}`);
   node.status ??= "pending";
   if (!NODE_STATUSES.has(node.status)) throw new TypeError(`invalid node status: ${node.status}`);
+  if (node.repository !== undefined && !repositorySlugValid(node.repository)) {
+    throw new TypeError(`node.repository must be a canonical slug (owner/repo or <host>/owner/repo): ${node.repository}`);
+  }
+  if (node.external_waits_for !== undefined) {
+    if (!Array.isArray(node.external_waits_for)) throw new TypeError("node.external_waits_for must be an array of <slug>#<nodeId> refs");
+    for (const ref of node.external_waits_for) {
+      const hash = typeof ref === "string" ? ref.indexOf("#") : -1;
+      if (hash < 0 || !repositorySlugValid(ref.slice(0, hash))) {
+        throw new TypeError(`node.external_waits_for entries must be <slug>#<nodeId> refs: ${ref}`);
+      }
+      identifier(ref.slice(hash + 1), "node.external_waits_for nodeId");
+    }
+  }
   return node;
 }
 
@@ -149,6 +169,8 @@ function sourceNodes(source, sourceName) {
       title: value.title ?? value.task,
       summary: typeof value.summary === "string" ? value.summary.slice(0, 512) : undefined,
       agent: value.agent,
+      repository: value.repository,
+      external_waits_for: value.external_waits_for,
       source: sourceName,
       updated_at: value.updated_at,
     };
@@ -162,7 +184,16 @@ function sourceEdges(source) {
 export function buildGraphState({ runId, budget, trajectory = [], mailbox = [], edges = [] }, options = {}) {
   const records = new Map();
   for (const node of sourceNodes(trajectory, "trajectory")) records.set(node.id, node);
-  for (const node of sourceNodes(mailbox, "mailbox")) records.set(node.id, node);
+  for (const node of sourceNodes(mailbox, "mailbox")) {
+    // A mailbox report that omits cross-repo fields must not silently drop
+    // the gates a trajectory node already declared (GGA #403).
+    const previous = records.get(node.id);
+    if (previous) {
+      node.repository ??= previous.repository;
+      node.external_waits_for ??= previous.external_waits_for;
+    }
+    records.set(node.id, node);
+  }
   if (![...records.values()].some((node) => node.type === "run")) {
     records.set(`run:${runId}`, { id: `run:${runId}`, type: "run", status: "running", source: "derived" });
   }
@@ -225,6 +256,135 @@ export function planGraph(input) {
   return { ready, blocked, pending };
 }
 
+const FRONTIER_SATISFIED = new Set(["completed", "closed"]);
+const FRONTIER_ACTIVE_STATES = new Set(["ASSIGNED", "WORKING", "DEVELOPMENT"]);
+const FRONTIER_PEW_TERMINAL = new Set(["completed", "failed", "stopped", "interrupted", "cancelled"]);
+const FRONTIER_ALWAYS_PROTECTED = new Set(["merge_to_main", "publish"]);
+export const BLOCKER_CLASSES = Object.freeze(["test", "review", "quota", "provider", "workflow", "mission-config", "operator", "unknown"]);
+const BLOCKER_CLASS_SET = new Set(BLOCKER_CLASSES);
+
+function frontierPriority(value) {
+  return Number.isInteger(value) ? Math.min(3, Math.max(0, value)) : 0;
+}
+
+function frontierTimeMs(value) {
+  if (value instanceof Date) return value.getTime();
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string") return Date.parse(value);
+  return Number.NaN;
+}
+
+function frontierNames(values) {
+  if (!Array.isArray(values)) return [];
+  return values.map((value) => (typeof value === "string" ? value : value?.name ?? value?.slug)).filter((value) => typeof value === "string");
+}
+
+// Pure derived advice for pending nodes only; never authorization (CAME-02
+// assertMissionScope at bind stays the enforcer). planGraph is untouched:
+// its SATISFIED includes graph "ready", frontier requires completed/closed.
+export function computeFrontier({ graph, mailboxEntries = [], mission, repository, operation, now, maxClaims, externalNodes } = {}) {
+  const state = normalizeState(graph);
+  const nodes = new Map(state.nodes.map((node) => [node.id, node]));
+  const dependencies = new Map();
+  const fanOut = new Map();
+  for (const edge of state.edges) {
+    if (edge.type !== "waits-for") continue;
+    const list = dependencies.get(edge.to) ?? [];
+    list.push(edge.from);
+    dependencies.set(edge.to, list);
+    fanOut.set(edge.from, (fanOut.get(edge.from) ?? 0) + 1);
+  }
+  const owned = new Set();
+  const entryByNodeId = new Map();
+  for (const entry of supervisorReports(mailboxEntries)) {
+    if (!entry || typeof entry !== "object") continue;
+    for (const candidate of [entry.task, entry.id]) {
+      if (typeof candidate !== "string" || !candidate) continue;
+      entryByNodeId.set(candidate, entry);
+      entryByNodeId.set(`task:${candidate}`, entry);
+    }
+  }
+  for (const entry of supervisorReports(mailboxEntries)) {
+    if (!entry || typeof entry !== "object") continue;
+    const binding = entry.pew_binding && typeof entry.pew_binding === "object" ? entry.pew_binding : null;
+    const liveBinding = binding !== null && !FRONTIER_PEW_TERMINAL.has(String(binding.state ?? "").toLowerCase());
+    if (!FRONTIER_ACTIVE_STATES.has(String(entry.state ?? "").toUpperCase()) && !liveBinding) continue;
+    for (const candidate of [entry.task, entry.id]) {
+      if (typeof candidate !== "string" || !candidate) continue;
+      owned.add(candidate);
+      owned.add(`task:${candidate}`);
+    }
+  }
+  let missionReason = null;
+  if (mission !== undefined) {
+    const expiresMs = mission && typeof mission === "object" ? frontierTimeMs(mission.expires_at) : Number.NaN;
+    const invalid = !mission || typeof mission !== "object" || Array.isArray(mission)
+      || typeof mission.status !== "string" || !mission.status
+      || !Number.isFinite(expiresMs)
+      || !Array.isArray(mission.repositories) || !Array.isArray(mission.permitted_operations)
+      || (mission.protected_operations !== undefined && !Array.isArray(mission.protected_operations));
+    if (invalid) missionReason = "mission-missing";
+    else if (mission.status !== "active") missionReason = "mission-inactive";
+    else if ((Number.isFinite(frontierTimeMs(now)) ? frontierTimeMs(now) : Date.now()) >= expiresMs) missionReason = "mission-expired";
+    else if (repository !== undefined && !frontierNames(mission.repositories).includes(repository)) missionReason = "mission-repo-out-of-scope";
+    else if (operation !== undefined && (FRONTIER_ALWAYS_PROTECTED.has(operation) || frontierNames(mission.protected_operations ?? []).includes(operation))) missionReason = "mission-operation-protected";
+    else if (operation !== undefined && !frontierNames(mission.permitted_operations).includes(operation)) missionReason = "mission-operation-not-permitted";
+  }
+  // A pending node carrying an unresolved blocker (mailbox entry first,
+  // node.blocker second) is deferred; dependents read it as dependency-blocked.
+  const validBlocker = (value) => value && typeof value === "object" && BLOCKER_CLASS_SET.has(value.class) ? value : null;
+  const blockerFor = (node) => validBlocker(entryByNodeId.get(node.id)?.blocker) ?? validBlocker(node.blocker);
+  const blockerResolved = (blocker, entry) => {
+    const kind = blocker?.recovery?.kind;
+    if (kind === "dependency") {
+      const ref = typeof blocker.recovery.ref === "string" ? blocker.recovery.ref : "";
+      const target = nodes.get(ref) ?? nodes.get(`task:${ref}`);
+      return Boolean(target) && FRONTIER_SATISFIED.has(target.status);
+    }
+    if (kind === "mission") return missionReason === null;
+    if (kind === "operator-decision") return !(entry?.pending_ask);
+    return false;
+  };
+  const deferredIds = new Set();
+  for (const node of state.nodes) {
+    if (node.status !== "pending") continue;
+    const blocker = blockerFor(node);
+    if (blocker && !blockerResolved(blocker, entryByNodeId.get(node.id))) deferredIds.add(node.id);
+  }
+  const readyNodes = [];
+  const excluded = [];
+  for (const node of state.nodes) {
+    if (BLOCKING.has(node.status)) {
+      const blockerClass = blockerFor(node)?.class ?? (BLOCKER_CLASS_SET.has(node.failure_class) ? node.failure_class : null);
+      excluded.push({ id: node.id, reason: "blocked", ...(blockerClass ? { blocker_class: blockerClass } : {}) });
+      continue;
+    }
+    if (node.status !== "pending") continue;
+    const dependencyNodes = (dependencies.get(node.id) ?? []).map((id) => nodes.get(id));
+    if (dependencyNodes.some((dependency) => dependency && (BLOCKING.has(dependency.status) || deferredIds.has(dependency.id)))) excluded.push({ id: node.id, reason: "dependency-blocked" });
+    else if (!dependencyNodes.every((dependency) => dependency && FRONTIER_SATISFIED.has(dependency.status))) excluded.push({ id: node.id, reason: "dependency-pending" });
+    else if (owned.has(node.id)) excluded.push({ id: node.id, reason: "owned" });
+    else if (deferredIds.has(node.id)) excluded.push({ id: node.id, reason: "deferred" });
+    else if (missionReason) excluded.push({ id: node.id, reason: missionReason });
+    // Cross-repo gates (CAME-10) come after the existing precedence above:
+    // blocked/deferred/owned/mission exclusions keep their reason.
+    else if (repository !== undefined && node.repository !== undefined && node.repository !== repository) excluded.push({ id: node.id, reason: "repository-mismatch" });
+    else if (Array.isArray(node.external_waits_for) && node.external_waits_for.some((ref) => !FRONTIER_SATISFIED.has(externalNodes?.[ref]))) excluded.push({ id: node.id, reason: "dependency-pending-external" });
+    else readyNodes.push(node);
+  }
+  readyNodes.sort((left, right) => {
+    const byCriticality = frontierPriority(right.priority?.criticality) - frontierPriority(left.priority?.criticality);
+    if (byCriticality !== 0) return byCriticality;
+    const byFanOut = (fanOut.get(right.id) ?? 0) - (fanOut.get(left.id) ?? 0);
+    if (byFanOut !== 0) return byFanOut;
+    const byRisk = frontierPriority(left.priority?.risk) - frontierPriority(right.priority?.risk);
+    if (byRisk !== 0) return byRisk;
+    return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
+  });
+  const ready = readyNodes.map((node) => node.id);
+  return { ready: Number.isSafeInteger(maxClaims) && maxClaims >= 0 ? ready.slice(0, maxClaims) : ready, excluded };
+}
+
 function nodeFor(state, nodeId) {
   identifier(nodeId, "action.nodeId");
   const node = state.nodes.find((candidate) => candidate.id === nodeId);
@@ -234,7 +394,7 @@ function nodeFor(state, nodeId) {
 
 function transitionAction(action) {
   return Object.fromEntries(Object.entries(action)
-    .filter(([key]) => ["type", "nodeId", "status", "reason", "satisfied"].includes(key))
+    .filter(([key]) => ["type", "nodeId", "status", "reason", "satisfied", "failure_class"].includes(key))
     .map(([key, value]) => [key, typeof value === "string" ? value.slice(0, 512) : value]));
 }
 
@@ -274,7 +434,7 @@ export function stepGraphState(input, action, { now = new Date().toISOString() }
   object(action, "action");
   identifier(action.type, "action.type");
   if (state.paused && action.type !== "resume") return state;
-  if (action.type !== "resume" && Number.isSafeInteger(state.budget.maxTransitions)
+  if (Number.isSafeInteger(state.budget.maxTransitions)
     && state.transition_count >= state.budget.maxTransitions) {
     return budgetBlocked(state, now);
   }
@@ -332,6 +492,7 @@ export function stepGraphState(input, action, { now = new Date().toISOString() }
     if (!["pending", "ready", "running", "waiting"].includes(node.status)) throw new Error(`node cannot fail: ${node.id}`);
     to = "failed";
     nextNode.failure_reason = typeof action.reason === "string" ? action.reason.slice(0, 512) : "unreported";
+    if (BLOCKER_CLASS_SET.has(action.failure_class)) nextNode.failure_class = action.failure_class;
   } else if (action.type === "poll") {
     if (node.status !== "waiting") throw new Error(`node is not waiting: ${node.id}`);
     to = action.satisfied ? "completed" : "waiting";
@@ -344,6 +505,7 @@ export function stepGraphState(input, action, { now = new Date().toISOString() }
     to = "pending";
     nextNode.retry_count = retries + 1;
     delete nextNode.failure_reason;
+    delete nextNode.failure_class;
   } else {
     throw new Error(`unsupported graph action: ${action.type}`);
   }

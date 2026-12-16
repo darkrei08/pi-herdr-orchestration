@@ -2266,3 +2266,81 @@ test("E5: BLOCKED without fresh proof stays BLOCKED; the legal provider-recovery
     assert.equal(recovered.state, "READY");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("report BLOCKED persists a validated caller blocker; derivation covers pending_ask/budget/review/check signals", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-blocker-"));
+  try {
+    const start = Date.parse("2026-12-15T00:00:00Z");
+    const caller = {
+      class: "test", summary: "unit red", scope: "ticket", owner: "agent",
+      recovery: { kind: "dependency", ref: "task:p" }, decision_class: "autonomous", retry_eligible: true,
+    };
+    const blocked = report({
+      dir, run: "run-blocker", task: "I#901", state: "BLOCKED", summary: "unit red",
+      checks: ["unit=FAIL"], required_checks: ["unit"], blocker: caller,
+      now: start, silent: true, nonBlocking: true,
+    });
+    assert.equal(blocked.state, "BLOCKED");
+    assert.deepEqual(blocked.blocker, { ...caller, recorded_at: new Date(start).toISOString() });
+    const saved = JSON.parse(readFileSync(join(dir, "I-901.json"), "utf8"));
+    assert.deepEqual(saved.blocker, blocked.blocker);
+
+    assert.throws(() => report({
+      dir, run: "run-blocker", task: "I#902", state: "BLOCKED", summary: "bad class",
+      blocker: { ...caller, class: "bogus" }, now: start, silent: true, nonBlocking: true,
+    }));
+
+    const longSummary = report({
+      dir, run: "run-blocker", task: "I#903", state: "BLOCKED", summary: "x".repeat(600),
+      blocker: { ...caller, summary: "y".repeat(600) }, now: start, silent: true, nonBlocking: true,
+    });
+    assert.equal(longSummary.blocker.summary.length, 512);
+
+    const working = report({
+      dir, run: "run-blocker", task: "I#904", state: "WORKING", summary: "progress",
+      blocker: caller, now: start, silent: true, nonBlocking: true,
+    });
+    assert.equal(working.blocker, undefined);
+
+    ask({ dir, run: "run-blocker", task: "I#905", question: "Which contract?", silent: true, nonBlocking: true });
+    const asked = report({
+      dir, run: "run-blocker", task: "I#905", state: "BLOCKED", summary: "blocked on ask",
+      now: start + 1000, silent: true, nonBlocking: true,
+    });
+    assert.equal(asked.state, "BLOCKED");
+    assert.equal(asked.blocker.class, "operator");
+    assert.equal(asked.blocker.decision_class, "operator");
+
+    const quota = report({
+      dir, run: "run-blocker", task: "I#906", state: "BLOCKED", summary: "over token budget",
+      usage: { tokens: 10_001 }, budget: { tokens: 10_000 },
+      now: start, silent: true, nonBlocking: true,
+    });
+    assert.equal(quota.state, "BLOCKED");
+    assert.ok(quota.budget_block);
+    assert.equal(quota.blocker.class, "quota");
+
+    const testDerived = report({
+      dir, run: "run-blocker", task: "I#907", state: "BLOCKED", summary: "unit red",
+      checks: ["unit=FAIL"], required_checks: ["unit"],
+      now: start, silent: true, nonBlocking: true,
+    });
+    assert.equal(testDerived.blocker.class, "test");
+    assert.equal(testDerived.blocker.decision_class, "autonomous");
+    assert.equal(testDerived.blocker.retry_eligible, true);
+
+    report({
+      dir, run: "run-blocker", task: "I#908", state: "DEVELOPMENT", summary: "review pending",
+      checks: ["unit=PASS"],
+      evidence_binding: { task: "I#908", run: "run-blocker", candidate: "c".repeat(40), review: { status: "FAIL" } },
+      now: start, silent: true, nonBlocking: true,
+    });
+    const reviewDerived = report({
+      dir, run: "run-blocker", task: "I#908", state: "BLOCKED", summary: "review failed",
+      checks: ["unit=PASS"], required_checks: ["unit"],
+      now: start + 1000, silent: true, nonBlocking: true,
+    });
+    assert.equal(reviewDerived.state, "BLOCKED");
+    assert.equal(reviewDerived.blocker.class, "review");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
