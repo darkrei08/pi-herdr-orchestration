@@ -177,12 +177,27 @@ test("repository initialization blocks an existing Git repository outside the ap
     const result = runInit(fixture);
     assert.equal(result.status, 1, result.stderr);
     assert.match(result.stdout, /BLOCKED\s+git-baseline.*feature\/ticket/);
+    assert.match(result.stdout, /branch is main or its configured integration branch \(dev\), or its HEAD is detached at refs\/remotes\/origin\/main/);
     assert.deepEqual(snapshot(fixture.dir), before);
 
     const dryRun = runInit(fixture, [], { apply: false });
     assert.equal(dryRun.status, 0, dryRun.stderr);
     assert.match(dryRun.stdout, /BLOCKED\s+git-baseline.*feature\/ticket/);
     assert.deepEqual(snapshot(fixture.dir), before);
+  } finally {
+    cleanup(fixture.dir);
+  }
+});
+
+test("repository initialization accepts the dev integration branch", () => {
+  const fixture = setup();
+  try {
+    const branch = spawnSync("git", ["switch", "-c", "dev"], { cwd: fixture.dir, encoding: "utf8" });
+    assert.equal(branch.status, 0, branch.stderr);
+
+    const result = runInit(fixture);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /CONFIGURED\s+git.*existing Git repository detected/);
   } finally {
     cleanup(fixture.dir);
   }

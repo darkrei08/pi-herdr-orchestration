@@ -156,17 +156,21 @@ test("standalone bootstrap blocks a missing baseline before mutating", () => {
   }
 });
 
-test("assertBootstrapBaseline rejects non-main and detached-elsewhere checkouts", () => {
+test("standalone bootstrap accepts detached origin/main and rejects feature or detached-elsewhere checkouts", () => {
+  const detachedMainRoot = mkdtempSync(join(tmpdir(), "first-session-detached-main-baseline-"));
   const featureRoot = mkdtempSync(join(tmpdir(), "first-session-feature-baseline-"));
   const detachedRoot = mkdtempSync(join(tmpdir(), "first-session-detached-baseline-"));
   try {
-    for (const root of [featureRoot, detachedRoot]) {
+    for (const root of [detachedMainRoot, featureRoot, detachedRoot]) {
       execFileSync("git", ["-C", root, "init", "-q", "-b", "main"]);
       execFileSync("git", ["-C", root, "config", "user.email", "test@example.invalid"]);
       execFileSync("git", ["-C", root, "config", "user.name", "Test"]);
       execFileSync("git", ["-C", root, "commit", "--allow-empty", "-qm", "baseline"]);
       configureBootstrapOrigin(root);
     }
+    execFileSync("git", ["-C", detachedMainRoot, "switch", "--detach", "HEAD"]);
+    assert.doesNotThrow(() => assertBootstrapBaseline(detachedMainRoot));
+
     execFileSync("git", ["-C", featureRoot, "switch", "-c", "feature/ticket"]);
     assert.throws(() => assertBootstrapBaseline(featureRoot), /current branch feature\/ticket/);
 
@@ -174,6 +178,7 @@ test("assertBootstrapBaseline rejects non-main and detached-elsewhere checkouts"
     execFileSync("git", ["-C", detachedRoot, "switch", "--detach", "HEAD"]);
     assert.throws(() => assertBootstrapBaseline(detachedRoot), /detached HEAD/);
   } finally {
+    rmSync(detachedMainRoot, { recursive: true, force: true });
     rmSync(featureRoot, { recursive: true, force: true });
     rmSync(detachedRoot, { recursive: true, force: true });
   }
@@ -614,7 +619,7 @@ test("rejects a prunable dev worktree registration", () => {
   }
 });
 
-test("rejects a non-main checkout before creating a dev worktree", () => {
+test("standalone bootstrap rejects the dev integration branch before creating a dev worktree", () => {
   const root = mkdtempSync(join(tmpdir(), "first-session-root-dev-"));
   try {
     execFileSync("git", ["-C", root, "init", "-b", "main"], { stdio: "ignore" });
