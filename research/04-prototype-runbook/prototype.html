@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lifecycle runbook prototype</title>
+<style>
+  body { font: 14px/1.45 system-ui, sans-serif; margin: 2rem; color: #18212b; }
+  h1 { font-size: 1.35rem; margin: 0 0 .25rem; }
+  .warn { color: #8a4b00; margin-bottom: 1rem; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: .75rem; }
+  .lane, .state, .panel { border: 1px solid #cbd5e1; border-radius: 8px; padding: .75rem; }
+  .lane h2, .panel h2 { font-size: 1rem; margin: 0 0 .5rem; }
+  button { margin: .15rem .15rem .15rem 0; padding: .35rem .55rem; }
+  .state { margin-top: 1rem; background: #f8fafc; white-space: pre-wrap; }
+  .tabs { margin-top: 1rem; }
+  .step { margin: .4rem 0; }
+  code { background: #eef2f7; padding: .1rem .25rem; border-radius: 4px; }
+</style>
+</head>
+<body>
+<h1>Lifecycle runbook prototype</h1>
+<div class="warn">PROTOTYPE. Shape and ownership only. No Git action is executed. Exact cleanup evidence fields remain in issue #143.</div>
+
+<div class="grid">
+  <section class="lane"><h2>Master session</h2>
+    <button data-act="reserve">Reserve ticket branch + Git worktree + Pi session</button>
+    <button data-act="classifyPass">Classify verification PASS</button>
+    <button data-act="classifyReject">Classify verification REJECTED</button>
+    <button data-act="authorizeCleanup">Authorize cleanup gate</button>
+    <button data-act="reassign">Reassign ticket</button>
+    <button data-act="abandon">Abandon ticket</button>
+  </section>
+  <section class="lane"><h2>Task agent</h2>
+    <button data-act="work">Work in assigned Git worktree</button>
+    <button data-act="verify">Produce candidate evidence</button>
+    <button data-act="report">Report phase change</button>
+  </section>
+  <section class="lane"><h2>Git / repository</h2>
+    <button data-act="integrate">Integration decision</button>
+    <button data-act="cleanup">Cleanup gate</button>
+    <button data-act="reset">Reset prototype</button>
+  </section>
+  <section class="lane"><h2>Projection</h2>
+    <button data-act="project">Project to TaskView / Herdr App</button>
+  </section>
+</div>
+
+<section class="state" id="state"></section>
+
+<section class="panel tabs">
+  <h2>Guided walkthroughs</h2>
+  <button data-tab="happy">Happy path</button>
+  <button data-tab="rejected">Rejected verification</button>
+  <button data-tab="reassign">Reassign or abandon</button>
+  <div id="walkthrough"></div>
+</section>
+
+<script>
+const initial = {
+  ticket: 'ASSIGNED',
+  owner: 'none',
+  branch: 'none',
+  worktree: 'none',
+  piSession: 'none',
+  agent: 'none',
+  verification: 'NOT RUN',
+  integration: 'NONE',
+  cleanup: 'NOT STARTED',
+  projection: 'TaskView and Herdr App show no authoritative state',
+  note: 'Master session records the ticket and dependencies.'
+};
+let state = { ...initial };
+const guide = {
+  happy: ['reserve', 'work', 'verify', 'classifyPass', 'integrate', 'authorizeCleanup', 'cleanup', 'project'],
+  rejected: ['reserve', 'work', 'verify', 'classifyReject', 'authorizeCleanup', 'cleanup'],
+  reassign: ['reserve', 'reassign', 'abandon']
+};
+const actions = {
+  reserve(s) {
+    if (s.ticket !== 'ASSIGNED') return { ...s, note: 'Reservation requires an ASSIGNED ticket.' };
+    return { ...s, ticket: 'WORKING', owner: 'Master session', branch: 'ticket branch reserved', worktree: 'dedicated Git worktree reserved, not shared or nested', piSession: 'Pi session reserved', agent: 'task agent assigned', note: 'Only Master session creates or owns the reservation.' };
+  },
+  work(s) {
+    if (s.worktree === 'none') return { ...s, note: 'No Git worktree available.' };
+    return { ...s, note: 'Task agent works only in the assigned Git worktree.' };
+  },
+  verify(s) {
+    if (s.worktree === 'none') return { ...s, note: 'No Git worktree to verify.' };
+    return { ...s, verification: 'candidate evidence produced', note: 'Candidate evidence is local; no push or merge is authorized.' };
+  },
+  report(s) { return { ...s, note: 'Task agent reports task, run, candidate and check evidence to the Master session.' }; },
+  classifyPass(s) {
+    if (s.verification === 'NOT RUN') return { ...s, note: 'Verification not run.' };
+    return { ...s, ticket: 'READY', note: 'Master session classifies PASS. Terminal state does not authorize delivery.' };
+  },
+  classifyReject(s) {
+    if (s.verification === 'NOT RUN') return { ...s, note: 'Verification not run.' };
+    return { ...s, ticket: 'BLOCKED', note: 'Rejected verification. Cleanup requires explicit Master session authorization and evidence gate.' };
+  },
+  integrate(s) {
+    if (s.ticket !== 'READY') return { ...s, note: 'Integration requires READY.' };
+    return { ...s, integration: 'DEVELOPMENT pending separate authorization', note: 'Merge is a separate authorization; TaskView and Herdr App do not decide.' };
+  },
+  authorizeCleanup(s) {
+    return { ...s, cleanup: 'authorized by Master session; exact evidence fields deferred to #143', note: 'Master session authorizes the gate. No real removal is performed.' };
+  },
+  cleanup(s) {
+    if (!s.cleanup.startsWith('authorized')) return { ...s, note: 'Cleanup gate not authorized.' };
+    return { ...s, cleanup: 'retain or remove after evidence gate', note: 'Prototype only: no Git worktree or ticket branch was removed.' };
+  },
+  reassign(s) { return { ...s, ticket: 'ASSIGNED', agent: 'reassignment handled by Master session', owner: 'Master session', note: 'Reassignment is master-governed.' }; },
+  abandon(s) { return { ...s, ticket: 'BLOCKED', note: 'Abandonment is master-governed; no cleanup starts without the gate.' }; },
+  project(s) { return { ...s, projection: 'TaskView and Herdr App display project state only', note: 'External apps are projections, never source of truth.' }; },
+  reset() { return { ...initial }; }
+};
+function render() {
+  document.getElementById('state').textContent = Object.entries(state).map(([k, v]) => `${k}: ${v}`).join('\n');
+}
+document.querySelectorAll('[data-act]').forEach(btn => btn.addEventListener('click', () => {
+  state = actions[btn.dataset.act](state);
+  render();
+}));
+document.querySelectorAll('[data-tab]').forEach(btn => btn.addEventListener('click', () => {
+  const steps = guide[btn.dataset.tab];
+  state = { ...initial };
+  const host = document.getElementById('walkthrough');
+  host.innerHTML = '';
+  steps.forEach((act, i) => {
+    const row = document.createElement('div');
+    row.className = 'step';
+    row.innerHTML = `${i + 1}. <button data-guide="${act}">${act}</button>`;
+    host.appendChild(row);
+  });
+  host.querySelectorAll('[data-guide]').forEach(b => b.addEventListener('click', () => {
+    state = actions[b.dataset.guide](state);
+    render();
+  }));
+  render();
+}));
+render();
+</script>
+</body>
+</html>
