@@ -73,6 +73,7 @@ test("selects main and detached origin/main checkouts and reports other baseline
   const main = join(parent, "main");
   const detachedMain = join(parent, "detached-main");
   const detachedOther = join(parent, "detached-other");
+  const dev = join(parent, "dev");
   const feature = join(parent, "feature");
   const setup = (directory) => {
     execFileSync("git", ["init", "-q", "-b", "main", directory], { stdio: "ignore" });
@@ -90,6 +91,8 @@ test("selects main and detached origin/main checkouts and reports other baseline
     setup(detachedOther);
     execFileSync("git", ["-C", detachedOther, "commit", "--allow-empty", "-m", "other"], { stdio: "ignore" });
     execFileSync("git", ["-C", detachedOther, "switch", "--detach", "HEAD"], { stdio: "ignore" });
+    setup(dev);
+    execFileSync("git", ["-C", dev, "switch", "-c", "dev"], { stdio: "ignore" });
     setup(feature);
     execFileSync("git", ["-C", feature, "switch", "-c", "feature/ticket"], { stdio: "ignore" });
     console.log = (...args) => output.push(args.join(" "));
@@ -98,6 +101,7 @@ test("selects main and detached origin/main checkouts and reports other baseline
     assert.equal(isBootstrapBaseline({ branch: "", head: "baseline", originMain: "baseline" }), true);
     assert.equal(bootstrapBaselineFailure({ branch: "", head: "baseline", originMain: "baseline" }), null);
     assert.match(output.join("\n"), new RegExp(`SKIPPED.*${regexpEscape(detachedOther)}.*${BOOTSTRAP_BASELINE_DEFINITION}`));
+    assert.match(output.join("\n"), new RegExp(`SKIPPED.*${regexpEscape(dev)}.*${BOOTSTRAP_BASELINE_DEFINITION}`));
     assert.match(output.join("\n"), new RegExp(`SKIPPED.*${regexpEscape(feature)}.*${BOOTSTRAP_BASELINE_DEFINITION}`));
   } finally {
     console.log = log;
@@ -105,7 +109,11 @@ test("selects main and detached origin/main checkouts and reports other baseline
   }
 });
 
-test("documents the same baseline definition used by discovery and rejection messages", () => {
+test("documents the recursive main baseline used by discovery and rejection messages", () => {
+  assert.equal(
+    BOOTSTRAP_BASELINE_DEFINITION,
+    "a checkout is on the baseline when its branch is main, or its HEAD is detached at refs/remotes/origin/main; anything else is not the baseline and is refused before mutation",
+  );
   const docs = [
     join(repositoryRoot, "README.md"),
     join(repositoryRoot, "skills/pi-herdr-orchestrator/references/bootstrap.md"),
@@ -113,6 +121,7 @@ test("documents the same baseline definition used by discovery and rejection mes
   for (const text of docs) assert.ok(text.toLowerCase().includes(BOOTSTRAP_BASELINE_DEFINITION.toLowerCase()));
   const rejected = bootstrapBaselineFailure({ branch: "feature/ticket", head: "feature", originMain: "baseline" });
   assert.ok(rejected.includes(BOOTSTRAP_BASELINE_DEFINITION));
+  assert.equal(isBootstrapBaseline({ branch: "dev", head: "baseline", originMain: "baseline" }), false);
   assert.equal(isBootstrapBaseline({ branch: "", head: "baseline", originMain: "baseline" }), true);
 });
 
