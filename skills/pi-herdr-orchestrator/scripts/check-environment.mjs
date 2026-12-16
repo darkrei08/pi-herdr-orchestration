@@ -115,7 +115,6 @@ for (const [id, command, requiredFor, flag] of [
   ["gga", "gga", ["optional quality gate"]],
   ["herdr", "herdr", ["optional workspace layout"]],
   ["skills-cli", "skills", ["cross-agent skill installation"]],
-  ["serena", "serena", ["optional semantic navigation"]],
   ["rtk", "rtk", ["optional output reduction"]],
   ["sqz", "sqz", ["optional output reduction"]],
   ["gh", "gh", ["optional issue and PR provider"]],
