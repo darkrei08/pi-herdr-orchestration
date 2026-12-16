@@ -77,6 +77,8 @@ The generator reports which of the three a skill falls into, so a session can te
 - Matt ticket pipeline plus `container-test-matrix` when the ticket changes a script or packaging path.
 - Engineering-excellence SDD or Gentle SDD plus `judgment-day` only when an independent dual review is explicitly warranted.
 
+N02=A (ratified on #400, 2026-12-15): Pi Product Engineering owns specialist paths only once its workflow content lands; interim capability stays with the incumbent skills named in the routing situation table (for example `multi-repo-product-workflow`). PE stages attach after Chart as conditional phase skills inside the chosen route, never as a competing route or spec owner.
+
 ## Combinations that conflict
 
 - Matt ticket pipeline plus Engineering-excellence SDD or Gentle SDD as simultaneous spec owners.
