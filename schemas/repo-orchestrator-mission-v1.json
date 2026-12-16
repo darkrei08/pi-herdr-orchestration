@@ -1,0 +1,100 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "repo-orchestrator/mission/v1",
+  "title": "Persistent repository orchestration mission authorization record",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["v", "mission_id", "status", "issued_by", "issued_at", "expires_at", "repositories", "permitted_operations", "protected_operations", "required_checks"],
+  "properties": {
+    "v": { "const": "repo-orchestrator/mission/v1" },
+    "mission_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" },
+    "status": { "enum": ["active", "suspended", "revoked", "expired"] },
+    "issued_by": {
+      "type": "object",
+      "required": ["role", "session"],
+      "additionalProperties": false,
+      "properties": {
+        "role": { "type": "string", "minLength": 1 },
+        "session": { "type": "string", "minLength": 1 }
+      }
+    },
+    "issued_at": { "type": "string", "format": "date-time" },
+    "expires_at": { "type": "string", "format": "date-time" },
+    "repositories": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/repository" }
+    },
+    "permitted_operations": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/operation" }
+    },
+    "protected_operations": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/operation" }
+    },
+    "required_checks": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/check" }
+    },
+    "budget_ref": { "$ref": "#/$defs/budget_ref" },
+    "authorized_branches": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1, "maxLength": 256 }
+    },
+    "objectives": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1, "maxLength": 512 }
+    },
+    "acceptance_criteria": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1, "maxLength": 512 }
+    }
+  },
+  "$defs": {
+    "repository": {
+      "oneOf": [
+        { "type": "string", "minLength": 3, "pattern": "^[^/\\s]+/[^/\\s]+$" },
+        {
+          "type": "object",
+          "required": ["slug"],
+          "additionalProperties": true,
+          "properties": {
+            "slug": { "type": "string", "minLength": 3, "pattern": "^[^/\\s]+/[^/\\s]+$" }
+          }
+        }
+      ]
+    },
+    "operation": {
+      "enum": ["commit_local", "push", "create_pr", "merge_to_dev", "merge_to_main", "publish", "close_issue", "delete_branch", "remove_worktree"]
+    },
+    "budget_ref": {
+      "oneOf": [
+        { "type": "string", "minLength": 1, "maxLength": 256 },
+        {
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "ref": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "kind": { "type": "string", "minLength": 1, "maxLength": 128 }
+          }
+        }
+      ]
+    },
+    "check": {
+      "oneOf": [
+        { "type": "string", "minLength": 1, "maxLength": 128 },
+        {
+          "type": "object",
+          "required": ["name"],
+          "additionalProperties": true,
+          "properties": {
+            "name": { "type": "string", "minLength": 1, "maxLength": 128 }
+          }
+        }
+      ]
+    }
+  }
+}

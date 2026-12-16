@@ -6,12 +6,14 @@
 - Keep code, comments, tests, and repository documentation in English. Exception: `odd/tasks/*.md` quote the operator's original request and specs verbatim, including non-English text; those quotations are evidence and are never translated.
 - Run the documented checks relevant to each change and report blocked checks honestly.
 - Do not commit, push, merge, or publish without explicit authorization.
+ Inside an authorized mission (`schemas/repo-orchestrator-mission-v1.json`), the master-issued mission record pre-authorizes only its listed permitted operations for its listed repositories while active and unexpired; protected operations, including `merge_to_main` and `publish`, always require separate explicit master authorization.
 - Only `pi-extensible-workflows` (the `workflow` tool), `pi-ext-roles` roles and this package's control plane delegate. `pi-herdsman` agent tools and `gentle-ai` delegation are outside the supported path.
 - Herdsman/run boundary: [docs/pi-herdsman-boundary.md](docs/pi-herdsman-boundary.md) states which Herdsman-managed Leads may take part in a run.
 
 ## Deferred publication
 
 Local commit creation and remote publication are separate phases. Create one clean isolated worktree per reviewable work unit, commit locally after that unit's checks pass, and defer push, pull request creation, merge, and issue closure until a later explicit publication decision.
+ Inside an authorized mission, a listed permitted operation (`push`, `create_pr`, `merge_to_dev`) may proceed without a separate publication decision only while the mission is active and unexpired and its required checks pass; `merge_to_main` and `publish` are never granted by a mission alone. Outside a mission this rule is unchanged.
 
 Record the branch, worktree path, commit, checks, and publication state for each work unit. Preserve unrelated dirty trees, worktrees, hooks, and local configuration. This inventory must support later review of commits, PRs, and issues without requiring immediate push or merge.
 
@@ -31,6 +33,7 @@ Every Pi session, including one started from Herdr, starts from the `dev` integr
 10. An urgent fix on `main` is merged back into `dev` in the same session, and `git log dev..main` is asserted empty afterwards.
 
 Local commit creation and remote publication stay separate phases: a task branch is committed locally once its checks pass, and push, pull request, merge to `dev`, merge to `main` and issue closure happen only on an explicit publication decision. A session that is told to publish performs the merges in that order and verifies each one before the next.
+ Inside an authorized mission the mission record pre-authorizes only its listed permitted operations, and a protected operation is refused even when also permitted; outside a mission this paragraph is unchanged.
 
 ## Master orchestration
 
@@ -39,6 +42,7 @@ When coordinating repository work, act as `[MASTER] Pi Herdr Orchestrator` and u
 ### Goal ticket execution
 
 When Goal-based targeted execution is requested, create one child `P agent` for each approved ticket. Put the exact `Pain Header` in every P agent brief and state that the work is measured against `dev`. Give each ticket its own worktree and dedicated branch created from `origin/dev`; keep the branch in `DEVELOPMENT` with the next action `waiting for explicit merge authorization` after verification. The master records the ticket, agent, branch, worktree and checks. A P agent never merges, publishes, deletes its branch or removes its worktree; merge happens only after a separate explicit authorization.
+ Only the master issues, suspends, or revokes a mission; a mission-mode bind without `--mission-id` is refused, and a suspended, revoked, or expired mission cannot bind or rebind.
 
 <!-- BEGIN sqz-agents-guidance (auto-installed by sqz init; remove this block to disable) -->
 
