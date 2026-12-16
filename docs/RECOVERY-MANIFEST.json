@@ -14,7 +14,6 @@
     "baseline_sha": "12d57127d605c8310c70f237320894b4cf4cb36d",
     "baseline_subject": "Merge pull request #411 from darkrei08/fix/came07-skillfit-dispatch",
     "consolidation_branch": "prestaged/dev-20261216-163226",
-    "final_dev_sha": "recorded after the consolidation pull request merges; the merge commit becomes the dev head and this field is updated on the consolidation branch",
     "consolidation_base_sha": "12d57127d605c8310c70f237320894b4cf4cb36d"
   },
   "verification": {
