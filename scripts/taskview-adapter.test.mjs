@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHmac } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,7 +8,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { BOARD_COLUMNS, EVENT_FIELDS, buildEnvelope } from "./task-map-envelope.mjs";
 import { dedupeKey } from "./task-board.mjs";
-import { projectTaskView } from "./taskview-adapter.mjs";
+import { projectTaskView, readTaskViewLiveConfig, verifyTaskViewWebhook, projectTaskViewLive } from "./taskview-adapter.mjs";
 
 const SCRIPT = fileURLToPath(new URL("./taskview-adapter.mjs", import.meta.url));
 const FIXTURE_DATE = new Date("2024-01-01T00:00:00.000Z");
@@ -31,7 +32,6 @@ test("projectTaskView defaults to fixture mode and declares no network or live w
   assert.equal(result.source, "taskview-adapter");
   assert.equal(result.network, 0);
   assert.equal(result.live_write, false);
-  assert.throws(() => projectTaskView([envelope()], { mode: "live" }), /unsupported mode/);
 
   const text = JSON.stringify(result).toLowerCase();
   for (const forbidden of ["http://", "https://", "url", "token", "secret"]) {
@@ -142,6 +142,48 @@ test("CLI prints help, writes output and prints path and counts", (t) => {
   const written = JSON.parse(readFileSync(outputPath, "utf8"));
   assert.equal(written.mode, "fixture");
   assert.equal(written.counts.envelopes, 1);
+});
+
+test("live config requires URL, token, webhook secret and goal id", () => {
+  assert.throws(() => readTaskViewLiveConfig({}), /TASKVIEW_URL/);
+  const config = readTaskViewLiveConfig({
+    TASKVIEW_URL: "http://127.0.0.1:11725",
+    TASKVIEW_API_TOKEN: "tvk_local",
+    TASKVIEW_WEBHOOK_SECRET: "hook",
+    TASKVIEW_GOAL_ID: "3",
+  });
+  assert.equal(config.goalId, 3);
+  assert.equal(config.baseUrl, "http://127.0.0.1:11725");
+});
+
+test("webhook verification accepts a correct HMAC and rejects tampering", () => {
+  const secret = "local-webhook-secret";
+  const body = JSON.stringify({ event: "task.created" });
+  const signature = `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`;
+  assert.equal(verifyTaskViewWebhook(body, signature, secret), true);
+  assert.equal(verifyTaskViewWebhook(`${body} `, signature, secret), false);
+});
+
+test("live projection performs an authenticated read-only round trip", async () => {
+  const calls = [];
+  const fetchImpl = async (url, options) => {
+    calls.push({ url, options });
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ response: [{ id: 3, name: "Pi Herdr Orchestration" }] }),
+    };
+  };
+  const result = await projectTaskViewLive({
+    config: { baseUrl: "http://127.0.0.1:11725", token: "tvk_local", goalId: 3, webhookSecret: "hook" },
+    fetchImpl,
+  });
+  assert.equal(result.mode, "live");
+  assert.equal(result.network, 1);
+  assert.equal(result.live_write, false);
+  assert.equal(result.goal.id, 3);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].options.headers.Authorization, "Bearer tvk_local");
 });
 
 test("CLI rejects malformed input and missing arguments without writing output", (t) => {

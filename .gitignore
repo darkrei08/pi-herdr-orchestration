@@ -12,6 +12,7 @@ CLAUDE.md
 .fast/
 
 # Local agent hooks & settings
+.env.telegram
 .gga
 .gga.local
 agents/gga-pi.local/
