@@ -51,6 +51,7 @@ agent(taskPrompt, {
 | UI work | EE `interaction`, `accessibility`, `i18n`, `seo` as relevant; browser evidence; visual design skills only for visual design tasks |
 | Infrastructure, containers, CI | EE `docker`, `ci`, `production-readiness`; OS-specific behaviour: EE `platform-testing` or `container-test-matrix` |
 | Security, performance | EE `security`, `performance`; matching reviewer role |
+| Read-only profiling | `npm run perf:scan -- doctor`, `list-candidates` or `scan`, or MCP `fast_scan`, `fast_status`, `fast_report`; master and children must never call `fast_port`, `fast_verify`, `fast_enable`, `fast_disable`, `fast_bench` |
 | Candidate review | Independent context: Matt `code-review` (Standards and Spec vs a fixed point) or a reviewer role; Gentle `judgment-day` only when dual or adversarial review is requested; GGA before `READY` |
 | Commits and PR | Installed `gentle-ai-work-unit-commits` or `work-unit-commits`, `gentle-ai-chained-pr` or `chained-pr` for oversized diffs, `gentle-ai-branch-pr` (issue-first, each remote action separately authorized); Matt `pr` for the body; EE pull-request template |
 | Cross-repository feature | `multi-repo-product-workflow` when installed; provider-first order in [dispatch.md](dispatch.md) |

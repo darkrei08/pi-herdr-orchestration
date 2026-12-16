@@ -18,6 +18,10 @@ When the project has Compose or equivalent runtime definitions and it is practic
 
 For frontend changes with a browser tool available, verify that the target route renders, console and network are clean, loading/empty/error states, responsive layouts, keyboard navigation and basic accessibility; capture screenshots as evidence when they help review. Report `NOT RUN` when tooling is absent.
 
+### Profiling boundary
+
+Fast Anything profiling is read-only. Master and child sessions may use `npm run perf:scan -- doctor`, `list-candidates` or `scan`, plus MCP `fast_scan`, `fast_status`, and `fast_report`. They must never call `fast_port`, `fast_verify`, `fast_enable`, `fast_disable`, or `fast_bench`.
+
 ### Non-destructive smoke test isolation
 
 Smoke tests, capability probes, and automated audit workflows must observe strict non-destructive isolation:
