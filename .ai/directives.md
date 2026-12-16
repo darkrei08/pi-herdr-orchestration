@@ -16,6 +16,7 @@
 ## Never
 
 - Never commit, push, merge, or publish without explicit authorization.
+ Inside an authorized mission, only the mission's listed permitted operations for its listed repositories are pre-authorized while it is active and unexpired; `merge_to_main` and `publish` always require explicit authorization.
 - Never delegate via `pi-herdsman` agent tools or `gentle-ai` delegation. Only
   `pi-extensible-workflows` (the `workflow` tool), `pi-ext-roles` roles and this
   package's control plane delegate.
