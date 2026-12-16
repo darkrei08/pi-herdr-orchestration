@@ -9,7 +9,7 @@
 //   - Preserved uppercase public states with optional derived lowercase lifecycle states
 //   - Non-blocking notification dispatch and fail-closed handling for unknown states
 import { spawn, spawnSync } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { accessSync, appendFileSync, constants, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { delimiter, basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1192,27 +1192,47 @@ const MISSION_REQUIRED_FIELDS = [
 ];
 const MISSION_NEVER_GRANTABLE = new Set(["merge_to_main", "publish"]);
 
-// Canonical repository identity is the owner/repo slug from the origin
-// remote (https, ssh:// or scp-like git@host:owner/repo forms).
+// Canonical repository identity from the origin remote (https, ssh:// or
+// scp-like git@host:owner/repo forms): "owner/repo" only for github.com;
+// any other host keeps its prefix as "<host>/owner/repo" so a foreign host
+// can never masquerade as the same owner/repo. Plain mission slugs parse
+// the same way (owner/repo, or host/owner/repo with github.com collapsing
+// to owner/repo). Local paths keep the legacy last-two-segments slug;
+// a missing origin stays unverifiable (null before this function).
 export function repositorySlugFromRemote(remote) {
   if (typeof remote !== "string") return null;
   const value = remote.trim().replace(/\/+$/, "").replace(/\.git$/, "");
   let path = null;
+  let host = null;
   const schemeAt = value.indexOf("://");
   if (schemeAt >= 0) {
     const rest = value.slice(schemeAt + 3);
     const slash = rest.indexOf("/");
-    if (slash >= 0) path = rest.slice(slash + 1);
+    if (slash >= 0) {
+      path = rest.slice(slash + 1);
+      const authority = rest.slice(0, slash);
+      host = authority.slice(authority.lastIndexOf("@") + 1).split(":")[0];
+    }
   } else {
-    const scp = value.match(/^[^/@\s]+@[^:/\s]+:(.+)$/);
-    path = scp ? scp[1] : value;
+    const scp = value.match(/^[^/@\s]+@([^:/\s]+):(.+)$/);
+    if (scp) { host = scp[1]; path = scp[2]; }
+    else path = value;
   }
   if (!path) return null;
   const segments = path.split("/").filter(Boolean);
   if (segments.length < 2) return null;
   const [owner, repo] = segments.slice(-2);
   if (!/^[A-Za-z0-9_.-]+$/.test(owner) || !/^[A-Za-z0-9_.-]+$/.test(repo)) return null;
-  return `${owner}/${repo}`.toLowerCase();
+  const slug = `${owner}/${repo}`.toLowerCase();
+  // Plain (hostless) forms: 2 segments = owner/repo; 3 segments =
+  // host/owner/repo (github.com collapses); deeper hostless paths are
+  // local paths and keep the legacy last-two-segments rule above.
+  const isLocalPath = value.startsWith("/") || value.startsWith(".") || value.startsWith("~");
+  if (!host && !isLocalPath && segments.length === 3) host = segments[0];
+  if (!host) return slug;
+  const canonicalHost = host.toLowerCase();
+  if (!/^[a-z0-9.-]+$/.test(canonicalHost)) return null;
+  return canonicalHost === "github.com" ? slug : `${canonicalHost}/${slug}`;
 }
 
 export function repositorySlugForWorktree(worktreePath) {
@@ -1297,6 +1317,69 @@ export function assertMissionScope(record, { now = Date.now(), repository = null
   return { mission_id: id, v: MISSION_V, status: record.status, ...(operation ? { operation } : {}) };
 }
 
+// Canonical JSON for mission signing: object keys sorted recursively,
+// arrays keep order, primitives via JSON.stringify. Minimal by design:
+// records are plain JSON parsed from disk or built by the master writer.
+function canonicalMissionJson(value) {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(canonicalMissionJson).join(",")}]`;
+  const parts = Object.keys(value).sort()
+    .filter((key) => value[key] !== undefined)
+    .map((key) => `${JSON.stringify(key)}:${canonicalMissionJson(value[key])}`);
+  return `{${parts.join(",")}}`;
+}
+
+function missionSignature(record, key) {
+  const { signature: _signature, ...unsigned } = record;
+  return createHmac("sha256", key).update(canonicalMissionJson(unsigned)).digest("hex");
+}
+
+// Supervisor-pinned signing key (same posture as resolvePinnedVerifierCommands):
+// ONLY ORCH_MISSION_HMAC_KEY from the supervisor environment. Callers who
+// can write the mission record must never self-sign via an opts/CLI key,
+// so opts.mission_signing_key is ignored here by construction. Never from
+// the mailbox dir or the record itself.
+let missionSigningKeyResolved = false;
+let pinnedMissionSigningKey = null;
+function missionSigningKeyOf() {
+  // Pin once per process: the first resolution wins and later env
+  // mutations in this process never change the key a caller can self-sign with.
+  if (!missionSigningKeyResolved) {
+    pinnedMissionSigningKey = process.env.ORCH_MISSION_HMAC_KEY ?? null;
+    missionSigningKeyResolved = true;
+  }
+  return pinnedMissionSigningKey;
+}
+
+// Returns a copy of the record with signature set: HMAC-SHA256 hex over
+// the canonical record minus signature. For the master writer and tests.
+export function signMissionRecord(record, key) {
+  if (!record || typeof record !== "object" || Array.isArray(record)) {
+    throw new Error("mission record to sign is missing or corrupt");
+  }
+  if (!key) throw new Error("mission signing requires a supervisor-pinned signing key (ORCH_MISSION_HMAC_KEY)");
+  return { ...record, signature: missionSignature(record, key) };
+}
+
+// Authorization model (CAME-02, F1): only the master issues, suspends, or
+// revokes a mission, and the loader must not trust any mission JSON found
+// in the shared mailbox directory on shape alone. loadMissionRecord
+// therefore REQUIRES (1) a supervisor-pinned signing key outside the
+// mailbox dir (ORCH_MISSION_HMAC_KEY only, no hardcoded fallback) and
+// (2) a valid HMAC-SHA256 signature over the
+// canonical record minus signature, compared with timingSafeEqual.
+// Missing key, missing/bad signature, or mismatch throws fail-closed and
+// nothing persists. issued_by is still shape-checked as defense in depth
+// in assertMissionScope, but identity is established by the signature.
+//
+// Operational boundary: the key is the supervisor-process env
+// (ORCH_MISSION_HMAC_KEY), resolved once per process (see
+// missionSigningKeyOf). It must be set only in the master/supervisor
+// session and never exported into worker pane environments; CLI
+// subprocesses launched by workers do not inherit it unless the master
+// explicitly passes it. That per-process pinning is the boundary for
+// this CLI architecture: each master invocation is its own supervisor
+// process.
 export function loadMissionRecord(dir, missionId) {
   if (typeof missionId !== "string" || !RUN_ID.test(missionId)) {
     throw new Error(`invalid mission identifier: ${missionId}`);
@@ -1308,8 +1391,20 @@ export function loadMissionRecord(dir, missionId) {
   } catch (err) {
     throw new Error(`mission ${missionId} record is missing or corrupt at ${file}: ${err.message}`);
   }
-  if (!record || record.mission_id !== missionId) {
+  if (!record || typeof record !== "object" || Array.isArray(record) || record.mission_id !== missionId) {
     throw new Error(`mission ${missionId} record mission_id mismatch in ${file}`);
+  }
+  const key = missionSigningKeyOf();
+  if (!key) {
+    throw new Error(`mission ${missionId} loading requires a supervisor-pinned signing key (ORCH_MISSION_HMAC_KEY); refusing fail-closed`);
+  }
+  if (typeof record.signature !== "string" || !/^[0-9a-fA-F]{64}$/.test(record.signature)) {
+    throw new Error(`mission ${missionId} record signature is missing or malformed; refusing unsigned mission`);
+  }
+  const expected = Buffer.from(missionSignature(record, key), "hex");
+  const actual = Buffer.from(record.signature, "hex");
+  if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) {
+    throw new Error(`mission ${missionId} record signature mismatch; refusing tampered or foreign mission`);
   }
   return record;
 }
@@ -1338,14 +1433,90 @@ function missionBindingForBind({ opts, dir, prev, record, worktreePath, nowMs })
     throw new Error("mission-mode bind requires --operation; refusing to bind without a requested mission operation");
   }
   const mission = loadMissionRecord(dir, missionId);
-  const slugRoot = worktreePath ?? record?.cwd ?? null;
+  const slugRoot = worktreePath ?? null;
   const repository = slugRoot ? repositorySlugForWorktree(slugRoot) : null;
   const binding = assertMissionScope(mission, { now: nowMs, repository, operation });
   return { binding, requiredChecks: mission.required_checks };
 }
 
+// Successor cross-run carry-forward: a successor bind in a fresh mailbox
+// run has an empty local prev, so missionBindingForBind alone would see
+// no mission intent and stamp a legacy binding, shedding the mission the
+// task was bound under in another run. When any scanned sibling run
+// carries mission_binding for this task, bind rechecks that exact mission
+// (existing mission_id + stamped operation) before stamping; refusal
+// throws and nothing persists. Legacy tasks with no mission_binding in
+// any scanned run are unchanged.
+function siblingMissionBinding(dir, file, task) {
+  for (const sibling of siblingTaskEntries(dir, file)) {
+    const entry = sibling.entry;
+    if (entry.task === task && entry.mission_binding?.mission_id) return entry.mission_binding;
+  }
+  return null;
+}
+
+// First-claim mission gate (GGA Fix 1): an implicit first claim (report
+// or interaction stamping a fresh pew_binding instead of bindTask) must
+// not create a binding from mission opts without the same authorization
+// bind runs. When opts declare mission intent and prev has no
+// mission_binding yet, run missionBindingForBind (real clock, env-key
+// signature load via loadMissionRecord) BEFORE the implicit binding is
+// persisted; refusal throws and nothing persists. On success the caller
+// stamps mission_binding and merges required_checks exactly as bind.
+// No mission opts: legacy first claim unchanged. Prev already carrying
+// mission_binding: carry-forward + recheckMissionBinding cover it, so
+// this never double-applies.
+function firstClaimMissionBinding({ opts, dir, file, prev, record, worktreePath, siblingStamp = null }) {
+  if (prev?.mission_binding) return null;
+  if (missionIdOf(opts) || missionOperationOf(opts) || opts.mission) {
+    return missionBindingForBind({ opts, dir, prev, record, worktreePath, nowMs: Date.now() });
+  }
+  // Sibling-successor first claim (report/ask in another mailbox run): no
+  // opts mission intent and no local mission_binding, but a scanned sibling
+  // run carries one -> recheck that exact mission (sibling mission_id +
+  // stamped operation, real clock, env-key signature) before stamping,
+  // mirroring the successor bind carry-forward. Legacy everywhere: null.
+  if (!siblingStamp || !file) return null;
+  const carried = siblingMissionBinding(dir, file, opts.task);
+  if (!carried) return null;
+  return missionBindingForBind({
+    opts: { ...opts, mission_id: carried.mission_id, operation: carried.operation ?? null },
+    dir, prev, record, worktreePath, nowMs: Date.now(),
+  });
+}
+
+// Carry the first-claim mission result on the returned binding without
+// persisting it inside pew_binding (non-enumerable: JSON.stringify and
+// spreads of the persisted record never see it; only the persist sites
+// in this module read it to stamp mission_binding/required_checks).
+function attachFirstClaimMission(binding, mission) {
+  if (binding && mission) {
+    Object.defineProperty(binding, "mission", { value: mission, enumerable: false });
+  }
+  return binding;
+}
+
+// CAME-02 recheck: when the existing entry carries mission_binding,
+// reload the mission record and re-run scope with the real clock, the
+// stamped operation and the bound worktree's repository slug, before
+// persist. Runs on every report/interaction transition, so a mission
+// suspended/revoked/expired after bind cannot advance by any state,
+// ask or reply. Legacy records without mission_binding are unchanged.
+// The repository slug comes only from the pew_binding worktreePath:
+// an unresolved worktree path fails closed as unverifiable, never via
+// a record.cwd fallback.
+function recheckMissionBinding(prev, dir, worktreePath) {
+  if (!prev.mission_binding?.mission_id) return;
+  const mission = loadMissionRecord(dir, prev.mission_binding.mission_id);
+  const repository = worktreePath ? repositorySlugForWorktree(worktreePath) : null;
+  assertMissionScope(mission, { now: Date.now(), repository, operation: prev.mission_binding.operation ?? null });
+}
+
 // Mission required_checks join the entry's own list at bind: existing
 // checks keep their order, mission additions follow, duplicates drop.
+// Bind only records them (no check results can exist yet) and performs
+// no operation: checksPass enforces them at the terminal report before
+// READY, and the master executes the stamped operation only after READY.
 function mergeMissionRequiredChecks(existing, missionChecks) {
   return [...new Set([...(Array.isArray(existing) ? existing : []), ...(Array.isArray(missionChecks) ? missionChecks : [])])];
 }
@@ -1566,6 +1737,7 @@ function enforceInteractionAdmission({ prev, opts, reader, dir, file }) {
   // First claim on an unbound task also stamps here (as in report): an
   // ask/reply that only validates the run would persist WORKING/BLOCKED
   // with no binding, leaving the worktree free for another task to claim.
+  let firstClaimMission = null;
   if (!stamp && !siblingStamp && !bound && claimedRecord) {
     // Invariant 7 at first claim too: a report/interaction must not bind
     // a run bindTask would refuse (no typed journal budget). Same gate,
@@ -1575,7 +1747,14 @@ function enforceInteractionAdmission({ prev, opts, reader, dir, file }) {
       throw new Error(`branch ${opts.branch} does not match the PEW worktree reference for run ${claimedRecord.id}`);
     }
     stamp = bindingFromRecord(claimedRecord, { branch: opts.branch ?? null });
+    firstClaimMission = firstClaimMissionBinding({ opts, dir, prev, record: claimedRecord, worktreePath: stamp.worktreePath ?? null });
     assertWorktreeFreeForTask(dir, opts.task, stamp, reader);
+  }
+  // Sibling-successor first claim: prev (this run) has no mission_binding
+  // but the scanned sibling stamp does -> recheck/carry that mission before
+  // stamping (opts-declared intent takes the same gate, never double).
+  if (!firstClaimMission && siblingStamp && claimedRecord) {
+    firstClaimMission = firstClaimMissionBinding({ opts, dir, file, prev, record: claimedRecord, worktreePath: siblingStamp.worktreePath ?? null, siblingStamp });
   }
   const effectiveBinding = stamp ?? siblingStamp ?? bound;
   const interactionSession = normalizeIdentity({ session: opts.session })?.session ?? null;
@@ -1590,7 +1769,8 @@ function enforceInteractionAdmission({ prev, opts, reader, dir, file }) {
     if (opts.session) assertE3Join({ record: claimedRecord, binding: resolvedBinding, session: opts.session, task: opts.task });
     else assertAgentGraph(claimedRecord);
   }
-  return resolvedBinding !== effectiveBinding ? resolvedBinding : stamp ?? siblingStamp;
+  recheckMissionBinding(prev, dir, (resolvedBinding ?? stamp ?? siblingStamp ?? bound)?.worktreePath ?? null);
+  return attachFirstClaimMission(resolvedBinding !== effectiveBinding ? resolvedBinding : stamp ?? siblingStamp, firstClaimMission);
 }
 
 // Runs inside the task lock before persist; throws (record untouched) on any
@@ -1688,6 +1868,7 @@ function enforceAdmission({ prev, opts, candidate, reader, dir, file, terminal, 
   // unowned claim another task (or another run for the same task) could
   // also report against. A pathless claim stamps a run-only binding with
   // no ownership to check, so it still pins the claiming run.
+  let firstClaimMission = null;
   if (!stamp && !bound && claimedRecord) {
     assertTypedPewBudget(claimedRecord);
     // Mirror bindTask: a supplied branch the journal does not identify
@@ -1696,7 +1877,14 @@ function enforceAdmission({ prev, opts, candidate, reader, dir, file, terminal, 
       throw new Error(`branch ${opts.branch} does not match the PEW worktree reference for run ${claimedRecord.id}`);
     }
     stamp = bindingFromRecord(claimedRecord, { branch: opts.branch ?? null });
+    firstClaimMission = firstClaimMissionBinding({ opts, dir, prev, record: claimedRecord, worktreePath: stamp.worktreePath ?? null });
     assertWorktreeFreeForTask(dir, opts.task, stamp, reader);
+  }
+  // Sibling-successor first claim: prev (this run) has no mission_binding
+  // but the scanned sibling stamp does -> recheck/carry that mission before
+  // stamping (opts-declared intent takes the same gate, never double).
+  if (!firstClaimMission && siblingStamp && claimedRecord) {
+    firstClaimMission = firstClaimMissionBinding({ opts, dir, file, prev, record: claimedRecord, worktreePath: (stamp ?? siblingStamp)?.worktreePath ?? null, siblingStamp });
   }
   const effective = stamp ?? bound;
   if (opts.branch && effective?.branch && opts.branch !== effective.branch) {
@@ -1857,17 +2045,10 @@ function enforceAdmission({ prev, opts, candidate, reader, dir, file, terminal, 
   if (claimedRecord && (resolvedEffective || terminal)) {
     assertE3Join({ record: claimedRecord, binding: e3Binding, session: supplied?.session ?? null, task: opts.task });
   }
-  // CAME-02 narrowed recheck: a transition into READY on a mission-bound
-  // entry reloads the mission record and re-runs scope before persist, so
-  // a mission suspended/revoked/expired after bind cannot reach READY.
-  // Refusal throws like every other admission gate (nothing persisted).
-  if (opts.state === "READY" && prev.state !== "READY" && prev.mission_binding?.mission_id) {
-    const mission = loadMissionRecord(dir, prev.mission_binding.mission_id);
-    const worktreePath = stamp?.worktreePath ?? bound?.worktreePath ?? prev.cwd ?? null;
-    const repository = worktreePath ? repositorySlugForWorktree(worktreePath) : null;
-    assertMissionScope(mission, { now: resolveNow(opts.now), repository, operation: prev.mission_binding.operation ?? null });
-  }
-  return stamp ?? bound;
+  // CAME-02 recheck on every transition (see recheckMissionBinding):
+  // refusal throws like every other admission gate (nothing persisted).
+  recheckMissionBinding(prev, dir, (stamp ?? bound)?.worktreePath ?? null);
+  return attachFirstClaimMission(stamp ?? bound, firstClaimMission);
 }
 
 function bindTaskWithSupervisor(opts, reader) {
@@ -1920,10 +2101,27 @@ function bindTaskWithSupervisor(opts, reader) {
       // effective) before any persist decision below.
       const mission = missionBindingForBind({
         opts, dir, prev, record: existing,
-        worktreePath: prevBound.worktreePath ?? existing.cwd ?? null, nowMs,
+        worktreePath: prevBound.worktreePath ?? null, nowMs: Date.now(),
       });
       const missionBinding = mission?.binding ?? null;
       const mergedRequiredChecks = mission ? mergeMissionRequiredChecks(prev.required_checks, mission.requiredChecks) : null;
+      // READY is terminal-verified: an idempotent rebind must not change
+      // the mission binding or add unsatisfied mission required_checks
+      // while leaving the record READY unverified. Identical rebinds keep
+      // the existing no-op; non-READY rebind semantics are unchanged.
+      if (prev.state === "READY" && mission) {
+        const bindingChanged = Boolean(missionBinding && (!prev.mission_binding
+          || missionBinding.mission_id !== prev.mission_binding.mission_id
+          || missionBinding.operation !== prev.mission_binding.operation));
+        const passedChecks = new Set((Array.isArray(prev.checks) ? prev.checks : [])
+          .filter((check) => typeof check === "string" ? check.split("=").slice(1).join("=") === "PASS" : check?.status === "PASS")
+          .map((check) => typeof check === "string" ? check.split("=")[0] : check.name)
+          .filter(Boolean));
+        const addedUnsatisfied = mergedRequiredChecks.filter((name) => !(prev.required_checks ?? []).includes(name) && !passedChecks.has(name));
+        if (bindingChanged || addedUnsatisfied.length) {
+          throw new Error(`cannot rebind READY task ${opts.task}: the rebind would change the mission binding or add mission required_checks not already satisfied on the READY record; refused (READY record untouched)`);
+        }
+      }
       // Refresh a still-pathless binding from the journal (worktree
       // recorded after the bind) and persist only that change; an
       // unchanged rebind stays a no-persist idempotent return.
@@ -2047,7 +2245,17 @@ function bindTaskWithSupervisor(opts, reader) {
     assertWorktreeFreeForTask(dir, opts.task, { branch, worktreePath }, reader);
     // CAME-02: fail-closed mission gate after the typed-budget gate and
     // worktree resolution, before anything is stamped or persisted.
-    const mission = missionBindingForBind({ opts, dir, prev, record, worktreePath, nowMs });
+    // Successor in another run: no local mission_binding and no mission
+    // intent in opts, but a sibling run carries one -> recheck and carry
+    // that mission forward instead of stamping a legacy binding. Declared
+    // mission intent always goes through the normal opts path above.
+    const declaresMission = Boolean(missionIdOf(opts) || missionOperationOf(opts) || opts.mission);
+    const carriedMission = !declaresMission && !prev?.mission_binding
+      ? siblingMissionBinding(dir, file, opts.task)
+      : null;
+    const mission = carriedMission
+      ? missionBindingForBind({ opts: { ...opts, mission_id: carriedMission.mission_id, operation: carriedMission.operation ?? null }, dir, prev, record, worktreePath, nowMs: Date.now() })
+      : missionBindingForBind({ opts, dir, prev, record, worktreePath, nowMs: Date.now() });
     const missionBinding = mission?.binding ?? null;
     const binding = {
       ...bindingFromRecord(record, { branch, worktreePath, expectedRole, expectedAgentId, rolePinPending, predecessorSession: prevBound ? (normalizeIdentity(prev.identity)?.session ?? null) : null, baseCommit: prevBound?.baseCommit ?? null }),
@@ -2080,6 +2288,10 @@ function bindTaskWithSupervisor(opts, reader) {
       branch: branch ?? (prevBound ? null : prev.branch ?? null),
       summary: prev.summary ?? opts.summary ?? "",
       checks: [],
+      // Checks recorded at bind only: no results exist yet and this
+      // bind performs no operation. checksPass enforces them at the
+      // terminal report before READY; the master executes the stamped
+      // operation only after READY.
       required_checks: mission ? mergeMissionRequiredChecks(prev.required_checks, mission.requiredChecks) : (prev.required_checks ?? []),
       evidence_ref: null,
       evidence_binding: null,
@@ -2382,6 +2594,7 @@ export function parse(argv) {
       opts.required_checks ??= [];
       opts.required_checks.push(value);
     } else if (key === "mission-id") opts.mission_id = value;
+    else if (key === "operation") opts.operation = value;
     else if (key === "pew-run-id") opts.pew_run_id = value;
     else if (key === "override") {
       opts.override = JSON.parse(value);
@@ -2600,7 +2813,7 @@ function reportWithSupervisor(opts, supervisorVerifier, providerVerification, pe
     }
     const run = opts.run ?? process.env.ORCH_RUN ?? prev.run;
     const candidate = opts.candidate ?? prev.candidate;
-    const effectiveRequiredChecks = [...new Set([
+    let effectiveRequiredChecks = [...new Set([
       ...(Array.isArray(prev.required_checks) ? prev.required_checks : []),
       ...requiredChecks,
     ])];
@@ -2729,6 +2942,10 @@ function reportWithSupervisor(opts, supervisorVerifier, providerVerification, pe
     // inherits the previous one for the record, and a stale inherited
     // candidate must not block progress after the worktree advances.
     const admissionBinding = enforceAdmission({ prev, opts, candidate: terminalState || isPresent(opts.candidate) ? candidate : null, reader: pewReader, dir, file, terminal: terminalState, terminalJournal });
+    // First-claim mission (GGA Fix 1): merge its required_checks exactly
+    // as bind does, before checksPass/entry below consume them.
+    const firstClaimMission = admissionBinding?.mission ?? null;
+    if (firstClaimMission) effectiveRequiredChecks = mergeMissionRequiredChecks(effectiveRequiredChecks, firstClaimMission.requiredChecks);
     const evidenceRequired = requiresTerminalEvidence || isPresent(candidate) || Boolean(requestedBinding);
     const evidenceBinding = requestedBinding ?? (evidenceRequired ? { task: opts.task, run, candidate } : null);
     const terminalEvidenceMissing = requiresTerminalEvidence && (!isPresent(candidate) || !suppliedBinding);
@@ -2845,6 +3062,12 @@ function reportWithSupervisor(opts, supervisorVerifier, providerVerification, pe
     }
     if (isPresent(candidate)) entry.candidate = candidate;
     if (admissionBinding) entry.pew_binding = admissionBinding;
+    // Carry the mission binding forward on this fresh entry (all other
+    // construction sites spread ...prev): without this the generalized
+    // recheck silently stops applying after the first report. Legacy
+    // records without mission_binding stay unchanged.
+    if (prev.mission_binding) entry.mission_binding = prev.mission_binding;
+    else if (firstClaimMission) entry.mission_binding = firstClaimMission.binding;
     const supplied = normalizeIdentity({ pane: opts.pane, session: opts.session });
     const identity = supplied ? { ...normalizeIdentity(prev.identity), ...supplied } : normalizeIdentity(prev.identity);
     if (identity) entry.identity = identity;
@@ -2923,6 +3146,10 @@ function askWithSupervisor(opts, pewReader) {
       updated_at: now,
     };
     if (admissionBinding) entry.pew_binding = admissionBinding;
+    if (admissionBinding?.mission) {
+      entry.mission_binding = admissionBinding.mission.binding;
+      entry.required_checks = mergeMissionRequiredChecks(prev.required_checks, admissionBinding.mission.requiredChecks);
+    }
     persistEntry(dir, file, entry, { event: "ask", task: opts.task, question: opts.question, timestamp: now });
   });
   const admissionRoot = siblingScanRoot(dir);
@@ -2999,6 +3226,10 @@ function replyWithSupervisor(opts, pewReader) {
       updated_at: now,
     };
     if (admissionBinding) entry.pew_binding = admissionBinding;
+    if (admissionBinding?.mission) {
+      entry.mission_binding = admissionBinding.mission.binding;
+      entry.required_checks = mergeMissionRequiredChecks(prev.required_checks, admissionBinding.mission.requiredChecks);
+    }
     persistEntry(dir, file, entry, { event: "reply", task: opts.task, answer: opts.answer, timestamp: now });
   });
   const admissionRoot = siblingScanRoot(dir);
