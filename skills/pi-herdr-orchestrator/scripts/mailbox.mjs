@@ -1173,6 +1173,183 @@ function assertTypedPewBudget(record) {
   }
 }
 
+// CAME-02 (#395): persistent mission authorization, enforced only at bind
+// (after the typed-budget gate, before persist; rebind re-runs it). The
+// schema alone never authorizes: this hand-rolled check loads the record
+// from <mailbox dir>/missions/<mission_id>.json — in production the
+// mailbox dir is runDir(), i.e. <git-common-dir>/orchestrator/<run>/.
+// merge_to_main and publish are never grantable by a mission alone
+// (master decision 1), so they are protected even if a record lists them
+// only as permitted. Non-mission binds keep legacy behavior untouched.
+export const MISSION_V = "repo-orchestrator/mission/v1";
+export const MISSION_OPERATIONS = Object.freeze([
+  "commit_local", "push", "create_pr", "merge_to_dev", "merge_to_main",
+  "publish", "close_issue", "delete_branch", "remove_worktree",
+]);
+const MISSION_REQUIRED_FIELDS = [
+  "v", "mission_id", "status", "issued_by", "issued_at", "expires_at",
+  "repositories", "permitted_operations", "protected_operations", "required_checks",
+];
+const MISSION_NEVER_GRANTABLE = new Set(["merge_to_main", "publish"]);
+
+// Canonical repository identity is the owner/repo slug from the origin
+// remote (https, ssh:// or scp-like git@host:owner/repo forms).
+export function repositorySlugFromRemote(remote) {
+  if (typeof remote !== "string") return null;
+  const value = remote.trim().replace(/\/+$/, "").replace(/\.git$/, "");
+  let path = null;
+  const schemeAt = value.indexOf("://");
+  if (schemeAt >= 0) {
+    const rest = value.slice(schemeAt + 3);
+    const slash = rest.indexOf("/");
+    if (slash >= 0) path = rest.slice(slash + 1);
+  } else {
+    const scp = value.match(/^[^/@\s]+@[^:/\s]+:(.+)$/);
+    path = scp ? scp[1] : value;
+  }
+  if (!path) return null;
+  const segments = path.split("/").filter(Boolean);
+  if (segments.length < 2) return null;
+  const [owner, repo] = segments.slice(-2);
+  if (!/^[A-Za-z0-9_.-]+$/.test(owner) || !/^[A-Za-z0-9_.-]+$/.test(repo)) return null;
+  return `${owner}/${repo}`.toLowerCase();
+}
+
+export function repositorySlugForWorktree(worktreePath) {
+  if (!worktreePath || !existsSync(worktreePath)) return null;
+  return repositorySlugFromRemote(gitOutput(worktreePath, ["remote", "get-url", "origin"]));
+}
+
+function missionRepositorySlugs(record) {
+  return (record.repositories ?? []).map((entry) => {
+    const raw = typeof entry === "string" ? entry : entry?.slug ?? entry?.repository;
+    return typeof raw === "string" ? repositorySlugFromRemote(raw) : null;
+  }).filter(Boolean);
+}
+
+// Validates one mission record against the required shape and scope and
+// returns the mission_binding stamp. Throws on any refusal; callers run
+// it before persist so a refused bind leaves nothing behind.
+export function assertMissionScope(record, { now = Date.now(), repository = null, operation = null } = {}) {
+  if (!record || typeof record !== "object" || Array.isArray(record)) {
+    throw new Error("mission record is missing or corrupt");
+  }
+  for (const field of MISSION_REQUIRED_FIELDS) {
+    if (record[field] === undefined || record[field] === null || record[field] === "") {
+      throw new Error(`mission record is missing required field: ${field}`);
+    }
+  }
+  if (record.v !== MISSION_V) {
+    throw new Error(`unsupported mission v: ${record.v} (expected ${MISSION_V})`);
+  }
+  if (typeof record.mission_id !== "string" || !RUN_ID.test(record.mission_id)) {
+    throw new Error(`mission record has invalid mission_id: ${record.mission_id}`);
+  }
+  const id = record.mission_id;
+  if (!record.issued_by || typeof record.issued_by !== "object" || Array.isArray(record.issued_by)
+    || record.issued_by.role !== "master"
+    || typeof record.issued_by.session !== "string" || !record.issued_by.session.trim()
+    || !Number.isFinite(Date.parse(record.issued_at))) {
+    throw new Error(`mission ${id} issued_by must name the master role with a nonempty session`);
+  }
+  const expiresAt = Date.parse(record.expires_at);
+  if (!Number.isFinite(expiresAt)) {
+    throw new Error(`mission ${id} expires_at is invalid: ${record.expires_at}`);
+  }
+  if (resolveNow(now) >= expiresAt) {
+    throw new Error(`mission ${id} is expired (expires_at ${record.expires_at})`);
+  }
+  if (record.status !== "active") {
+    throw new Error(`mission ${id} status is ${record.status}; only an active mission authorizes a bind`);
+  }
+  if (!Array.isArray(record.repositories) || record.repositories.length === 0) {
+    throw new Error(`mission ${id} repositories must be a non-empty array`);
+  }
+  for (const field of ["permitted_operations", "protected_operations"]) {
+    if (!Array.isArray(record[field]) || record[field].some((op) => !MISSION_OPERATIONS.includes(op))) {
+      throw new Error(`mission ${id} ${field} must list only known operations`);
+    }
+  }
+  if (!Array.isArray(record.required_checks)) {
+    throw new Error(`mission ${id} required_checks must be an array`);
+  }
+  const authorized = missionRepositorySlugs(record);
+  if (!authorized.length) {
+    throw new Error(`mission ${id} repositories entries are unverifiable (expected owner/repo slugs)`);
+  }
+  if (!repository || !authorized.includes(String(repository).toLowerCase())) {
+    throw new Error(repository
+      ? `mission ${id} repository ${repository} is out of scope (not authorized); authorized repositories: ${authorized.join(", ")}`
+      : `mission ${id} bound worktree repository is unverifiable from the origin remote; bind refused`);
+  }
+  if (operation !== null && operation !== undefined) {
+    if (!MISSION_OPERATIONS.includes(operation)) {
+      throw new Error(`mission ${id} unknown operation: ${operation}`);
+    }
+    const protectedOps = new Set([...record.protected_operations, ...MISSION_NEVER_GRANTABLE]);
+    if (protectedOps.has(operation)) {
+      throw new Error(`mission ${id} protected operation ${operation} is refused even when permitted`);
+    }
+    if (!record.permitted_operations.includes(operation)) {
+      throw new Error(`mission ${id} operation ${operation} is not permitted (out of scope)`);
+    }
+  }
+  return { mission_id: id, v: MISSION_V, status: record.status, ...(operation ? { operation } : {}) };
+}
+
+export function loadMissionRecord(dir, missionId) {
+  if (typeof missionId !== "string" || !RUN_ID.test(missionId)) {
+    throw new Error(`invalid mission identifier: ${missionId}`);
+  }
+  const file = join(dir, "missions", `${missionId}.json`);
+  let record;
+  try {
+    record = JSON.parse(readFileSync(file, "utf8"));
+  } catch (err) {
+    throw new Error(`mission ${missionId} record is missing or corrupt at ${file}: ${err.message}`);
+  }
+  if (!record || record.mission_id !== missionId) {
+    throw new Error(`mission ${missionId} record mission_id mismatch in ${file}`);
+  }
+  return record;
+}
+
+function missionIdOf(opts) {
+  return opts.mission_id ?? opts.missionId ?? opts["mission-id"] ?? null;
+}
+
+function missionOperationOf(opts) {
+  return opts.operation ?? opts.mission_operation ?? opts["mission-operation"] ?? null;
+}
+
+// Returns { binding, requiredChecks } for a mission-mode bind, or null for
+// a legacy non-mission bind (byte-for-byte legacy behavior). Mission mode
+// is an explicit --mission-id, a declared operation, or a previous
+// mission_binding on the record being rebound.
+function missionBindingForBind({ opts, dir, prev, record, worktreePath, nowMs }) {
+  const missionId = missionIdOf(opts);
+  const operation = missionOperationOf(opts);
+  const missionMode = Boolean(missionId || operation || opts.mission || prev?.mission_binding);
+  if (!missionMode) return null;
+  if (!missionId) {
+    throw new Error("mission-mode bind requires --mission-id; refusing to bind without an authorized mission");
+  }
+  if (!operation) {
+    throw new Error("mission-mode bind requires --operation; refusing to bind without a requested mission operation");
+  }
+  const mission = loadMissionRecord(dir, missionId);
+  const slugRoot = worktreePath ?? record?.cwd ?? null;
+  const repository = slugRoot ? repositorySlugForWorktree(slugRoot) : null;
+  const binding = assertMissionScope(mission, { now: nowMs, repository, operation });
+  return { binding, requiredChecks: mission.required_checks };
+}
+
+// Mission required_checks join the entry's own list at bind: existing
+// checks keep their order, mission additions follow, duplicates drop.
+function mergeMissionRequiredChecks(existing, missionChecks) {
+  return [...new Set([...(Array.isArray(existing) ? existing : []), ...(Array.isArray(missionChecks) ? missionChecks : [])])];
+}
+
 // B4 (invariant 3): when the bound agent's journal configuration
 // carries the supervisor stamp, pin expectedRole from that stamp at
 // bind so later reports are checked against the bind-time journal,
@@ -1680,6 +1857,16 @@ function enforceAdmission({ prev, opts, candidate, reader, dir, file, terminal, 
   if (claimedRecord && (resolvedEffective || terminal)) {
     assertE3Join({ record: claimedRecord, binding: e3Binding, session: supplied?.session ?? null, task: opts.task });
   }
+  // CAME-02 narrowed recheck: a transition into READY on a mission-bound
+  // entry reloads the mission record and re-runs scope before persist, so
+  // a mission suspended/revoked/expired after bind cannot reach READY.
+  // Refusal throws like every other admission gate (nothing persisted).
+  if (opts.state === "READY" && prev.state !== "READY" && prev.mission_binding?.mission_id) {
+    const mission = loadMissionRecord(dir, prev.mission_binding.mission_id);
+    const worktreePath = stamp?.worktreePath ?? bound?.worktreePath ?? prev.cwd ?? null;
+    const repository = worktreePath ? repositorySlugForWorktree(worktreePath) : null;
+    assertMissionScope(mission, { now: resolveNow(opts.now), repository, operation: prev.mission_binding.operation ?? null });
+  }
   return stamp ?? bound;
 }
 
@@ -1729,6 +1916,14 @@ function bindTaskWithSupervisor(opts, reader) {
       }
       assertTypedPewBudget(existing);
       assertAgentGraph(existing);
+      // CAME-02: a rebind re-runs mission scope (revocation is bind-time
+      // effective) before any persist decision below.
+      const mission = missionBindingForBind({
+        opts, dir, prev, record: existing,
+        worktreePath: prevBound.worktreePath ?? existing.cwd ?? null, nowMs,
+      });
+      const missionBinding = mission?.binding ?? null;
+      const mergedRequiredChecks = mission ? mergeMissionRequiredChecks(prev.required_checks, mission.requiredChecks) : null;
       // Refresh a still-pathless binding from the journal (worktree
       // recorded after the bind) and persist only that change; an
       // unchanged rebind stays a no-persist idempotent return.
@@ -1754,11 +1949,13 @@ function bindTaskWithSupervisor(opts, reader) {
         refreshed = { ...refreshed };
         delete refreshed.rolePinPending;
       }
-      if (JSON.stringify(refreshed) === JSON.stringify(prevBound)) {
+      const missionChanged = Boolean(missionBinding && (JSON.stringify(prev.mission_binding ?? null) !== JSON.stringify(missionBinding)
+        || JSON.stringify(prev.required_checks ?? []) !== JSON.stringify(mergedRequiredChecks)));
+      if (JSON.stringify(refreshed) === JSON.stringify(prevBound) && !missionChanged) {
         entry = prev;
       } else {
         assertWorktreeFreeForTask(dir, opts.task, refreshed, reader);
-        entry = { ...prev, seq: (prev.seq ?? 0) + 1, updated_at: now, pew_binding: refreshed };
+        entry = { ...prev, seq: (prev.seq ?? 0) + 1, updated_at: now, pew_binding: refreshed, ...(missionBinding ? { mission_binding: missionBinding, required_checks: mergedRequiredChecks } : {}) };
         persistEntry(dir, file, entry, { ...entry });
       }
       alreadyBound = true;
@@ -1848,6 +2045,10 @@ function bindTaskWithSupervisor(opts, reader) {
     // Invariant 4 at the supervisor gate: one task owner per PEW run +
     // worktree. The same run on a different worktree (fanout) stays admitted.
     assertWorktreeFreeForTask(dir, opts.task, { branch, worktreePath }, reader);
+    // CAME-02: fail-closed mission gate after the typed-budget gate and
+    // worktree resolution, before anything is stamped or persisted.
+    const mission = missionBindingForBind({ opts, dir, prev, record, worktreePath, nowMs });
+    const missionBinding = mission?.binding ?? null;
     const binding = {
       ...bindingFromRecord(record, { branch, worktreePath, expectedRole, expectedAgentId, rolePinPending, predecessorSession: prevBound ? (normalizeIdentity(prev.identity)?.session ?? null) : null, baseCommit: prevBound?.baseCommit ?? null }),
       owner: opts.owner ?? worktree?.owner ?? null,
@@ -1879,10 +2080,11 @@ function bindTaskWithSupervisor(opts, reader) {
       branch: branch ?? (prevBound ? null : prev.branch ?? null),
       summary: prev.summary ?? opts.summary ?? "",
       checks: [],
-      required_checks: prev.required_checks ?? [],
+      required_checks: mission ? mergeMissionRequiredChecks(prev.required_checks, mission.requiredChecks) : (prev.required_checks ?? []),
       evidence_ref: null,
       evidence_binding: null,
       pew_binding: binding,
+      ...(missionBinding ? { mission_binding: missionBinding } : {}),
       pending_ask: prev.pending_ask ?? null,
       usage: prev.usage ?? null,
       run_budget: prev.run_budget ?? null,
@@ -2179,7 +2381,8 @@ export function parse(argv) {
     else if (key === "required-check" || key === "required-checks") {
       opts.required_checks ??= [];
       opts.required_checks.push(value);
-    } else if (key === "pew-run-id") opts.pew_run_id = value;
+    } else if (key === "mission-id") opts.mission_id = value;
+    else if (key === "pew-run-id") opts.pew_run_id = value;
     else if (key === "override") {
       opts.override = JSON.parse(value);
     } else if (key === "evidence-binding") {
