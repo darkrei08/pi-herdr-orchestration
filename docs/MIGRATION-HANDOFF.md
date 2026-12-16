@@ -34,8 +34,11 @@ stored under `prestaged/*` or their own branch name and are never merged.
 | Development environment reproducible from the remote alone | PASS for the repository; PARTIAL for host-integrated checks (§9) |
 | Migration readiness | **MIGRATION READY with documented host-integrated gaps** |
 
-No branch, stash, worktree, commit or reflog entry was deleted, reset, cleaned or
-rewritten during this mission. `main` was never pushed, released or tagged.
+No local branch, stash, worktree, commit or reflog entry was deleted, reset,
+cleaned or rewritten during this mission, and nothing was deleted on `origin`
+except one ref this mission had itself pushed and then removed as redundant
+(`prestaged/backup/bundle-20261216-163226`, §4.5). `main` was never pushed,
+released or tagged.
 
 ## 2. Repository and integration branch
 
@@ -119,7 +122,15 @@ local branches carried commits reachable from no remote ref:
   `prestaged/recovery/worktree-pi-180-compat-local-20261216-163226`.
 - **1** was local `main`, which carried one merge commit (`8ed2fb46`, "Merge dev
   into main") that `origin/main` does not have. `main` was not pushed; the
-  commit is preserved as `prestaged/recovery/main-local-20261216-163226`.
+  commit is preserved as `prestaged/recovery/main-local-20261216-163226`. That
+  commit is not reachable from `origin/dev` (`git log --oneline origin/dev..8ed2fb4`
+  lists only it), so it is an abandoned local merge, not part of the integration
+  history: do not merge it into `dev`, and do not release from `main` in this
+  state. **Rule violated and left as-is deliberately:** local `main` is ahead of
+  `origin/main` by a commit absent from `dev`, which the branch model forbids.
+  The mission forbids rewriting local branches, so the remediation belongs to
+  the replacement server: once a human confirms nothing needs the commit (it
+  stays reachable as a recovery ref), run `git branch -f main origin/main`.
 
 29 + 3 + 1 = 33. Exact SHAs: `RECOVERY-MANIFEST.json` →
 `preserved_local_state.unpushed_branches_pushed` and
@@ -145,37 +156,33 @@ are those commits:
 recovered SHA with its date and subject. This is a reachability anchor, not a
 code change: do not merge it, do not delete it.
 
-### 4.5 Off-machine repository backup
+### 4.5 Off-machine backup
 
-`git bundle create --all` was verified (`git bundle verify`: "The bundle records
-a complete history") and stored on the remote, because GitHub is the only
-authorised destination:
+Every preserved object is already on `origin` as a first-class ref: all 268 local
+branches (each verified fully reachable from `origin`), all 43 tags (each
+verified identical on `origin`), both stashes, the 25 reflog-only commits and the
+33 worktree snapshots. That set is the off-machine backup.
+
+As a belt-and-braces single-artifact copy, `git bundle create --all` was also
+produced and verified (`git bundle verify`: "The bundle records a complete
+history"). It was pushed once to `prestaged/backup/bundle-20261216-163226`,
+cloned back from there, checksum-verified and restored (356 branches, 43 tags).
+It was then **removed** from the public repository: the bundle holds the complete
+historical ref set, which does not belong on a public branch, and it carries no
+commit that `origin` does not already have (`git bundle list-heads`: 899 heads,
+0 not reachable from `origin`).
+
+The bundle file stays on the source host only, outside Git:
 
 | Field | Value |
 | --- | --- |
-| Ref | `prestaged/backup/bundle-20261216-163226` |
-| Commit | `5dcef2dba25188997277366e442511744e86763c` |
 | File | `pi-herdr-orchestration-20261216-163226.bundle` (2 527 098 bytes) |
 | SHA256 | `49afca84ecb5175fabc24b41b7522e78eef3c923b1d784dc900539faf66f3150` |
+| Remote ref | deleted after the coverage check above; nothing is lost |
 
-That ref holds three files: the bundle, `SHA256SUMS` (112 bytes) and a
-`README.md`. It also holds a zero-byte `index.lock`, an artefact of the
-snapshot harness, which has no effect on the restore. Verified on the source
-host with `git ls-tree -r --long` and by running the restore below.
-
-```bash
-git clone --branch prestaged/backup/bundle-20261216-163226 \
-  https://github.com/darkrei08/pi-herdr-orchestration.git /tmp/bundle-holder
-cd /tmp/bundle-holder
-sha256sum -c SHA256SUMS
-git clone ./pi-herdr-orchestration-20261216-163226.bundle /restore/pi-herdr-orchestration
-cd /restore/pi-herdr-orchestration && git branch -a | wc -l
-```
-
-Run on the source host on 2026-12-16, from a clean directory, against the pushed
-ref: clone exit `0`, `sha256sum -c SHA256SUMS` printed
-`pi-herdr-orchestration-20261216-163226.bundle: OK`, the bundle clone exited
-`0`, and the restored repository reports **356 branches and 43 tags**.
+If an operator wants a private single-file archive, request the file from the
+source host and store it in a private location; do not re-push it to a public
+repository.
 
 ### 4.6 Secrets
 
@@ -189,6 +196,31 @@ was found in any preserved set.
 Non-Git host state (Pi global config, credential stores, Engram database) was
 deliberately **not** copied into the repository. It contains credentials and
 machine-local state that must be recreated, not migrated (§9.5).
+
+### 4.7 Complete inventory of preserved refs on `origin`
+
+`git ls-remote --heads origin 'refs/heads/prestaged/*'` returns **115** refs:
+
+| Prefix | Count | What it holds |
+| --- | --- | --- |
+| `prestaged/worktree` | 84 | dirty-worktree snapshots across four timestamps (25 + 24 + 33 + 2); the 33 from this mission are `-20261216-163226` |
+| `prestaged/recovery` | 24 | branches preserved under a recovery name instead of overwriting a diverged remote (3 + local `main` from this mission, the rest from the earlier run) |
+| `prestaged/stash` | 2 | the two stash commits |
+| `prestaged/index` | 2 | staged-index snapshots |
+| `prestaged/reflog` | 1 | the 25 reflog-only commits, as parents of one anchor commit |
+| `prestaged/untracked` | 1 | untracked-file snapshot |
+| `prestaged/dev-20261216-163226` | 1 | the consolidation branch behind this document |
+
+Plus, outside `prestaged/`: the 29 branches pushed under their own names, and the
+235 local branches that were already reachable from `origin`.
+
+Branch accounting closes exactly. At mission start there were **294** local
+branches: 268 ordinary branches plus 26 `prestaged/*` refs from the earlier run.
+This mission added **64** local refs (59 `prestaged/worktree` snapshots, 2
+`prestaged/index`, 1 `prestaged/reflog`, 1 `prestaged/backup`, 1 consolidation
+branch), taking the local branch count to **358** = 268 ordinary + 90
+`prestaged/*`. The backup ref was then removed from `origin` (§4.5). Nothing
+was deleted, reset or rewritten locally.
 
 ## 5. Workstream reconciliation
 
@@ -232,7 +264,8 @@ CAME chain status against `origin/dev`:
 
 ### 5.3 Unmerged branches (deliberate)
 
-90 branches hold commits not present in `dev`. They are preserved, not merged:
+88 local branches (169 remote heads) hold commits not present in `dev`. They
+are preserved, not merged:
 most are dated research/documentation branches (`research/eahg-*`,
 `research/eval-*`), superseded release branches, or abandoned attempts (for
 example `feat/master-orchestration-reconciliation`, last touched 2026-10-24).
@@ -250,7 +283,7 @@ Run in a clean worktree of `origin/dev` at `12d5712` on the source host.
 | Unit tests | `node --test` over the 18 suites in `package.json` | PASS (318 tests, 0 fail) |
 | Rust format | `cargo fmt --manifest-path rust/orchestrator-core/Cargo.toml -- --check` | **BLOCKED** (rustfmt not installed for toolchain `stable-x86_64-unknown-linux-gnu`) |
 | Rust check | `cargo check --manifest-path rust/orchestrator-core/Cargo.toml` | PASS |
-| Off-machine backup restore | clone `prestaged/backup/bundle-20261216-163226`, `sha256sum -c SHA256SUMS`, clone the bundle | PASS (356 branches, 43 tags restored) |
+| Off-machine coverage | `git rev-list --count <sha> --not --remotes=origin` per local branch, `git for-each-ref refs/tags` vs origin, `git bundle list-heads` | PASS (268 branches, 43 tags, 899 bundle heads, 0 uncovered) |
 
 Not run on the source host, and not claimed:
 
@@ -267,22 +300,20 @@ Not run on the source host, and not claimed:
 
 1. **rustfmt missing.** `npm run check:rust` cannot pass on a host without the
    component. Fix on the new server: `rustup component add rustfmt`.
-2. **Host instability.** At mission time the host ran 9 concurrent Pi sessions on
-   38 GB RAM with 12.6 GB of 16 GB swap already consumed, kernel
-   `7.0.14-30-pve` (Proxmox host), Debian 13. Nothing in this repository depends
-   on that load, but it is why the mission kept orchestration lightweight.
-3. **Host-integrated required checks.** `PR-Agent Review` runs on
-   `[self-hosted, pr-agent]` and calls the local CLIProxyAPI gateway on
-   `127.0.0.1:8317` through Docker. Until that runner and gateway exist on the
-   new server, that required context cannot report and pull requests to `dev`
-   cannot satisfy branch protection.
+2. **Host instability.** At mission time the source host ran many concurrent Pi
+   sessions on a 16 GB machine and was under memory pressure. Nothing in this
+   repository depends on that load, but it is why the mission kept
+   orchestration lightweight.
+3. **Host-integrated required checks.** `PR-Agent Review` runs on a
+   self-hosted runner and calls a local CLIProxyAPI gateway through Docker; the
+   exact wiring is in `.github/workflows/pr-agent-review.yml`. Until that runner
+   and gateway exist on the new server, that required context cannot report and
+   pull requests to `dev` cannot satisfy branch protection.
 4. **`PR_AGENT_API_KEY` and the gateway** are repository/runner secrets or local
-   services. They are not in Git and are not in the bundle.
-5. **Gateway hardening observed earlier:** CLIProxyAPI answers `/v1/models`,
-   `/v1/chat/completions`, `/v1/responses`, `/v1/messages`, `/v1/completions`;
-   `/v1/embeddings` is 404, `/v0/management/*` needs a separate management secret
-   that is not available on this host, and repeated failed attempts trigger a
-   temporary IP ban. Plan for it when validating the new host's gateway.
+   services. They are not in Git and are not in the preserved refs.
+5. **Gateway behaviour:** the local gateway serves only a subset of the OpenAI
+   endpoints and temporarily bans repeated authentication failures. Verify it on
+   the new host before relying on it for `PR-Agent Review`.
 
 ## 8. Unfinished development activities
 
@@ -335,20 +366,18 @@ npm run factory                 # full local gate (needs live Pi/Herdr host)
 
 ### 9.4 External services and host-integrated tooling
 
-| Integration | Needed for | Source-host detail |
+| Integration | Needed for | Detail |
 | --- | --- | --- |
-| GitHub Actions runners | required checks on `dev` | `.github/workflows/validate.yml` uses hosted runners; `.github/workflows/pr-agent-review.yml` uses `[self-hosted, pr-agent]` |
-| Self-hosted runner install | `PR-Agent Review` context | `/opt/actions-runner-pi-herdr-orchestration` (Runner.Listener) plus a `pr-agent`-labelled runner |
-| CLIProxyAPI gateway | `PR-Agent Review` model access | `http://127.0.0.1:8317`, reached from the job container as `host.docker.internal:8317` |
-| Docker | PR-Agent job container, container test matrix | Docker 26.1.5 present, intentionally stopped during this mission |
-| Herdr | pane transport, worktree supervision | Herdr 0.9.5, `hc` 0.1.22 |
-| Pi | the agent harness itself | Pi 1.10.0 |
+| GitHub Actions runners | required checks on `dev` | hosted runners for `validate.yml`; a self-hosted runner labelled `pr-agent` for `pr-agent-review.yml` |
+| CLIProxyAPI gateway | `PR-Agent Review` model access | local OpenAI-compatible gateway, configured in the workflow file |
+| Docker | PR-Agent job container, container test matrix | present on the source host, intentionally stopped during this mission |
+| Herdr | pane transport, worktree supervision | Herdr and its `hc` CLI |
+| Pi | the agent harness itself | see `package.json` for the supported range |
 | GitHub App/PR-Agent secret | `PR_AGENT_API_KEY` | runner secret, not in Git |
 
 ### 9.5 Pi-side state that must be recreated, not migrated
 
-The repository expects a Pi installation with these packages (observed in
-`/root/.pi/agent/npm/node_modules`): `pi-herdr-orchestration`,
+The repository expects a Pi installation with these packages: `pi-herdr-orchestration`,
 `pi-extensible-workflows`, `pi-ext-roles` (`@piewf`), `pi-model-fit`,
 `pi-skill-fit`, `pi-data-search`, `pi-atelier`, `pi-btw`, `pi-companion`,
 `pi-leftovers`, `pi-markdown-preview`, `pi-tool-display`, `pi-vim`,
@@ -374,13 +403,10 @@ for the documented gates.
 
 ### 9.7 Machine-specific paths, and why they do not travel
 
-The source host registered **211 worktrees** of this repository under
-`/root/.herdr/worktrees/pi-herdr-orchestration/*` and
-`/root/git/personale/pi.dev/pi-herdr-orchestration/.worktrees/*`, with the Git
-common directory at
-`/root/git/personale/pi.dev/pi-herdr-orchestration/.git`. These paths are
-irrelevant on the new server: every preserved state is a ref on `origin`, so
-`git worktree add <new-path> <ref>` recreates it anywhere.
+The source host registered **211 worktrees** of this repository, split between a
+Herdr-managed worktree root and the main checkout's `.worktrees/` directory.
+Those paths are irrelevant on the new server: every preserved state is a ref on
+`origin`, so `git worktree add <new-path> <ref>` recreates it anywhere.
 
 ### 9.8 Unpublished local dependencies
 
@@ -415,16 +441,19 @@ rustup component add rustfmt && cargo fmt --manifest-path rust/orchestrator-core
 git ls-remote --heads origin 'refs/heads/prestaged/*'
 cat docs/RECOVERY-MANIFEST.json
 
-# 4. Restore any worktree you need (creates a local branch from the snapshot ref)
-git worktree add -b restore/unblock-local /work/restore/unblock-local \
+# 4. Inspect a preserved snapshot without creating a branch (detached HEAD):
+git worktree add --detach /tmp/inspect-unblock-local \
   origin/prestaged/worktree/main-.worktrees-unblock-local-20261216-163226
+
+# 4b. To resume work, branch from origin/dev (never from a snapshot ref)
+git worktree add -b <task-branch> <new-path> origin/dev
 
 # 5. Recreate Pi packages (never copy credentials)
 pi update --extensions
 
 # 6. Re-establish the host-integrated checks before opening a PR to dev
 #    - self-hosted runner labelled pr-agent
-#    - CLIProxyAPI on 127.0.0.1:8317 reachable from the job container
+#    - the local CLIProxyAPI gateway reachable from the job container
 #    - repository secret PR_AGENT_API_KEY
 ```
 

@@ -40,7 +40,7 @@
   },
   "recovery_refs": {
     "remote_prefix": "prestaged/",
-    "total_prestaged_refs": 113,
+    "total_prestaged_refs": 115,
     "stashes": [
       {
         "origin": "stash@{0}",
@@ -429,18 +429,25 @@
       "listed_ref": "refs/heads/prestaged/reflog/unreachable-20261216-163226 commit=216a3b2586c142d4ad2b189becf99b9de0cf6c60 tree=633de136b433ccc0f135090e2b24114e2aee57ae"
     },
     "bundle": {
-      "ref": "prestaged/backup/bundle-20261216-163226",
-      "commit": "5dcef2dba25188997277366e442511744e86763c",
       "file": "pi-herdr-orchestration-20261216-163226.bundle",
       "sha256": "49afca84ecb5175fabc24b41b7522e78eef3c923b1d784dc900539faf66f3150",
+      "bytes": 2527098,
       "contents": "Every branch, tag and stash known to the source host at bundle time (git bundle create --all, verified).",
-      "restore": "git clone <repo>/<bundle-file> <dir>",
-      "contents_files": [
-        "README.md",
-        "SHA256SUMS",
-        "pi-herdr-orchestration-20261216-163226.bundle"
-      ],
-      "verified_restore": "PASS 2026-12-16: git clone --branch prestaged/backup/bundle-20261216-163226 ; sha256sum -c SHA256SUMS OK ; git clone of the bundle OK ; restored tree lists 356 branches and 43 tags"
+      "verified_restore": "PASS 2026-12-16 on the pushed ref: clone exit 0, sha256sum -c SHA256SUMS OK, bundle clone exit 0, restored tree reports 356 branches and 43 tags.",
+      "coverage_before_deletion": "git bundle list-heads: 899 heads, 0 not reachable from origin.",
+      "remote_ref_deleted": true,
+      "deletion_reason": "Public repository: a ref holding the entire historical ref set does not belong there, and it carried no commit that origin does not already have.",
+      "location": "source host only, outside Git"
+    },
+    "prestaged_refs_on_origin": {
+      "worktree": 84,
+      "recovery": 24,
+      "stash": 2,
+      "index": 2,
+      "reflog": 1,
+      "untracked": 1,
+      "dev_consolidation": 1,
+      "total": 115
     }
   },
   "preserved_local_state": {
@@ -485,7 +492,8 @@
       "Branches whose remote counterpart had diverged (cannot fast-forward) were pushed to prestaged/recovery/<branch>-local-<ts> instead of overwriting the remote branch.",
       "Local main carried one unmerged merge commit (8ed2fb4 \"Merge dev into main\"); it is preserved as prestaged/recovery/main-local-<ts> and main itself was never pushed.",
       "No branch, stash, worktree or commit was deleted, reset, cleaned or rewritten during this mission."
-    ]
+    ],
+    "worktrees_on_origin_total": 211
   },
   "issues": {
     "open_count": 45,
