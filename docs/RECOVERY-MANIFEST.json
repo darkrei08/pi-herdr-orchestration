@@ -424,7 +424,7 @@
     ],
     "reflog": {
       "ref": "prestaged/reflog/unreachable-20261216-163226",
-      "commit": null,
+      "commit": "216a3b2586c142d4ad2b189becf99b9de0cf6c60",
       "recovered_commits": 25,
       "note": "Synthetic octopus commit whose parents are the commits that existed only in the git reflog. Not a code change: a reachability anchor.",
       "listed_ref": "refs/heads/prestaged/reflog/unreachable-20261216-163226 commit=216a3b2586c142d4ad2b189becf99b9de0cf6c60 tree=633de136b433ccc0f135090e2b24114e2aee57ae"
@@ -435,7 +435,13 @@
       "file": "pi-herdr-orchestration-20261216-163226.bundle",
       "sha256": "49afca84ecb5175fabc24b41b7522e78eef3c923b1d784dc900539faf66f3150",
       "contents": "Every branch, tag and stash known to the source host at bundle time (git bundle create --all, verified).",
-      "restore": "git clone <repo>/<bundle-file> <dir>"
+      "restore": "git clone <repo>/<bundle-file> <dir>",
+      "contents_files": [
+        "README.md",
+        "SHA256SUMS",
+        "pi-herdr-orchestration-20261216-163226.bundle"
+      ],
+      "verified_restore": "PASS 2026-12-16: git clone --branch prestaged/backup/bundle-20261216-163226 ; sha256sum -c SHA256SUMS OK ; git clone of the bundle OK ; restored tree lists 356 branches and 43 tags"
     }
   },
   "preserved_local_state": {

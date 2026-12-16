@@ -8,6 +8,13 @@ Read this file top to bottom on the replacement server before running anything.
 Every claim below is a command result recorded on the source host, not an
 intention.
 
+**Scope boundary.** This document is a preservation and migration record. It
+claims no ticket acceptance: nothing in the CAME chain (#395, #396, #397, #400,
+#401, #402, #403, #406) is closed by it, and §6 records every runtime scenario
+as NOT VERIFIED precisely because the evidence does not exist yet. The only
+claims made here are about repository state, preserved refs, and the commands
+listed in §6 that were actually run.
+
 ## 0. Authorization
 
 This mission ran under an explicit operator directive that authorised, once the
@@ -148,11 +155,13 @@ authorised destination:
 | --- | --- |
 | Ref | `prestaged/backup/bundle-20261216-163226` |
 | Commit | `5dcef2dba25188997277366e442511744e86763c` |
-| File | `pi-herdr-orchestration-20261216-163226.bundle` |
+| File | `pi-herdr-orchestration-20261216-163226.bundle` (2 527 098 bytes) |
 | SHA256 | `49afca84ecb5175fabc24b41b7522e78eef3c923b1d784dc900539faf66f3150` |
-| Restore | `git clone --branch prestaged/backup/bundle-20261216-163226 <url> /tmp/bundle-holder`, then clone the bundle |
 
-Restore procedure:
+That ref holds three files: the bundle, `SHA256SUMS` (112 bytes) and a
+`README.md`. It also holds a zero-byte `index.lock`, an artefact of the
+snapshot harness, which has no effect on the restore. Verified on the source
+host with `git ls-tree -r --long` and by running the restore below.
 
 ```bash
 git clone --branch prestaged/backup/bundle-20261216-163226 \
@@ -162,6 +171,11 @@ sha256sum -c SHA256SUMS
 git clone ./pi-herdr-orchestration-20261216-163226.bundle /restore/pi-herdr-orchestration
 cd /restore/pi-herdr-orchestration && git branch -a | wc -l
 ```
+
+Run on the source host on 2026-12-16, from a clean directory, against the pushed
+ref: clone exit `0`, `sha256sum -c SHA256SUMS` printed
+`pi-herdr-orchestration-20261216-163226.bundle: OK`, the bundle clone exited
+`0`, and the restored repository reports **356 branches and 43 tags**.
 
 ### 4.6 Secrets
 
@@ -236,6 +250,7 @@ Run in a clean worktree of `origin/dev` at `12d5712` on the source host.
 | Unit tests | `node --test` over the 18 suites in `package.json` | PASS (318 tests, 0 fail) |
 | Rust format | `cargo fmt --manifest-path rust/orchestrator-core/Cargo.toml -- --check` | **BLOCKED** (rustfmt not installed for toolchain `stable-x86_64-unknown-linux-gnu`) |
 | Rust check | `cargo check --manifest-path rust/orchestrator-core/Cargo.toml` | PASS |
+| Off-machine backup restore | clone `prestaged/backup/bundle-20261216-163226`, `sha256sum -c SHA256SUMS`, clone the bundle | PASS (356 branches, 43 tags restored) |
 
 Not run on the source host, and not claimed:
 
