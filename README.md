@@ -107,8 +107,8 @@ The orchestrator guarantees clean workspace boundaries:
 - **1 Task = 1 Branch = 1 Git Worktree = 1 Dedicated Session/Pane**
 - **Single-Writer Rule:** Exactly one writer modifies a given worktree at any time.
 - **Herdr Terminal Multiplexing:**
-  - A workflow run stays in the caller's current tab: agents are sibling panes in one collapsible pane tree, and nested agents split their parent pane.
-  - The transport runs `herdr pane split <caller-pane> --direction right|down --no-focus`, then `herdr pane run <new-pane>` with a cd-prefixed command. The new pane keeps the caller's tab; use `herdr pane zoom --on|--off` on the focused pane to collapse or expand the tree.
+  - A workflow run is fully inspectable in Herdr: each workflow agent receives a visible workspace/tab and pane, and nested agents remain represented in the workflow tree.
+  - The supported `@piewf/herdr` transport launches the workflow agent session in Herdr and preserves its session/worktree context; use the workflow or Herdr controls to inspect the active agent.
   - PiWorkflow agents are launched with explicit `label`, `skills`, `extensions`, and isolated `worktree` options. One named workflow run owns the panes it launches; a new workspace, tab, or cwd happens only when the user explicitly requests it.
   - Terminal state and processes remain persistent and inspectable even during agent context switches; pane liveness never replaces mailbox or Git evidence.
 
@@ -256,7 +256,7 @@ Pi Herdr Orchestration dynamically bridges and routes between major AI coding ag
 - **Capabilities Used:**
   - Deterministic orchestration: `workflow`, `parallel(...)`, `pipeline(...)`, `withWorktree(...)`, `shell(...)`, and persistent `agent.create(...)` handles.
   - **Explicit child loadouts:** Every routed child receives a named `@piewf/pi-ext-roles` `role`, stable `label`, verified `skills` selectors, `extensions: ["builtin:codemode", "builtin:tool-search", "builtin:mcp"]`, no preset `timeoutMs` or budget, and an isolated `worktree` when it writes. `builtin:codemode` is the stable bridge to MCP tools.
-  - **Pane-tree Herdr transport:** Repository initialization writes trusted `.pi/pi-extensible-workflows/settings.json` with `extensionSettings.herdr.enableFullyInspectableMode: false`. When Pi runs inside Herdr and `@piewf/herdr` is loaded, workflow agents split sibling panes in the caller's current tab; nested agents split their parent pane. A new workspace, tab, or cwd is created only on explicit request, while each write-capable agent keeps its isolated worktree.
+  - **Pane-tree Herdr transport:** Repository initialization writes trusted `.pi/pi-extensible-workflows/settings.json` with `extensionSettings.herdr.enableFullyInspectableMode: true`. When Pi runs inside Herdr and `@piewf/herdr` is loaded, each workflow agent gets a fully inspectable Herdr workspace and pane; nested agents remain visible through the workflow tree. A new workspace, tab, or cwd is created only by this supported transport, while each write-capable agent keeps its isolated worktree.
   - **Aggregated Telemetry (#318):** Automatic calculation of elapsed execution time and total token usage per phase and function, including nested child agents.
   - **Effort-Aware Model Resolution (#314):** Native parsing and propagation of namespaced and colon-bearing model strings (`cliproxyapi/claude-opus-5-5:high`, `cliproxyapi/gemini-3.8-flash-high`).
   - **Reliable Lock Ownership:** Records the owner PID and reclaims stale locks only when the recorded process is no longer alive, avoiding deletion of active locks.
@@ -431,7 +431,7 @@ node scripts/init-repo.mjs --dir /path/to/my-repo --apply --codegraph --sqz
 This command automatically configures:
 - **Git Baseline:** Ensures repository initialization on `main` and creates `.worktrees/`.
 - **Gitignore Rules:** Appends `.worktrees/`, `.codegraph/`, and `.atl/` to `.gitignore`.
-- **PiWorkflow + Herdr transport:** Writes trusted `.pi/pi-extensible-workflows/settings.json` with `extensionSettings.herdr.enableFullyInspectableMode: false`, preserving existing workflow settings so default runs use sibling panes in the caller's current tab.
+- **PiWorkflow + Herdr transport:** Writes trusted `.pi/pi-extensible-workflows/settings.json` with `extensionSettings.herdr.enableFullyInspectableMode: true`, preserving existing workflow settings while enabling fully inspectable workflow panes.
 - **Engram Memory Identity:** Generates `.git/engram-project-identity.json` for isolated, persistent repository memory.
 - **Guardian Angel (GGA):** Creates `.gga` quality-gate configuration and baseline `AGENTS.md` guidelines.
 - **Semantic Code Navigation:** Deploys Serena project configuration for LSP symbol analysis.

@@ -180,6 +180,7 @@ checks.push(record("pi-codex-context", codexContext ? "installed" : "missing", {
 
 for (const [id, requiredFor] of [
   ["pi-extensible-workflows", ["workflow orchestration"]],
+  ["@piewf/herdr", ["visible workflow panes"]],
   ["@piewf/pi-ext-roles", ["role-based workflow dispatch"]],
   ["gentle-pi", ["Gentle AI integration"]],
   ["gentle-engram", ["durable project memory"]],
@@ -187,9 +188,11 @@ for (const [id, requiredFor] of [
   ["@adamjen/pi-vcc", ["optional Pi compaction"]],
 ]) {
   const found = findPackage(id);
-  checks.push(record(id, found ? "installed" : "missing", {
+  const alternateVcc = id === "@adamjen/pi-vcc" && findPackage("@sting8k/pi-vcc");
+  checks.push(record(id, found ? "installed" : alternateVcc ? "not_applicable" : "missing", {
     path: found?.path ?? null,
     version: found?.version ?? null,
+    alternative: alternateVcc ? "@sting8k/pi-vcc" : null,
     required_for: requiredFor,
   }));
 }
@@ -215,6 +218,24 @@ checks.push(record("pi-compaction-owner", compaction.status, {
   detected_pi_vcc: Boolean(vccPackage),
   vcc_override: vccConfig?.overrideDefaultCompaction ?? null,
   required_for: ["single compaction owner"],
+}));
+
+const projectWorkflowSettings = readJson(join(process.cwd(), ".pi", "pi-extensible-workflows", "settings.json"));
+const herdrPackage = findPackage("@piewf/herdr");
+const herdrTransportReady = Boolean(
+  herdrPackage &&
+  commandVersion("herdr") &&
+  process.env.HERDR_ENV === "1" &&
+  process.env.HERDR_SOCKET_PATH &&
+  projectWorkflowSettings?.extensionSettings?.herdr?.enableFullyInspectableMode === true
+);
+checks.push(record("herdr-workflow-transport", herdrTransportReady ? "installed" : "blocked", {
+  package_path: herdrPackage?.path ?? null,
+  package_version: herdrPackage?.version ?? null,
+  herdr_env: process.env.HERDR_ENV === "1",
+  socket: Boolean(process.env.HERDR_SOCKET_PATH),
+  fully_inspectable: projectWorkflowSettings?.extensionSettings?.herdr?.enableFullyInspectableMode === true,
+  required_for: ["visible workflow panes"],
 }));
 
 const agentRoots = {

@@ -1,7 +1,24 @@
 const MAGIC_SELECTOR = /[*?[\]]/;
 
-function modelCapability(model) {
-  return model.split(":", 1)[0];
+function modelAliasTarget(model, aliases) {
+  if (aliases instanceof Map) return aliases.get(model) ?? model;
+  if (aliases && typeof aliases === "object" && typeof aliases[model] === "string") return aliases[model];
+  return model;
+}
+
+function modelNames(models) {
+  if (models instanceof Map || models instanceof Set) return [...models.keys()];
+  if (Array.isArray(models)) return models;
+  return [];
+}
+
+export function modelCapability(model, { aliases = {}, knownModels = [], availableModels = [] } = {}) {
+  const requested = String(model).split(":", 1)[0];
+  const resolved = String(modelAliasTarget(requested, aliases)).split(":", 1)[0];
+  if (resolved.includes("/")) return resolved;
+  const names = modelNames(knownModels).concat(modelNames(availableModels));
+  const matches = [...new Set(names.filter((name) => name === resolved || name.endsWith(`/${resolved}`)))];
+  return matches.length === 1 ? matches[0].split(":", 1)[0] : resolved;
 }
 
 function concreteSelectors(selectors) {
@@ -33,7 +50,11 @@ export function inspectLiveAgentCapabilities({ configuration, context, roleHookA
   const configuredModel = typeof configuration.model === "string"
     ? configuration.model
     : `${context.defaults.model.provider}/${context.defaults.model.model}`;
-  const model = modelCapability(configuredModel);
+  const model = modelCapability(configuredModel, {
+    aliases: context.defaults.modelAliases,
+    knownModels: context.knownModels,
+    availableModels: context.availableModels,
+  });
   const modelStatus = context.availableModels.has(model) ? "available" : "unavailable";
   if (modelStatus === "unavailable") missing.push({ kind: "model", name: model });
 

@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const args = process.argv.slice(2);
 const apply = args.includes("--apply");
@@ -19,6 +20,7 @@ const targetDir = resolve(dirIndex !== -1 && args[dirIndex + 1] ? args[dirIndex 
 let nameIndex = args.indexOf("--name");
 if (nameIndex === -1) nameIndex = args.indexOf("-n");
 const projectName = nameIndex !== -1 && args[nameIndex + 1] ? args[nameIndex + 1] : basename(targetDir);
+const reviewerProfilePath = fileURLToPath(new URL("../reviewer-profile.gga", import.meta.url));
 
 if (help) {
   console.log(`Usage: node init-repository.mjs [options]
@@ -144,14 +146,14 @@ if (workflowSettingsValid) {
     ...workflowSettings,
     extensionSettings: {
       ...extensionSettings,
-      herdr: { ...herdrSettings, enableFullyInspectableMode: false },
+      herdr: { ...herdrSettings, enableFullyInspectableMode: true },
     },
   };
   const serializedSettings = `${JSON.stringify(configuredSettings, null, 2)}\n`;
-  if (herdrSettings.enableFullyInspectableMode === false) {
-    status("pi-workflow-herdr", "configured", "current-tab sibling-pane Herdr workflow transport enabled");
+  if (herdrSettings.enableFullyInspectableMode === true) {
+    status("pi-workflow-herdr", "configured", "fully inspectable Herdr workflow transport enabled");
   } else {
-    status("pi-workflow-herdr", "pending", "enable current-tab sibling-pane workflow transport");
+    status("pi-workflow-herdr", "pending", "enable fully inspectable Herdr workflow transport");
     if (apply) {
       mkdirSync(workflowSettingsDir, { recursive: true });
       writeFileSync(workflowSettingsPath, serializedSettings, "utf8");
@@ -219,14 +221,7 @@ if (existsSync(ggaPath)) {
   status("gga", "configured", ".gga configuration exists");
 } else {
   status("gga", "pending", "create repository .gga configuration");
-  const ggaConfig = `# Gentleman Guardian Angel Configuration
-PROVIDER="claude"
-FILE_PATTERNS="*.ts,*.tsx,*.js,*.mjs,*.py,*.go,*.rs,*.md"
-EXCLUDE_PATTERNS="*.test.*,*.spec.*,*.d.ts,node_modules/*,.worktrees/*"
-RULES_FILE="AGENTS.md"
-STRICT_MODE="true"
-TIMEOUT="300"
-`;
+  const ggaConfig = readFileSync(reviewerProfilePath, "utf8");
   if (apply) {
     writeFileSync(ggaPath, ggaConfig, "utf8");
     console.log(`WROTE ${ggaPath}`);

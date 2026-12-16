@@ -1,0 +1,5 @@
+- [x] T1 | S1-S4,S10-S12 | Analyze local Pi, orchestrator, PiWorkflow, and session boundaries | commit: pending (uncommitted isolated worktree)
+- [x] T2 | S5-S7 | Add deterministic local capability and HA diagnostics without provider calls | commit: pending (uncommitted isolated worktree)
+- [x] T3 | S8-S9 | Align documentation and regression tests with the diagnostics contract | commit: pending (uncommitted isolated worktree)
+- [x] T4 | S5,S9 | Run Fast Anything checks and full local verification; Rust only if source evidence requires it | commit: pending (uncommitted isolated worktree)
+- [x] T5 | S6-S12 | Rescan local worktrees and report residual blockers | commit: pending (uncommitted isolated worktree)

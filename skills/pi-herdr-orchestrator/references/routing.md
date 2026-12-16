@@ -19,7 +19,7 @@ agent(taskPrompt, {
 - `role` selects a named `@piewf/pi-ext-roles` role; `skills` selects skill names; `extensions` selects Pi extensions; `label` becomes the human-facing Herdr agent and pane label; `worktree` gives a writing agent an isolated Git worktree. Use only selectors confirmed by the live capability report and the current Pi settings.
 - `builtin:codemode` is the stable bridge to MCP tools. `builtin:tool-search` and `builtin:mcp` are required alongside it for every workflow-owned role session, even when the role file's own selectors are narrower. Omit `timeoutMs` entirely; in Vekexasia's runner omitted or null means no timer is armed. Launch the named workflow with `foreground: true` and no budget; a foreground run can detach and deliver later.
 - Default child loadout is `skills: ["pi-herdr-orchestrator", "engineering-excellence"]` plus one installed task skill (`tdd`, `code-review`, `diagnosing-bugs`, `pr`, `container-test-matrix`, `work-unit-commits`, `chained-pr`, `judgment-day`, `gentle-ai-branch-pr`). `issue-ops` is root-only. Matt `wayfinder`, `to-spec`, `to-tickets`, `handoff`, `retro`, `grilling` and `grill-with-docs` are master-session only; most carry `disable-model-invocation: true`, so a child must be told to run `/skill:<name>` if it genuinely needs one.
-- Use `parallel("<operation>", { ... })` for independent agents and `pipeline("<operation>", items, stages)` for repeated ordered stages. The object insertion order is the intended launch order; default Herdr transport creates sibling panes in the caller's current tab, with nested agents splitting their parent pane. Labels remain semantic presentation only, and a new workspace, tab, or cwd requires an explicit user request.
+- Use `parallel("<operation>", { ... })` for independent agents and `pipeline("<operation>", items, stages)` for repeated ordered stages. The object insertion order is the intended launch order; with fully inspectable Herdr transport enabled, each workflow agent gets a visible Herdr workspace/tab and pane. Labels remain semantic presentation only, and worktree or cwd changes remain explicit.
 - Native `subagents_run` is forbidden for orchestration. A host without PiWorkflow uses the documented direct fallback only when PiWorkflow is genuinely unavailable; do not silently downgrade an available workflow runtime.
 - The common Engineering Excellence loadout is `skills: ["engineering-excellence"]`; add `tdd`, `code-review`, `testing`, `security`, `ci`, or `platform-testing` only when the capability report confirms those skill files exist and the task needs them. Add `gentle-ai`, `work-unit-commits`, or `judgment-day` only for their applicable lifecycle responsibilities.
 - A missing requested skill or extension is a routing failure. Record `BLOCKED` with the missing selector and do not silently launch a child with a weaker contract. A host without PiWorkflow or Herdr uses the documented direct-session fallback and reports `NOT APPLICABLE` for pane transport.
@@ -60,25 +60,25 @@ agent(taskPrompt, {
 
 These are examples, not a mandatory pipeline.
 
-## Canonical PiWorkflow role-to-model matrix
+## PiWorkflow role-to-HA matrix
 
-When configuring or routing Pi workflow roles (`pi-ext-roles`) with CLIProxyAPI and High Availability (HA CLI) groups, use this canonical matrix:
+Model IDs and provider prefixes belong to the local Pi and HA configuration; they are not portable repository constants. Route roles to a named HA group, then resolve the first usable model from the live local inventory:
 
-| Role | Primary Model (CLIProxyAPI / Native) | Effort | HA Failover Group | Failover Models | Responsibility |
-|---|---|---|---|---|---|
-| `developer` | `cliproxyapi/claude-sonnet-5-5` | `medium` | `development` / `fast` | `gemini-3.8-flash-high:high`, `gemini-4-argon:medium`, `gpt-6-luna:high` | Focused surgical edits, test-driven fixes |
-| `reviewer` | `cliproxyapi/claude-opus-5-5` | `high` | `reviewer` | `gemini-4-argon:high`, `gemini-3.8-flash-high:high`, `gpt-6-luna:high` | Code review gates, defect detection |
-| `oracle` | `cliproxyapi/claude-opus-5-5` | `high` | `reviewer` | `gemini-4-argon:high`, `gemini-pro-agent:high`, `gpt-6-luna:high` | Second-opinion architectural challenge |
-| `architect` | `cliproxyapi/claude-opus-5-5` | `high` | `reviewer` | `gemini-4-argon:high`, `gemini-pro-agent:high`, `gpt-6-luna:high` | Component boundaries, domain models |
-| `security` | `cliproxyapi/claude-opus-5-5` | `high` | `reviewer` | `gemini-4-argon:high`, `gemini-pro-agent:high`, `gpt-6-luna:high` | Trust boundaries, vulnerability audit |
-| `tests-expert` | `cliproxyapi/gpt-6-luna` | `high` | `testing` | `gemini-3.8-flash-high:high`, `gemini-4-argon:high` | Test authoring, edge-case analysis |
-| `researcher` | `cliproxyapi/gpt-6-luna` | `xhigh` | `research` | `gemini-pro-agent:high`, `gemini-4-argon:high` | Web & codebase deep investigation |
-| `scout` | `opencode-go/cat-jam-free` | `medium` | `scout` | `gemini-3.8-flash-high:medium`, `go/cat-jam-free:medium` | Fast repo mapping, 1M context |
-| `summarizer` | `cliproxyapi/claude-haiku-5-5` | `low` | `summary` | `gemini-3.5-flash-lite:low`, `cat-jam-free:low` | Text summarization without tools |
-| `qa`, `release`, `sre` | `cliproxyapi/claude-sonnet-5-5` | `medium` | `development` | `gemini-3.8-flash-high:medium` | Coverage, release, ops verification |
-| **GGA** | `cliproxyapi/claude-opus-5-5` | `high` | `reviewer` | `gemini-3.8-flash-high:high`, `gemini-4-argon:high` | Pre-commit quality gate |
+| Role | Effort | HA group | Responsibility |
+|---|---|---|---|
+| `developer` | `medium` | `development` | Focused surgical edits, test-driven fixes |
+| `reviewer` | `high` | `reviewer` | Code review gates, defect detection |
+| `oracle` | `high` | `reviewer` | Second-opinion architectural challenge |
+| `architect` | `high` | `reviewer` | Component boundaries, domain models |
+| `security` | `high` | `reviewer` | Trust boundaries, vulnerability audit |
+| `tests-expert` | `high` | `testing` | Test authoring, edge-case analysis |
+| `researcher` | `xhigh` | `research` | Web and codebase deep investigation |
+| `scout` | `medium` | `scout` | Fast repository mapping |
+| `summarizer` | `low` | `summary` | Text summarization |
+| `qa`, `release`, `sre` | `medium` | `development` | Coverage, release, operations verification |
+| **GGA** | `high` | `reviewer` | Pre-commit quality gate |
 
-Use `pi-ha status` and `pi-ha group <name> <models...>` to verify and switch active failover groups.
+Run `npm run check:ha` to validate the local groups and deterministically simulate one quota failure followed by selection of the next route. It never contacts a provider, so the provider inference check remains explicitly `NOT RUN`. Use `pi-ha status` and `pi-ha group <name> <models...>` to inspect or change local groups.
 
 ## Conflict rules
 

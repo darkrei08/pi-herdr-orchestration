@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { resolveCompactionOwner } from "./compaction-owner.mjs";
 
 const home = homedir();
 const wizardRoot = resolve(process.env.WIZARD_AI_DIR || join(home, ".wizard-ai"));
@@ -129,10 +130,10 @@ function detect() {
   const vccPackage = packagePath("@sting8k/pi-vcc") || packagePath("@adamjen/pi-vcc");
   const codexConfigured = sources.some((source) => source.includes("pi-codex-context"));
   const vccConfigured = sources.some((source) => source.includes("pi-vcc"));
-  const compactionOwner = codexConfigured || (!vccConfigured && codexPackage)
-    ? "pi-codex-context"
-    : "pi-core";
-  const compactionConflict = vccConfigured;
+  const compaction = resolveCompactionOwner({
+    configuredVcc: vccConfigured,
+    configuredCodexContext: codexConfigured,
+  });
   const wizardConfig = join(wizardRoot, ".wizard-ai.json");
   const contextPath = join(wizardRoot, "scripts", "wz-ai-context.js");
   const contextFormatsPath = join(wizardRoot, "scripts", "wz-ai-context-formats.js");
@@ -160,8 +161,8 @@ function detect() {
     gentleOwner,
     gga: commandSucceeds("gga", ["version"]),
     herdr: commandAvailable("herdr"),
-    compactionOwner: compactionConflict ? "conflict" : compactionOwner,
-    compactionConflict,
+    compactionOwner: compaction.owner,
+    compactionConflict: compaction.status === "incompatible",
     codexPackage,
     vccPackage,
     wizard: wizardInstalled,
@@ -298,7 +299,7 @@ if (state.compactionConflict) {
   status("pi-compaction-owner", "incompatible", "Pi VCC is configured alongside Vekexasia's pi-codex-context ownership");
   fail("pi-compaction-owner", "remove the configured Pi VCC owner before applying");
   console.log("Result: blocked by conflicting compaction owners");
-  process.exitCode = apply ? 1 : 0;
+  process.exitCode = 1;
   process.exit();
 }
 status("pi-compaction-owner", "installed", `${state.compactionOwner} owns compaction`);

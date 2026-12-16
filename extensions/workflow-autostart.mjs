@@ -24,11 +24,13 @@ export const resolveRegistryUrl = async (options = {}) => registryCandidates(opt
 export default async function registerWorkflowAutostart(pi, options = {}) {
   pi.on("before_agent_start", (event) => event.messageType !== "user" || event.systemPrompt?.includes(MARKER) ? undefined : { systemPrompt: withDirective(event.systemPrompt ?? "") });
   const warn = options.warn ?? ((message) => process.emitWarning(`[HERDR_AUTOSTART] ${message}`));
-  const candidates = options.candidateUrls ?? registryCandidates({ warn, ...options });
+  const candidateWarnings = [];
+  const candidates = options.candidateUrls ?? registryCandidates({ ...options, warn: (message) => candidateWarnings.push(message) });
   const importModule = options.importModule ?? ((url) => import(url));
   let registry;
-  for (const candidate of candidates) try { registry = await importModule(candidate); break; } catch (error) { warn(`registry import failed for ${candidate}: ${error.message}`); }
+  for (const candidate of candidates) try { registry = await importModule(candidate); break; } catch (error) { candidateWarnings.push(`registry import failed for ${candidate}: ${error.message}`); }
   if (!registry) {
+    for (const message of candidateWarnings) warn(message);
     warn("registry unavailable; auto-start hooks were not registered");
     return;
   }
