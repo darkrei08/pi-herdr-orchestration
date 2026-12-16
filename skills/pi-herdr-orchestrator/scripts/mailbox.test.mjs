@@ -61,7 +61,8 @@ const candidateReview = (task, candidate, version = "2.10.1") => {
     file_hashes[path] = createHash("sha256").update(file).digest("hex");
   }
   const rules = spawnSync("git", ["show", `${candidate}:AGENTS.md`], { encoding: null }).stdout;
-  const gga = readFileSync(".gga");
+  const ggaResult = spawnSync("git", ["show", `${candidate}:.gga`], { encoding: null });
+  const gga = ggaResult.status === 0 ? ggaResult.stdout : Buffer.alloc(0);
   const config_digest = createHash("sha256")
     .update("AGENTS.md\\0").update(rules)
     .update(".gga\\0").update(gga)

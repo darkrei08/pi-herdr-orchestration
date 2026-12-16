@@ -7,8 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-11-18
+
+### Added
+- **Persisted Graph Supervisor:** Added a versioned orchestration DAG with deterministic planning, bounded transitions, restart recovery, budget enforcement, zero-model-cost waits, human pause/resume, and best-effort Herdr projection.
+- **Capability and Workflow Contracts:** Added live capability preflight, PiWorkflow role routing, development-flow references, source reliability tracking, and graph schema documentation.
+
 ### Changed
 - **Herdr Workflow Topology:** Documented the default current-tab sibling-pane tree, nested pane ownership, focused-pane zoom control, and explicit-only workspace, tab, or cwd changes; isolated writer worktrees remain unchanged.
+- **Mailbox and State Protocols:** Extended mailbox evidence, lifecycle, lock, dispatch, and state handling to support persisted orchestration and recovery.
 
 ## [1.2.6] - 2026-10-21
 

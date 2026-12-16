@@ -1,0 +1,4 @@
+T1 | S1-S2 | Create the full integration candidate from origin/main and preserve unrelated worktree edits | route: inline | commit: pending
+T2 | S3 | Run repository tests, strict checks, source checks, pack checks, and release review | route: inline | commit: pending
+T3 | S4 | Merge the approved candidate, create the matching tag, and verify GitHub/npm publication | route: inline | commit: pending
+T4 | S5 | Install the released package locally and verify the installed package | route: inline | commit: pending
