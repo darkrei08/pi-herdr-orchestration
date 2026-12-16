@@ -1,0 +1,21 @@
+# Gentleman Guardian Angel - committed project override.
+# Sourced by gga after the global ~/.config/gga/config, so these values win.
+# Local machine overrides belong in .gga.local, which stays ignored.
+
+# File patterns to review (comma-separated globs).
+FILE_PATTERNS="*.ts,*.tsx,*.js,*.jsx,*.mjs,*.md,*.py,*.go"
+
+# Patterns excluded from review.
+EXCLUDE_PATTERNS="*.test.ts,*.test.tsx,*.spec.ts,*.spec.tsx,*.test.js,*.test.jsx,*.test.mjs,*.spec.mjs,*.spec.js,*.spec.jsx,*.d.ts,dist/*,build/*,node_modules/*,.worktrees/*,*.log,*.jsonl"
+
+# Review rules file.
+RULES_FILE="AGENTS.md"
+
+# Fail on ambiguous AI responses instead of warning.
+STRICT_MODE="true"
+
+# Review timeout in seconds.
+TIMEOUT="900"
+
+# PROVIDER is intentionally not set here: the review provider is machine-local
+# and belongs in ~/.config/gga/config or in .gga.local.
