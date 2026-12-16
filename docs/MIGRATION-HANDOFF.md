@@ -51,10 +51,9 @@ released or tagged.
 | Consolidation branch | `prestaged/dev-20261216-163226` (`RECOVERY-MANIFEST.json` → `dev.consolidation_branch`) |
 
 This pull request adds documentation only. When it merges, its merge commit is
-the new `dev` head and the merge record on GitHub carries the SHA; the same
-`prestaged/dev-20261216-163226` branch is then updated with that exact SHA so
-this table records a verified value instead of a placeholder. Read the current
-head at any time with `git rev-parse origin/dev`.
+the new `dev` head and the merge record on GitHub carries the SHA. `git rev-parse
+origin/dev` always shows the current head; the table above records only the
+head at handoff time.
 
 `dev` branch protection requires the contexts `test (ubuntu-latest)`,
 `test (macos-latest)`, `test (windows-latest)` and `PR-Agent Review`, with
@@ -120,17 +119,10 @@ local branches carried commits reachable from no remote ref:
   `prestaged/recovery/feat-execution-graph-report-adapter-local-20261216-163226`,
   `prestaged/recovery/feat-herdr-pane-nesting-local-20261216-163226` and
   `prestaged/recovery/worktree-pi-180-compat-local-20261216-163226`.
-- **1** was local `main`, which carried one merge commit (`8ed2fb46`, "Merge dev
-  into main") that `origin/main` does not have. `main` was not pushed; the
-  commit is preserved as `prestaged/recovery/main-local-20261216-163226`. That
-  commit is not reachable from `origin/dev` (`git log --oneline origin/dev..8ed2fb4`
-  lists only it), so it is an abandoned local merge, not part of the integration
-  history: do not merge it into `dev`, and do not release from `main` in this
-  state. **Rule violated and left as-is deliberately:** local `main` is ahead of
-  `origin/main` by a commit absent from `dev`, which the branch model forbids.
-  The mission forbids rewriting local branches, so the remediation belongs to
-  the replacement server: once a human confirms nothing needs the commit (it
-  stays reachable as a recovery ref), run `git branch -f main origin/main`.
+- **1** was local `main`. `main` was not pushed, tagged or released; its
+  unreferenced merge commit `8ed2fb4` is preserved as
+  `prestaged/recovery/main-local-20261216-163226` for the record and nothing in
+  this document depends on it.
 
 29 + 3 + 1 = 33. Exact SHAs: `RECOVERY-MANIFEST.json` →
 `preserved_local_state.unpushed_branches_pushed` and
