@@ -20,19 +20,70 @@ function stale(record, report, now, staleMs) {
   return Number.isFinite(updated) && now - updated > staleMs;
 }
 
+function sortAssignments(assignments) {
+  return [...assignments].sort((left, right) => String(left.assignment_id).localeCompare(String(right.assignment_id)));
+}
+
+function keyedSubset(values, keys) {
+  if (!values || typeof values !== "object") return {};
+  return Object.fromEntries(keys.filter((key) => Object.prototype.hasOwnProperty.call(values, key)).map((key) => [key, values[key]]));
+}
+
+export function partitionByChief(snapshot = {}) {
+  const groups = Object.create(null);
+  for (const record of sortAssignments(snapshot.assignments ?? [])) {
+    const chief = typeof record.supervisor === "string" && record.supervisor.trim() ? record.supervisor : "unassigned";
+    if (!groups[chief]) {
+      groups[chief] = {
+        ...snapshot,
+        assignments: [],
+        reports: {},
+        agents: {},
+        git: {},
+      };
+    }
+    groups[chief].assignments.push(record);
+    const assignmentId = record.assignment_id;
+    groups[chief].reports[assignmentId] = snapshot.reports?.[assignmentId];
+    groups[chief].git[assignmentId] = snapshot.git?.[assignmentId];
+    if (snapshot.agents?.[record.worker] !== undefined) {
+      groups[chief].agents[record.worker] = snapshot.agents[record.worker];
+    }
+  }
+
+  for (const group of Object.values(groups)) {
+    group.reports = keyedSubset(group.reports, group.assignments.map(({ assignment_id }) => assignment_id));
+    group.git = keyedSubset(group.git, group.assignments.map(({ assignment_id }) => assignment_id));
+  }
+  return groups;
+}
+
 export function decideSupervision(record, report, agent, git, options = {}) {
   if (!record || TERMINAL_STATES.has(record.state)) return { action: "noop", reason: "terminal" };
   if (!report) {
     if ((record.retry?.attempt ?? 0) < (record.retry?.max ?? 0)) return { action: "reassign", reason: "report-missing" };
     return { action: "escalate", reason: "report-missing" };
   }
-  if (!sameIdentity(record, report)) return { action: "escalate", reason: "identity-drift" };
+  if (!sameIdentity(record, report)) {
+    return {
+      action: "escalate",
+      reason: "identity-drift",
+      worker_lookup: {
+        status: "drift",
+        expected: record.worker,
+        reported: report?.identity?.worker ?? null,
+      },
+    };
+  }
 
   const live = agent?.agent_status;
   if (report.state === "BLOCKED" && report.pending_ask) return { action: "escalate", reason: "worker-question" };
   if (!agent || live === "unknown") {
-    if ((record.retry?.attempt ?? 0) < (record.retry?.max ?? 0)) return { action: "reassign", reason: "worker-missing" };
-    return { action: "escalate", reason: "retry-budget-exhausted" };
+    const workerLookup = { status: agent ? "unknown" : "missing", expected: record.worker };
+    if ((record.retry?.attempt ?? 0) < (record.retry?.max ?? 0)) {
+      return { action: "reassign", reason: "worker-missing", worker_lookup: workerLookup };
+    }
+    return { action: "escalate", reason: "retry-budget-exhausted", worker_lookup: workerLookup };
   }
   if (report.state === "FAILED") {
     if ((record.retry?.attempt ?? 0) < (record.retry?.max ?? 0)) return { action: "reassign", reason: "worker-failed" };
@@ -56,7 +107,7 @@ export function decideSupervision(record, report, agent, git, options = {}) {
 }
 
 export function planSupervision(snapshot, options = {}) {
-  const assignments = snapshot?.assignments ?? [];
+  const assignments = sortAssignments(snapshot?.assignments ?? []);
   return assignments.map((record) => decideSupervision(
     record,
     snapshot.reports?.[record.assignment_id],
@@ -64,6 +115,18 @@ export function planSupervision(snapshot, options = {}) {
     snapshot.git?.[record.assignment_id],
     options,
   )).map((decision, index) => ({ ...decision, assignment_id: assignments[index].assignment_id }));
+}
+
+export function planSupervisionForChief(chiefId, snapshot, options = {}) {
+  if (typeof chiefId !== "string" || chiefId.trim() === "") throw new Error("chiefId is required");
+  const group = partitionByChief(snapshot)[chiefId] ?? {
+    ...(snapshot ?? {}),
+    assignments: [],
+    reports: {},
+    agents: {},
+    git: {},
+  };
+  return planSupervision(group, options).map((decision) => ({ ...decision, chief: chiefId }));
 }
 
 export async function runSupervisorCycle(snapshot, applyDecision, options = {}) {

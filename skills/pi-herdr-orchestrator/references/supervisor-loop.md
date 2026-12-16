@@ -33,6 +33,16 @@ A worker may acknowledge and report only as the exact assigned worker. A parent 
 
 The planner fails closed for identity drift, missing agents, stale reports after bounded nudges, failed checks, dirty or mismatched Git evidence, and blocked worker questions. It never answers a worker question automatically and never closes work without a parent receipt.
 
+## Chief-scoped report routing
+
+The root Master may pass a complete snapshot to `planSupervisionForChief(chiefId, snapshot)`. The planner partitions assignments by the durable `record.supervisor` field, filters reports, Git evidence, and exact worker identities to that Chief's assignments, and returns a deterministic assignment-id order. A Chief cannot receive or act on another Chief's directive through this planner. `orch_supervise` keeps the legacy whole-snapshot array when `chief` is omitted and returns the scoped plan when it is provided.
+
+Missing or drifting worker identity produces a `worker_lookup` object in the decision. This is diagnostic evidence for the Master; reassignment still requires the parent authority and the bounded retry budget.
+
+## Session and tab identity
+
+`orch_identity` derives the stable workflow label for `[MASTER]`, `[CHIEF/<DEPARTMENT>]`, or `[TASK] <worker>` and returns the options that PiWorkflow should pass to its agent call. The exact agent name is the authority anchor. Tab labels, pane IDs, terminal titles, and liveness are presentation or transport evidence only. The extension reports label drift but never renames a live Herdr session or uses a label as a worker fallback; the native workflow/Herdr transport owns those mutations.
+
 ## Native Pi controls
 
 The extension exposes:
@@ -44,6 +54,7 @@ The extension exposes:
 - `orch_directive_reassign`
 - `orch_directive_receipt`
 - `orch_supervise`
+- `orch_identity`
 
 `orch_supervise` returns a plan only. Workflow code or the Master applies decisions through the directive tools after reconciling the evidence.
 
