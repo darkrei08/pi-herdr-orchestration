@@ -118,6 +118,18 @@
       "notes": "SKIP: site listings are not a committed, auditable SKILL.md collection and therefore cannot pass the local format and provenance gates."
     },
     {
+      "id": "trendshift",
+      "kind": "site",
+      "url": "https://trendshift.io/",
+      "paths": [],
+      "look_for": "rising open-source tooling and repositories as discovery evidence only; not an agent-skill catalogue or copy source",
+      "trust": "secondary",
+      "cadence": "weekly",
+      "enabled": true,
+      "last_checked": "2026-11-03",
+      "notes": "VERIFIED: public daily, weekly, monthly, and yearly repository rankings; the AI-agent topic page is useful for discovery, but Trendshift is a GitHub momentum/ranking site, not a skill repository. The public site exposes HTML and a sitemap, while the documented API at https://api.trendshift.io/openapi.yaml requires a paid Trendshift subscription and Bearer token. The API offers Trendshift-scored period lists, GitHub Trending snapshots, and engagement-spike queries; no free public feed was found. robots.txt disallows /api. TOS says raw API data is licensed for internal analysis and must not be redistributed or resold without permission, so use this source for candidate discovery and link back to upstream repositories rather than copying data or content."
+    },
+    {
       "id": "installed-local",
       "kind": "local",
       "url": "file:///root/.agents/skills",
