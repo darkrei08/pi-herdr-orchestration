@@ -50,7 +50,7 @@ Keep a small registry in the master context or an authorized workflow artifact:
 
 Rename each tab immediately after creation. Keep the ordering stable and understandable; close a child tab only after its session memory, report and master decision have been recorded.
 
-PiWorkflow and `@piewf/herdr` provide the runtime implementation for workflow-owned tabs. With fully inspectable mode enabled, the scheduler's admission index is rendered as `#1`, `#2`, ... and the agent's `label` supplies the semantic name. Keep the `parallel` object keys and labels stable so replay and visual ordering agree; never treat the numeric index or a role label as authority. The trusted project setting is created by `init-repository.mjs`; a manual global setting is not required for initialized repositories.
+PiWorkflow and `@piewf/herdr` provide the runtime implementation for workflow-owned tabs. With fully inspectable mode enabled, the scheduler's admission index is rendered as `#1`, `#2`, ... and the agent's `label` supplies the semantic name. Keep the `parallel` object keys and labels stable so replay and visual ordering agree; never treat the numeric index or a role label as authority. `orch_identity` derives the canonical label and workflow options, while the native workflow transport owns the actual tab/session naming. The trusted project setting is created by `init-repository.mjs`; a manual global setting is not required for initialized repositories.
 
 ## Capability fallback
 

@@ -22,7 +22,8 @@ import {
   recordWorkerState,
   reassignDirective,
 } from "../skills/pi-herdr-orchestrator/scripts/directives.mjs";
-import { planSupervision } from "../skills/pi-herdr-orchestrator/scripts/supervisor.mjs";
+import { planSupervision, planSupervisionForChief } from "../skills/pi-herdr-orchestrator/scripts/supervisor.mjs";
+import { canonicalTabLabel, reconcileAgentIdentity, workflowAgentOptions } from "../skills/pi-herdr-orchestrator/scripts/identity.mjs";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -298,6 +299,7 @@ export default function (pi) {
       type: "object",
       properties: {
         snapshot: { type: "object" },
+        chief: { type: "string", description: "Optional activity-scoped chief identifier" },
         stale_min: { type: "number" },
         max_nudges: { type: "integer", minimum: 0 }
       },
@@ -308,11 +310,56 @@ export default function (pi) {
         staleMs: Number(params.stale_min ?? 10) * 60_000,
         maxNudges: Number(params.max_nudges ?? 2),
       };
-      return { content: [{ type: "text", text: JSON.stringify(planSupervision(params.snapshot, options)) }] };
+      const plan = params.chief
+        ? planSupervisionForChief(params.chief, params.snapshot, options)
+        : planSupervision(params.snapshot, options);
+      return { content: [{ type: "text", text: JSON.stringify(plan) }] };
     }
   });
 
-  // 12. Tool: orch_evidence
+  // 12. Tool: orch_identity
+  pi.registerTool({
+    name: "orch_identity",
+    label: "Orchestrator Identity Reconcile",
+    description: "Derive the canonical workflow label and reconcile exact agent identity. Herdr labels are presentation-only and this tool never renames or mutates sessions.",
+    parameters: {
+      type: "object",
+      properties: {
+        role: { type: "string", enum: ["master", "chief", "worker"] },
+        department: { type: "string" },
+        task: { type: "string" },
+        worker: { type: "string" },
+        live_agent: { type: "object" },
+        tab: { type: "object" },
+        skills: { type: "array", items: { type: "string" } },
+        extensions: { type: "array", items: { type: "string" } },
+        worktree: { type: "string" },
+      },
+      required: ["role", "worker"],
+    },
+    async execute(_id, params) {
+      const identity = reconcileAgentIdentity({
+        role: params.role,
+        department: params.department,
+        task: params.task,
+        worker: params.worker,
+        liveAgent: params.live_agent,
+        tab: params.tab,
+      });
+      const workflow = workflowAgentOptions({
+        role: params.role,
+        department: params.department,
+        task: params.task,
+        worker: params.worker,
+        skills: params.skills ?? [],
+        extensions: params.extensions ?? [],
+        worktree: params.worktree,
+      });
+      return { content: [{ type: "text", text: JSON.stringify({ identity, workflow, canonical_label: canonicalTabLabel({ role: params.role, department: params.department, task: params.task, worker: params.worker }) }) }] };
+    },
+  });
+
+  // 13. Tool: orch_evidence
   pi.registerTool({
     name: "orch_evidence",
     label: "Orchestrator Store or Read Evidence",

@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { decideSupervision, runSupervisorLoop } from "./supervisor.mjs";
+import {
+  decideSupervision,
+  partitionByChief,
+  planSupervision,
+  planSupervisionForChief,
+  runSupervisorLoop,
+} from "./supervisor.mjs";
 
 const record = (overrides = {}) => ({
   assignment_id: "assign-001",
@@ -61,6 +67,71 @@ test("reassigns a missing worker while retry budget remains", () => {
 
   assert.equal(decision.action, "reassign");
   assert.equal(decision.reason, "worker-missing");
+  assert.deepEqual(decision.worker_lookup, { status: "missing", expected: "worker-a" });
+});
+
+test("marks report identity drift with machine-readable worker evidence", () => {
+  const decision = decideSupervision(
+    record(),
+    report({ identity: { assignment_id: "assign-001", worker: "worker-b", task: "O9" } }),
+    agent(),
+    git(),
+  );
+
+  assert.equal(decision.action, "escalate");
+  assert.equal(decision.reason, "identity-drift");
+  assert.deepEqual(decision.worker_lookup, { status: "drift", expected: "worker-a", reported: "worker-b" });
+});
+
+test("partitions supervision inputs by chief without cross-contamination", () => {
+  const snapshot = {
+    assignments: [
+      record({ assignment_id: "assign-quality", supervisor: "chief-quality", worker: "worker-b", task: "O10" }),
+      record({ assignment_id: "assign-build", supervisor: "chief-build" }),
+    ],
+    reports: {
+      "assign-quality": report({ identity: { assignment_id: "assign-quality", worker: "worker-b", task: "O10" }, agent: "worker-b" }),
+      "assign-build": report(),
+    },
+    agents: { "worker-a": agent(), "worker-b": agent({ name: "worker-b" }) },
+    git: { "assign-quality": git({ branch: "feat/o10", worktree: "/worktrees/o10" }), "assign-build": git() },
+  };
+
+  const groups = partitionByChief(snapshot);
+  assert.deepEqual(Object.keys(groups), ["chief-build", "chief-quality"]);
+  assert.deepEqual(groups["chief-build"].assignments.map(({ assignment_id }) => assignment_id), ["assign-build"]);
+  assert.deepEqual(groups["chief-quality"].assignments.map(({ assignment_id }) => assignment_id), ["assign-quality"]);
+  assert.deepEqual(Object.keys(groups["chief-build"].reports), ["assign-build"]);
+  assert.deepEqual(Object.keys(groups["chief-quality"].agents), ["worker-b"]);
+});
+
+test("chief identifiers remain data keys during partitioning", () => {
+  const groups = partitionByChief({ assignments: [record({ supervisor: "__proto__" })] });
+
+  assert.equal(groups["__proto__"].assignments[0].supervisor, "__proto__");
+});
+
+test("chief plans are deterministic and include only that chief's assignments", () => {
+  const snapshot = {
+    assignments: [
+      record({ assignment_id: "assign-z", supervisor: "chief-build", task: "O12" }),
+      record({ assignment_id: "assign-a", supervisor: "chief-build", task: "O11" }),
+      record({ assignment_id: "assign-other", supervisor: "chief-quality", task: "O13" }),
+    ],
+    reports: {
+      "assign-z": report({ identity: { assignment_id: "assign-z", worker: "worker-a", task: "O12" } }),
+      "assign-a": report({ identity: { assignment_id: "assign-a", worker: "worker-a", task: "O11" } }),
+      "assign-other": report({ identity: { assignment_id: "assign-other", worker: "worker-a", task: "O13" } }),
+    },
+    agents: { "worker-a": agent() },
+    git: { "assign-z": git(), "assign-a": git(), "assign-other": git() },
+  };
+
+  assert.deepEqual(planSupervision(snapshot).map(({ assignment_id }) => assignment_id), ["assign-a", "assign-other", "assign-z"]);
+  assert.deepEqual(planSupervisionForChief("chief-build", snapshot).map(({ assignment_id, chief }) => ({ assignment_id, chief })), [
+    { assignment_id: "assign-a", chief: "chief-build" },
+    { assignment_id: "assign-z", chief: "chief-build" },
+  ]);
 });
 
 test("escalates a missing worker after retry budget is exhausted", () => {
