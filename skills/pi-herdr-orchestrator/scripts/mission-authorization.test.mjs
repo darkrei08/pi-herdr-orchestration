@@ -8,7 +8,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import { assertMissionScope, createMailboxSupervisor, fileFor, parse } from "./mailbox.mjs";
+import { assertMissionScope, createMailboxSupervisor, fileFor, parse, signMissionRecord } from "./mailbox.mjs";
+
+const TEST_MISSION_KEY = "test-mission-hmac-key";
+process.env.ORCH_MISSION_HMAC_KEY = TEST_MISSION_KEY;
 
 const RUN_A = "11111111-1111-4111-8111-111111111111";
 const SESSION_A = "aaaaaaaa-1111-4111-8111-111111111111";
@@ -60,10 +63,11 @@ function missionRecord(overrides = {}) {
   };
 }
 
-function writeMission(mailboxDir, record = missionRecord()) {
+function writeMission(mailboxDir, record = missionRecord(), { signed = true } = {}) {
   const missionsDir = join(mailboxDir, "missions");
   mkdirSync(missionsDir, { recursive: true });
-  writeFileSync(join(missionsDir, `${record.mission_id}.json`), JSON.stringify(record));
+  const stored = signed ? signMissionRecord(record, TEST_MISSION_KEY) : record;
+  writeFileSync(join(missionsDir, `${record.mission_id}.json`), JSON.stringify(stored));
 }
 
 function gitRepo(origin = "https://github.com/example/example.git") {
@@ -92,6 +96,36 @@ function missionRun(repo) {
     cwd: repo.dir,
     worktrees: [{ owner: "owner-a", path: repo.dir, branch: repo.branch, cwd: repo.dir, base: repo.base }],
   });
+}
+
+// Fresh-process bind with no ORCH_MISSION_HMAC_KEY in env: the signing key
+// is pinned once per process (Fix 2), so the no-key scenario can only be
+// exercised in a child that never resolved a key. Returns its stdout.
+function spawnNoKeyBind(opts) {
+  const mailboxUrl = new URL("./mailbox.mjs", import.meta.url).href;
+  const script = `
+    import { createMailboxSupervisor } from ${JSON.stringify(mailboxUrl)};
+    const run = ${JSON.stringify(RUN_A)};
+    const sup = createMailboxSupervisor({
+      providerVerifier: () => ({ status: "verified" }),
+      pewRunReader: () => ({
+        id: run, state: "running", parentRunId: null, retry: null, cwd: null, sessionId: null,
+        agents: [{ id: run + ":1", name: "dev", label: "dev", state: "running", parentId: null, structuralPath: [], model: { provider: "p", model: "m", thinking: "high" }, requestedModel: null, sessionId: ${JSON.stringify(SESSION_A)}, sessionIds: [${JSON.stringify(SESSION_A)}] }],
+        budget: { tokens: { soft: 100000, hard: 200000 }, agentLaunches: { hard: 32 } }, budgetVersion: 1, worktrees: [],
+      }),
+    });
+    try {
+      sup.bindTask(JSON.parse(process.env.CHILD_BIND_OPTS));
+      console.log("BOUND-UNEXPECTED");
+    } catch (err) {
+      console.log("REFUSED:" + err.message);
+    }
+  `;
+  const env = { ...process.env, CHILD_BIND_OPTS: JSON.stringify(opts) };
+  delete env.ORCH_MISSION_HMAC_KEY;
+  const r = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", env });
+  assert.equal(r.status, 0, r.stderr);
+  return r.stdout.trim();
 }
 
 function readRecord(dir, task) {
@@ -332,6 +366,31 @@ test("T7: mission required_checks merge into the bound record (existing first, d
   }
 });
 
+test("CLI --operation: parse pins opts.operation and a parse-driven bind reaches the operation check", () => {
+  const opts = parse(["--mission-id", MISSION_ID, "--operation", "commit_local", "--custom-flag", "x"]);
+  assert.equal(opts.mission_id, MISSION_ID);
+  assert.equal(opts.operation, "commit_local");
+  assert.equal(opts["custom-flag"], "x");
+  const repo = gitRepo();
+  const mailboxDir = mkdtempSync(join(tmpdir(), "orch-mission-box-"));
+  try {
+    writeMission(mailboxDir);
+    const sup = supervisorWith(new Map([[RUN_A, missionRun(repo)]]));
+    const cliOpts = (operation) => parse([
+      "--dir", mailboxDir, "--run", "r1", "--task", "I#395",
+      "--pew-run-id", RUN_A, "--mission-id", MISSION_ID, "--operation", operation,
+    ]);
+    assert.throws(() => sup.bindTask(cliOpts("merge_to_main")), /mission .*protected operation merge_to_main/);
+    assert.throws(() => readRecord(mailboxDir, "I#395"), /ENOENT/);
+    const bound = sup.bindTask(cliOpts("commit_local"));
+    assert.equal(bound.mission_binding.operation, "commit_local");
+    assert.equal(readRecord(mailboxDir, "I#395").mission_binding.operation, "commit_local");
+  } finally {
+    rmSync(repo.dir, { recursive: true, force: true });
+    rmSync(mailboxDir, { recursive: true, force: true });
+  }
+});
+
 test("READY recheck: a suspended mission cannot reach READY after bind; the refusal persists nothing", () => {
   const repo = gitRepo();
   const mailboxDir = mkdtempSync(join(tmpdir(), "orch-mission-box-"));
@@ -415,6 +474,604 @@ test("G1: READY recheck revalidates the stamped operation against the current mi
     assert.notEqual(readRecord(mailboxDir, "I#395").state, "READY");
   } finally {
     rmSync(repo.dir, { recursive: true, force: true });
+    rmSync(mailboxDir, { recursive: true, force: true });
+  }
+});
+
+test("F2: a mission expired in real time cannot bind via a caller-supplied now before expiry; nothing persists", () => {
+  const repo = gitRepo();
+  const mailboxDir = mkdtempSync(join(tmpdir(), "orch-mission-box-"));
+  try {
+    const pastExpiry = new Date(Date.now() - 86_400_000).toISOString();
+    const beforeExpiry = new Date(Date.now() - 2 * 86_400_000).toISOString();
+    writeMission(mailboxDir, missionRecord({ expires_at: pastExpiry }));
+    const sup = supervisorWith(new Map([[RUN_A, missionRun(repo)]]));
+    assert.throws(
+      () => sup.bindTask(bindOpts(mailboxDir, repo, { operation: "commit_local", now: beforeExpiry })),
+      /mission .*expired/,
+    );
+    assert.throws(() => readRecord(mailboxDir, "I#395"), /ENOENT/);
+  } finally {
+    rmSync(repo.dir, { recursive: true, force: true });
+    rmSync(mailboxDir, { recursive: true, force: true });
+  }
+});
+
+test("F2: the READY recheck ignores a caller-supplied now before a real-time expiry; nothing persists", () => {
+  const repo = gitRepo();
+  const mailboxDir = mkdtempSync(join(tmpdir(), "orch-mission-box-"));
+  try {
+    writeMission(mailboxDir);
+    const sup = supervisorWith(new Map([[RUN_A, missionRun(repo)]]));
+    const bound = sup.bindTask(bindOpts(mailboxDir, repo, { operation: "commit_local" }));
+    const pastExpiry = new Date(Date.now() - 86_400_000).toISOString();
+    const beforeExpiry = new Date(Date.now() - 2 * 86_400_000).toISOString();
+    writeMission(mailboxDir, missionRecord({ expires_at: pastExpiry }));
+    assert.throws(
+      () => sup.report({
+        dir: mailboxDir, run: "r1", task: "I#395", state: "READY", pew_run_id: RUN_A,
+        session: SESSION_A, summary: "ready after real-time expiry", checks: ["unit=PASS"],
+        required_checks: ["unit"], silent: true, nonBlocking: true, now: beforeExpiry,
+      }),
+      /mission .*expired/,
+    );
+    const saved = readRecord(mailboxDir, "I#395");
+    assert.equal(saved.seq, bound.seq);
+    assert.notEqual(saved.state, "READY");
+  } finally {
+    rmSync(repo.dir, { recursive: true, force: true });
+    rmSync(mailboxDir, { recursive: true, force: true });
+  }
+});
+
+test("F4: a mission bind with no journal worktree path fails closed unverifiable instead of falling back to record.cwd; nothing persists", () => {
+  const repo = gitRepo();
+  const mailboxDir = mkdtempSync(join(tmpdir(), "orch-mission-box-"));
+  try {
+    writeMission(mailboxDir);
+    // Pathless journal run: no worktrees, so no bound worktreePath; only
+    // record.cwd points at a repo whose origin matches an authorized slug.
+    const pathlessRun = pewRun({ cwd: repo.dir, worktrees: [] });
+    const sup = supervisorWith(new Map([[RUN_A, pathlessRun]]));
+    assert.throws(
+      () => sup.bindTask(bindOpts(mailboxDir, repo, { operation: "commit_local" })),
+      /unverifiable/,
+    );
+    assert.throws(() => readRecord(mailboxDir, "I#395"), /ENOENT/);
+  } finally {
+    rmSync(repo.dir, { recursive: true, force: true });
+    rmSync(mailboxDir, { recursive: true, force: true });
+  }
+});
+
+test("F3: a suspended mission refuses the first WORKING report after bind; nothing persists", () => {
+  const repo = gitRepo();
+  const mailboxDir = mkdtempSync(join(tmpdir(), "orch-mission-box-"));
+  try {
+    writeMission(mailboxDir);
+    const sup = supervisorWith(new Map([[RUN_A, missionRun(repo)]]));
+    const bound = sup.bindTask(bindOpts(mailboxDir, repo, { operation: "commit_local" }));
+    writeMission(mailboxDir, missionRecord({ status: "suspended" }));
+    assert.throws(
+      () => sup.report({
+        dir: mailboxDir, run: "r1", task: "I#395", state: "WORKING", pew_run_id: RUN_A,
+        session: SESSION_A, summary: "working under suspended mission", silent: true, nonBlocking: true,
+      }),
+      /mission .*status is suspended/,
+    );
+    const saved = readRecord(mailboxDir, "I#395");
+    assert.equal(saved.seq, bound.seq);
+    assert.notEqual(saved.state, "WORKING");
+  } finally {
+    rmSync(repo.dir, { recursive: true, force: true });
+    rmSync(mailboxDir, { recursive: true, force: true });
+  }
+});
+
+test("F3: a suspended mission refuses an ask on the bound task; nothing persists", () => {
+  const repo = gitRepo();
+  const mailboxDir = mkdtempSync(join(tmpdir(), "orch-mission-box-"));
+  try {
+    writeMission(mailboxDir);
+    const sup = supervisorWith(new Map([[RUN_A, missionRun(repo)]]));
+    const bound = sup.bindTask(bindOpts(mailboxDir, repo, { operation: "commit_local" }));
+    writeMission(mailboxDir, missionRecord({ status: "suspended" }));
+    assert.throws(
+      () => sup.ask({
+        dir: mailboxDir, run: "r1", task: "I#395", pew_run_id: RUN_A,
+        question: "under suspended mission?", silent: true, nonBlocking: true,
+      }),
+      /mission .*status is suspended/,
+    );
+    const saved = readRecord(mailboxDir, "I#395");
+    assert.equal(saved.seq, bound.seq);
+    assert.equal(saved.pending_ask, null);
+  } finally {
+    rmSync(repo.dir, { recursive: true, force: true });
+    rmSync(mailboxDir, { recursive: true, force: true });
+  }
+});
+
+test("F1: an unsigned mission record is refused at bind and persists nothing", () => {
+  const repo = gitRepo();
+  const mailboxDir = mkdtempSync(join(tmpdir(), "orch-mission-box-"));
+  try {
+    writeMission(mailboxDir, missionRecord(), { signed: false });
+    const sup = supervisorWith(new Map([[RUN_A, missionRun(repo)]]));
+    assert.throws(
+      () => sup.bindTask(bindOpts(mailboxDir, repo, { operation: "commit_local" })),
+      /mission .*signature|signature.*mission/,
+    );
+    assert.throws(() => readRecord(mailboxDir, "I#395"), /ENOENT/);
+  } finally {
+    rmSync(repo.dir, { recursive: true, force: true });
+    rmSync(mailboxDir, { recursive: true, force: true });
+  }
+});
+
+test("F1: a tampered signed mission record is refused at bind and persists nothing", () => {
+  const repo = gitRepo();
+  const mailboxDir = mkdtempSync(join(tmpdir(), "orch-mission-box-"));
+  try {
+    const signed = signMissionRecord(missionRecord(), TEST_MISSION_KEY);
+    writeMission(mailboxDir, { ...signed, permitted_operations: ["push"] }, { signed: false });
+    const sup = supervisorWith(new Map([[RUN_A, missionRun(repo)]]));
+    assert.throws(
+      () => sup.bindTask(bindOpts(mailboxDir, repo, { operation: "commit_local" })),
+      /mission .*signature.*mismatch|signature.*mission/,
+    );
+    assert.throws(() => readRecord(mailboxDir, "I#395"), /ENOENT/);
+  } finally {
+    rmSync(repo.dir, { recursive: true, force: true });
+    rmSync(mailboxDir, { recursive: true, force: true });
+  }
+});
+
+test("F1: without a supervisor-pinned signing key, mission loading refuses fail-closed and persists nothing (fresh process: the key is pinned once per process)", () => {
+  const mailboxDir = mkdtempSync(join(tmpdir(), "orch-mission-box-"));
+  try {
+    writeMission(mailboxDir);
+    const out = spawnNoKeyBind({ dir: mailboxDir, run: "r1", task: "I#395", pew_run_id: RUN_A, mission_id: MISSION_ID, operation: "commit_local" });
+    assert.match(out, /^REFUSED:.*ORCH_MISSION_HMAC_KEY|signing key/);
+    assert.throws(() => readRecord(mailboxDir, "I#395"), /ENOENT/);
+  } finally {
+    rmSync(mailboxDir, { recursive: true, force: true });
+  }
+});
+
+test("Fix1: mission_binding survives report #1 and the recheck still refuses report #2 after suspension; nothing beyond report #1 persists", () => {
+  const repo = gitRepo();
+  const mailboxDir = mkdtempSync(join(tmpdir(), "orch-mission-box-"));
+  try {
+    writeMission(mailboxDir);
+    const sup = supervisorWith(new Map([[RUN_A, missionRun(repo)]]));
+    const bound = sup.bindTask(bindOpts(mailboxDir, repo, { operation: "commit_local" }));
+    const report1 = sup.report({
+      dir: mailboxDir, run: "r1", task: "I#395", state: "WORKING", pew_run_id: RUN_A,
+      session: SESSION_A, summary: "working round 1", silent: true, nonBlocking: true,
+    });
+    assert.deepEqual(report1.mission_binding, bound.mission_binding);
+    assert.deepEqual(readRecord(mailboxDir, "I#395").mission_binding, bound.mission_binding);
+    writeMission(mailboxDir, missionRecord({ status: "suspended" }));
+    assert.throws(
+      () => sup.report({
+        dir: mailboxDir, run: "r1", task: "I#395", state: "WORKING", pew_run_id: RUN_A,
+        session: SESSION_A, summary: "working round 2 under suspended mission", silent: true, nonBlocking: true,
+      }),
+      /mission .*status is suspended/,
+    );
+    const saved = readRecord(mailboxDir, "I#395");
+    assert.equal(saved.seq, report1.seq);
+    assert.equal(saved.summary, "working round 1");
+    assert.deepEqual(saved.mission_binding, bound.mission_binding);
+  } finally {
+    rmSync(repo.dir, { recursive: true, force: true });
+    rmSync(mailboxDir, { recursive: true, force: true });
+  }
+});
+
+test("Fix2: a record signed with an attacker key is refused even when the caller passes that key via opts; env key wins alone", () => {
+  const repo = gitRepo();
+  const mailboxDir = mkdtempSync(join(tmpdir(), "orch-mission-box-"));
+  try {
+    const attackerKey = "attacker-controlled-key";
+    writeMission(mailboxDir, signMissionRecord(missionRecord(), attackerKey), { signed: false });
+    const sup = supervisorWith(new Map([[RUN_A, missionRun(repo)]]));
+    assert.throws(
+      () => sup.bindTask(bindOpts(mailboxDir, repo, { operation: "commit_local", mission_signing_key: attackerKey })),
+      /mission .*signature.*mismatch|signature.*mission/,
+    );
+    assert.throws(() => readRecord(mailboxDir, "I#395"), /ENOENT/);
+    // Hyphenated opt spelling is equally ignored.
+    assert.throws(
+      () => sup.bindTask(bindOpts(mailboxDir, repo, { operation: "commit_local", "mission-signing-key": attackerKey })),
+      /mission .*signature.*mismatch|signature.*mission/,
+    );
+    assert.throws(() => readRecord(mailboxDir, "I#395"), /ENOENT/);
+  } finally {
+    rmSync(repo.dir, { recursive: true, force: true });
+    rmSync(mailboxDir, { recursive: true, force: true });
+  }
+});
+
+test("Fix1(a): a first report (no prior bind) carrying mission_id+operation stamps mission_binding and merges mission required_checks", () => {
+  const repo = gitRepo();
+  const mailboxDir = mkdtempSync(join(tmpdir(), "orch-mission-box-"));
+  try {
+    writeMission(mailboxDir, missionRecord({ required_checks: ["unit", "lint"] }));
+    const sup = supervisorWith(new Map([[RUN_A, missionRun(repo)]]));
+    const reported = sup.report({
+      dir: mailboxDir, run: "r1", task: "I#395", state: "WORKING", pew_run_id: RUN_A,
+      mission_id: MISSION_ID, operation: "commit_local",
+      session: SESSION_A, summary: "first claim under mission", silent: true, nonBlocking: true,
+    });
+    assert.deepEqual(reported.mission_binding, { mission_id: MISSION_ID, v: "repo-orchestrator/mission/v1", status: "active", operation: "commit_local" });
+    assert.deepEqual(reported.required_checks, ["unit", "lint"]);
+    const saved = readRecord(mailboxDir, "I#395");
+    assert.deepEqual(saved.mission_binding, reported.mission_binding);
+    assert.deepEqual(saved.required_checks, ["unit", "lint"]);
+    assert.equal(saved.pew_binding.runId, RUN_A);
+  } finally {
+    rmSync(repo.dir, { recursive: true, force: true });
+    rmSync(mailboxDir, { recursive: true, force: true });
+  }
+});
+
+test("Fix1(a-interaction): a first ask (no prior bind) carrying mission_id+operation stamps mission_binding and merges mission required_checks", () => {
+  const repo = gitRepo();
+  const mailboxDir = mkdtempSync(join(tmpdir(), "orch-mission-box-"));
+  try {
+    writeMission(mailboxDir, missionRecord({ required_checks: ["unit", "lint"] }));
+    const sup = supervisorWith(new Map([[RUN_A, missionRun(repo)]]));
+    const asked = sup.ask({
+      dir: mailboxDir, run: "r1", task: "I#395", pew_run_id: RUN_A,
+      mission_id: MISSION_ID, operation: "commit_local",
+      question: "first claim under mission?", silent: true, nonBlocking: true,
+    });
+    assert.deepEqual(asked.mission_binding, { mission_id: MISSION_ID, v: "repo-orchestrator/mission/v1", status: "active", operation: "commit_local" });
+    assert.deepEqual(asked.required_checks, ["unit", "lint"]);
+    const saved = readRecord(mailboxDir, "I#395");
+    assert.deepEqual(saved.mission_binding, asked.mission_binding);
+    assert.deepEqual(saved.required_checks, ["unit", "lint"]);
+  } finally {
+    rmSync(repo.dir, { recursive: true, force: true });
+    rmSync(mailboxDir, { recursive: true, force: true });
+  }
+});
+
+test("Fix1(b): a first report under a suspended mission is refused and nothing persists", () => {
+  const repo = gitRepo();
+  const mailboxDir = mkdtempSync(join(tmpdir(), "orch-mission-box-"));
+  try {
+    writeMission(mailboxDir, missionRecord({ status: "suspended" }));
+    const sup = supervisorWith(new Map([[RUN_A, missionRun(repo)]]));
+    assert.throws(
+      () => sup.report({
+        dir: mailboxDir, run: "r1", task: "I#395", state: "WORKING", pew_run_id: RUN_A,
+        mission_id: MISSION_ID, operation: "commit_local",
+        session: SESSION_A, summary: "first claim under suspended mission", silent: true, nonBlocking: true,
+      }),
+      /mission .*status is suspended/,
+    );
+    assert.throws(() => readRecord(mailboxDir, "I#395"), /ENOENT/);
+  } finally {
+    rmSync(repo.dir, { recursive: true, force: true });
+    rmSync(mailboxDir, { recursive: true, force: true });
+  }
+});
+
+test("Fix1(c): a first report declaring an operation without mission_id is refused (not legacy) and nothing persists", () => {
+  const repo = gitRepo();
+  const mailboxDir = mkdtempSync(join(tmpdir(), "orch-mission-box-"));
+  try {
+    writeMission(mailboxDir);
+    const sup = supervisorWith(new Map([[RUN_A, missionRun(repo)]]));
+    assert.throws(
+      () => sup.report({
+        dir: mailboxDir, run: "r1", task: "I#395", state: "WORKING", pew_run_id: RUN_A,
+        operation: "commit_local",
+        session: SESSION_A, summary: "operation without mission", silent: true, nonBlocking: true,
+      }),
+      /mission-mode bind requires --mission-id/,
+    );
+    assert.throws(() => readRecord(mailboxDir, "I#395"), /ENOENT/);
+  } finally {
+    rmSync(repo.dir, { recursive: true, force: true });
+    rmSync(mailboxDir, { recursive: true, force: true });
+  }
+});
+
+test("Fix1(d): a legacy first report without any mission opts is unchanged (no mission_binding, no merged checks)", () => {
+  const repo = gitRepo();
+  const mailboxDir = mkdtempSync(join(tmpdir(), "orch-mission-box-"));
+  try {
+    writeMission(mailboxDir, missionRecord({ required_checks: ["unit", "lint"] }));
+    const sup = supervisorWith(new Map([[RUN_A, missionRun(repo)]]));
+    const reported = sup.report({
+      dir: mailboxDir, run: "r1", task: "I#395", state: "WORKING", pew_run_id: RUN_A,
+      session: SESSION_A, summary: "legacy first claim", silent: true, nonBlocking: true,
+    });
+    assert.equal("mission_binding" in reported, false);
+    assert.deepEqual(reported.required_checks, []);
+    const saved = readRecord(mailboxDir, "I#395");
+    assert.equal("mission_binding" in saved, false);
+    assert.deepEqual(saved.required_checks, []);
+    assert.equal(saved.pew_binding.runId, RUN_A);
+  } finally {
+    rmSync(repo.dir, { recursive: true, force: true });
+    rmSync(mailboxDir, { recursive: true, force: true });
+  }
+});
+
+test("Fix2(pin): the signing key is resolved once per process; a later env mutation does not change it", () => {
+  const repo = gitRepo();
+  const mailboxDir = mkdtempSync(join(tmpdir(), "orch-mission-box-"));
+  const attackerKey = "attacker-mutated-key";
+  try {
+    const sup = supervisorWith(new Map([[RUN_A, missionRun(repo)]]));
+    // Earlier tests in this process already resolved the key (TEST_MISSION_KEY).
+    process.env.ORCH_MISSION_HMAC_KEY = attackerKey;
+    writeMission(mailboxDir);
+    const bound = sup.bindTask(bindOpts(mailboxDir, repo, { operation: "commit_local", task: "I#395-pin-orig" }));
+    assert.equal(bound.mission_binding.mission_id, MISSION_ID);
+    const repo2 = gitRepo();
+    const mailboxDir2 = mkdtempSync(join(tmpdir(), "orch-mission-box-"));
+    try {
+      writeMission(mailboxDir2, signMissionRecord(missionRecord(), attackerKey), { signed: false });
+      const sup2 = supervisorWith(new Map([[RUN_A, missionRun(repo2)]]));
+      assert.throws(
+        () => sup2.bindTask(bindOpts(mailboxDir2, repo2, { operation: "commit_local", task: "I#395-pin-attacker" })),
+        /mission .*signature.*mismatch|signature.*mission/,
+      );
+      assert.throws(() => readRecord(mailboxDir2, "I#395-pin-attacker"), /ENOENT/);
+    } finally {
+      rmSync(repo2.dir, { recursive: true, force: true });
+      rmSync(mailboxDir2, { recursive: true, force: true });
+    }
+  } finally {
+    process.env.ORCH_MISSION_HMAC_KEY = TEST_MISSION_KEY;
+    rmSync(repo.dir, { recursive: true, force: true });
+    rmSync(mailboxDir, { recursive: true, force: true });
+  }
+});
+
+const RUN_B = "22222222-2222-4222-8222-222222222222";
+
+function successorRun(repo) {
+  return pewRun({
+    id: RUN_B, retry: { sourceRunId: RUN_A }, cwd: repo.dir,
+    worktrees: [{ owner: "owner-a", path: repo.dir, branch: repo.branch, cwd: repo.dir, base: repo.base }],
+  });
+}
+
+// Bound under a mission in run dir r1, then RUN_A goes journal-terminal so
+// RUN_B (a lineage successor) may bind the same task in sibling run r2.
+function successorSetup(missionOverrides = {}) {
+  const repo = gitRepo();
+  const root = mkdtempSync(join(tmpdir(), "orch-mission-succ-"));
+  const r1 = join(root, "orchestrator", "r1");
+  const r2 = join(root, "orchestrator", "r2");
+  const runs = new Map([[RUN_A, missionRun(repo)]]);
+  const sup = supervisorWith(runs);
+  writeMission(r1, missionRecord(missionOverrides));
+  writeMission(r2, missionRecord(missionOverrides));
+  const bound = sup.bindTask({ dir: r1, run: "r1", task: "I#395", pew_run_id: RUN_A, mission_id: MISSION_ID, operation: "commit_local" });
+  runs.set(RUN_A, { ...missionRun(repo), state: "failed" });
+  runs.set(RUN_B, successorRun(repo));
+  return { repo, root, r1, r2, runs, sup, bound };
+}
+
+function cleanupSuccessor(s) {
+  rmSync(s.repo.dir, { recursive: true, force: true });
+  rmSync(s.root, { recursive: true, force: true });
+}
+
+test("S1: successor bind in another run without --mission-id is refused when the original mission is suspended; nothing persists in the new run", () => {
+  const s = successorSetup();
+  try {
+    writeMission(s.r1, missionRecord({ status: "suspended" }));
+    writeMission(s.r2, missionRecord({ status: "suspended" }));
+    assert.throws(
+      () => s.sup.bindTask({ dir: s.r2, run: "r2", task: "I#395", pew_run_id: RUN_B }),
+      /mission .*status is suspended/,
+    );
+    assert.throws(() => readRecord(s.r2, "I#395"), /ENOENT/);
+  } finally { cleanupSuccessor(s); }
+});
+
+test("S2: successor bind in another run without --mission-id succeeds with the mission binding carried/rechecked while the mission stays active", () => {
+  const s = successorSetup({ required_checks: ["unit", "lint"] });
+  try {
+    const bound2 = s.sup.bindTask({ dir: s.r2, run: "r2", task: "I#395", pew_run_id: RUN_B });
+    assert.deepEqual(bound2.mission_binding, s.bound.mission_binding);
+    assert.deepEqual(bound2.required_checks, ["unit", "lint"]);
+    const saved = readRecord(s.r2, "I#395");
+    assert.deepEqual(saved.mission_binding, s.bound.mission_binding);
+    assert.deepEqual(saved.required_checks, ["unit", "lint"]);
+  } finally { cleanupSuccessor(s); }
+});
+
+test("S3: successor bind with an explicit different --mission-id goes through that mission's check (refused when invalid)", () => {
+  const s = successorSetup();
+  try {
+    writeMission(s.r2, missionRecord({ mission_id: "mission-other", status: "suspended" }));
+    assert.throws(
+      () => s.sup.bindTask({ dir: s.r2, run: "r2", task: "I#395", pew_run_id: RUN_B, mission_id: "mission-other", operation: "commit_local" }),
+      /mission mission-other .*status is suspended/,
+    );
+    assert.throws(() => readRecord(s.r2, "I#395"), /ENOENT/);
+  } finally { cleanupSuccessor(s); }
+});
+
+test("Slug(a): a non-GitHub origin host is not matched by a plain owner/repo mission slug (out of scope, nothing persists)", () => {
+  const repo = gitRepo("https://other-host/owner/repo.git");
+  const mailboxDir = mkdtempSync(join(tmpdir(), "orch-mission-box-"));
+  try {
+    writeMission(mailboxDir, missionRecord({ repositories: [{ slug: "owner/repo" }] }));
+    const sup = supervisorWith(new Map([[RUN_A, missionRun(repo)]]));
+    assert.throws(
+      () => sup.bindTask(bindOpts(mailboxDir, repo, { operation: "commit_local" })),
+      /mission .*other-host\/owner\/repo.*out of scope|out of scope.*other-host\/owner\/repo/,
+    );
+    assert.throws(() => readRecord(mailboxDir, "I#395"), /ENOENT/);
+  } finally {
+    rmSync(repo.dir, { recursive: true, force: true });
+    rmSync(mailboxDir, { recursive: true, force: true });
+  }
+});
+
+test("Slug(b): a non-GitHub origin binds when the mission lists the host-prefixed canonical slug", () => {
+  const repo = gitRepo("https://other-host/owner/repo.git");
+  const mailboxDir = mkdtempSync(join(tmpdir(), "orch-mission-box-"));
+  try {
+    writeMission(mailboxDir, missionRecord({ repositories: [{ slug: "other-host/owner/repo" }] }));
+    const sup = supervisorWith(new Map([[RUN_A, missionRun(repo)]]));
+    const bound = sup.bindTask(bindOpts(mailboxDir, repo, { operation: "commit_local" }));
+    assert.equal(bound.mission_binding.mission_id, MISSION_ID);
+    assert.equal(readRecord(mailboxDir, "I#395").mission_binding.mission_id, MISSION_ID);
+  } finally {
+    rmSync(repo.dir, { recursive: true, force: true });
+    rmSync(mailboxDir, { recursive: true, force: true });
+  }
+});
+
+test("Slug(c): github.com origins (https and scp-like) still bind against a plain owner/repo slug", () => {
+  for (const origin of ["https://github.com/example/example.git", "git@github.com:example/example.git"]) {
+    const repo = gitRepo(origin);
+    const mailboxDir = mkdtempSync(join(tmpdir(), "orch-mission-box-"));
+    try {
+      writeMission(mailboxDir);
+      const sup = supervisorWith(new Map([[RUN_A, missionRun(repo)]]));
+      const bound = sup.bindTask(bindOpts(mailboxDir, repo, { operation: "commit_local" }));
+      assert.equal(bound.mission_binding.mission_id, MISSION_ID, origin);
+    } finally {
+      rmSync(repo.dir, { recursive: true, force: true });
+      rmSync(mailboxDir, { recursive: true, force: true });
+    }
+  }
+});
+
+test("Fix1-succ(a): a successor first REPORT in another run without --mission-id is refused when the predecessor mission is suspended; nothing persists in run B", () => {
+  const s = successorSetup({ required_checks: ["unit", "lint"] });
+  try {
+    writeMission(s.r1, missionRecord({ required_checks: ["unit", "lint"], status: "suspended" }));
+    writeMission(s.r2, missionRecord({ required_checks: ["unit", "lint"], status: "suspended" }));
+    assert.throws(
+      () => s.sup.report({
+        dir: s.r2, run: "r2", task: "I#395", state: "WORKING", pew_run_id: RUN_B,
+        session: SESSION_A, summary: "successor first report", silent: true, nonBlocking: true,
+      }),
+      /mission .*status is suspended/,
+    );
+    assert.throws(() => readRecord(s.r2, "I#395"), /ENOENT/);
+  } finally { cleanupSuccessor(s); }
+});
+
+test("Fix1-succ(b): a successor first REPORT in another run without --mission-id succeeds with mission_binding stamped and required_checks merged while the mission stays active", () => {
+  const s = successorSetup({ required_checks: ["unit", "lint"] });
+  try {
+    const reported = s.sup.report({
+      dir: s.r2, run: "r2", task: "I#395", state: "WORKING", pew_run_id: RUN_B,
+      session: SESSION_A, summary: "successor first report", silent: true, nonBlocking: true,
+    });
+    assert.deepEqual(reported.mission_binding, s.bound.mission_binding);
+    assert.deepEqual(reported.required_checks, ["unit", "lint"]);
+    const saved = readRecord(s.r2, "I#395");
+    assert.deepEqual(saved.mission_binding, s.bound.mission_binding);
+    assert.deepEqual(saved.required_checks, ["unit", "lint"]);
+    assert.equal(saved.pew_binding.runId, RUN_B);
+  } finally { cleanupSuccessor(s); }
+});
+
+test("Fix1-succ(c): a successor first ASK in another run without --mission-id is refused when the predecessor mission is suspended; nothing persists in run B", () => {
+  const s = successorSetup({ required_checks: ["unit", "lint"] });
+  try {
+    writeMission(s.r1, missionRecord({ required_checks: ["unit", "lint"], status: "suspended" }));
+    writeMission(s.r2, missionRecord({ required_checks: ["unit", "lint"], status: "suspended" }));
+    assert.throws(
+      () => s.sup.ask({
+        dir: s.r2, run: "r2", task: "I#395", pew_run_id: RUN_B,
+        question: "successor first ask?", silent: true, nonBlocking: true,
+      }),
+      /mission .*status is suspended/,
+    );
+    assert.throws(() => readRecord(s.r2, "I#395"), /ENOENT/);
+  } finally { cleanupSuccessor(s); }
+});
+
+function readyMissionSetup(missionOverrides = {}) {
+  const repo = gitRepo();
+  const mailboxDir = mkdtempSync(join(tmpdir(), "orch-mission-box-"));
+  const sup = supervisorWith(new Map([[RUN_A, missionRun(repo)]]));
+  writeMission(mailboxDir, missionRecord(missionOverrides));
+  const bound = sup.bindTask(bindOpts(mailboxDir, repo, { operation: "commit_local" }));
+  const file = join(mailboxDir, fileFor("I#395"));
+  const ready = { ...bound, state: "READY", lifecycle: "ready", checks: [{ name: "unit", status: "PASS" }] };
+  writeFileSync(file, JSON.stringify(ready));
+  return { repo, mailboxDir, sup, bound, ready };
+}
+
+test("Fix2(a): rebinding a READY task that would ADD a mission-required check not satisfied on the READY record is refused; the READY record is untouched", () => {
+  const s = readyMissionSetup();
+  try {
+    writeMission(s.mailboxDir, missionRecord({ required_checks: ["unit", "lint"] }));
+    assert.throws(
+      () => s.sup.bindTask(bindOpts(s.mailboxDir, s.repo, { operation: "commit_local" })),
+      /READY.*required|required.*READY|READY.*mission|mission.*READY/,
+    );
+    const saved = readRecord(s.mailboxDir, "I#395");
+    assert.equal(saved.state, "READY");
+    assert.equal(saved.seq, s.ready.seq);
+    assert.deepEqual(saved.required_checks, ["unit"]);
+    assert.deepEqual(saved.mission_binding, s.bound.mission_binding);
+  } finally {
+    rmSync(s.repo.dir, { recursive: true, force: true });
+    rmSync(s.mailboxDir, { recursive: true, force: true });
+  }
+});
+
+test("Fix2(b): rebinding a READY task that would CHANGE the mission operation is refused; the READY record is untouched", () => {
+  const s = readyMissionSetup({ permitted_operations: ["commit_local", "push"] });
+  try {
+    assert.throws(
+      () => s.sup.bindTask(bindOpts(s.mailboxDir, s.repo, { operation: "push" })),
+      /READY.*required|required.*READY|READY.*mission|mission.*READY|READY.*binding|binding.*READY/,
+    );
+    const saved = readRecord(s.mailboxDir, "I#395");
+    assert.equal(saved.state, "READY");
+    assert.equal(saved.seq, s.ready.seq);
+    assert.deepEqual(saved.mission_binding, s.bound.mission_binding);
+  } finally {
+    rmSync(s.repo.dir, { recursive: true, force: true });
+    rmSync(s.mailboxDir, { recursive: true, force: true });
+  }
+});
+
+test("Fix2(c): an idempotent READY rebind with identical binding and checks stays a no-op success", () => {
+  const s = readyMissionSetup();
+  try {
+    const again = s.sup.bindTask(bindOpts(s.mailboxDir, s.repo, { operation: "commit_local" }));
+    assert.equal(again.state, "READY");
+    assert.equal(again.seq, s.ready.seq);
+    assert.deepEqual(again.mission_binding, s.bound.mission_binding);
+    assert.deepEqual(again.required_checks, ["unit"]);
+    const saved = readRecord(s.mailboxDir, "I#395");
+    assert.equal(saved.state, "READY");
+    assert.equal(saved.seq, s.ready.seq);
+  } finally {
+    rmSync(s.repo.dir, { recursive: true, force: true });
+    rmSync(s.mailboxDir, { recursive: true, force: true });
+  }
+});
+
+test("Fix2: without the env key, an opts-supplied signing key does not rescue loading (fail-closed); nothing persists (fresh process: the key is pinned once per process)", () => {
+  const mailboxDir = mkdtempSync(join(tmpdir(), "orch-mission-box-"));
+  try {
+    writeMission(mailboxDir);
+    const out = spawnNoKeyBind({ dir: mailboxDir, run: "r1", task: "I#395", pew_run_id: RUN_A, mission_id: MISSION_ID, operation: "commit_local", mission_signing_key: TEST_MISSION_KEY });
+    assert.match(out, /^REFUSED:.*ORCH_MISSION_HMAC_KEY|signing key/);
+    assert.throws(() => readRecord(mailboxDir, "I#395"), /ENOENT/);
+  } finally {
     rmSync(mailboxDir, { recursive: true, force: true });
   }
 });
