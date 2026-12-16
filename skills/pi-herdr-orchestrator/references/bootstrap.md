@@ -30,7 +30,7 @@ The bootstrap defaults to a read-only dry run. `--apply` is required for mutatio
 
 Every repository managed by Pi Herdr Orchestrator must be initialized using `init-repository.mjs --apply`. This script provisions:
 
-- **Git Baseline:** A checkout is on the baseline when its branch is main, or its HEAD is detached at refs/remotes/origin/main; anything else is not the baseline and is refused before mutation. Non-Git directories are initialized on branch `main`; existing Git repositories report the actual branch or commit when refused. Creates `.worktrees/` after this baseline check.
+- **Git Baseline:** For recursive discovery and standalone bootstrap, a checkout is on the baseline when its branch is main, or its HEAD is detached at refs/remotes/origin/main; anything else is not the baseline and is refused before mutation. Direct repository initialization also accepts the configured `dev` integration branch, but `--bootstrap` still requires the release baseline so it can create or reuse the external `dev` worktree. Non-Git directories are initialized on branch `main`; existing Git repositories report the actual branch or commit when refused. Creates `.worktrees/` after this caller-specific baseline check.
 - **Gitignore Policies:** Ensures `.worktrees/`, `.codegraph/`, and `.atl/` are excluded from Git.
 - **Engram Memory Identity:** Establishes `.git/engram-project-identity.json` with a dedicated UUID and project name so memories are strictly scoped.
 - **Guardian Angel Gate:** Generates `.gga` configuration and baseline repository `AGENTS.md` guidelines.

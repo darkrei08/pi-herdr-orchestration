@@ -128,8 +128,8 @@ if (bootstrap) {
 const isGitRepo = Boolean(resolveGitDir(targetDir));
 if (isGitRepo) {
   const baseline = readBootstrapBaseline(targetDir);
-  if (!isBootstrapBaseline(baseline)) {
-    status("git-baseline", "blocked", bootstrapBaselineFailure(baseline));
+  if (!isBootstrapBaseline(baseline, "dev")) {
+    status("git-baseline", "blocked", bootstrapBaselineFailure(baseline, "dev"));
     console.log(`\nResult: ${apply ? "failed (1)" : "blocked"}`);
     process.exit(apply ? 1 : 0);
   }

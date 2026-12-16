@@ -9,6 +9,12 @@ import { buildDevelopmentPlan, canonicalPath } from "./worktree-factory.mjs";
 export const UI_MARKER = "↓ Jump to latest message · Ctrl+End";
 export const BOOTSTRAP_BASELINE_DEFINITION = "a checkout is on the baseline when its branch is main, or its HEAD is detached at refs/remotes/origin/main; anything else is not the baseline and is refused before mutation";
 
+function bootstrapBaselineDefinition(integrationBranch) {
+  return integrationBranch === "main"
+    ? BOOTSTRAP_BASELINE_DEFINITION
+    : `a checkout is on the baseline when its branch is main or its configured integration branch (${integrationBranch}), or its HEAD is detached at refs/remotes/origin/main; anything else is not the baseline and is refused before mutation`;
+}
+
 function projectSlug(projectName) {
   return projectName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "repository";
 }
@@ -55,16 +61,17 @@ export function readBootstrapBaseline(targetDir) {
   };
 }
 
-export function isBootstrapBaseline({ branch, head, originMain }) {
-  return branch === "main" || (!branch && Boolean(head && originMain && head === originMain));
+export function isBootstrapBaseline({ branch, head, originMain }, integrationBranch = "main") {
+  return branch === "main" || branch === integrationBranch || (!branch && Boolean(head && originMain && head === originMain));
 }
 
-export function bootstrapBaselineFailure(status) {
-  if (isBootstrapBaseline(status)) return null;
+export function bootstrapBaselineFailure(status, integrationBranch = "main") {
+  if (isBootstrapBaseline(status, integrationBranch)) return null;
   const { branch, head, originMain } = status;
+  const definition = bootstrapBaselineDefinition(integrationBranch);
   return branch
-    ? `current branch ${branch}; ${BOOTSTRAP_BASELINE_DEFINITION}`
-    : `detached HEAD ${head ?? "unknown"}; ${BOOTSTRAP_BASELINE_DEFINITION}${originMain ? ` (origin/main is ${originMain})` : ""}`;
+    ? `current branch ${branch}; ${definition}`
+    : `detached HEAD ${head ?? "unknown"}; ${definition}${originMain ? ` (origin/main is ${originMain})` : ""}`;
 }
 
 function parseEnvelope(output, label) {
