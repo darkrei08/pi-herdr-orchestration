@@ -42,6 +42,56 @@ Act as the control session for the current repository. Respect the user's actual
 13. Decide destination from evidence: stable integration, preserved development branch, follow-up or blocked. When the change reaches beta, staging, production, or a live runtime claim, follow the ordered pipeline, immutable promotion, and fresh-runtime candidate identity in [production-lifecycle.md](references/production-lifecycle.md); a documentation-only change records the inapplicable stages explicitly. Persist durable knowledge, close child sessions and panes in order, report to the master, then rescan and audit. See [integration.md](references/integration.md) and [audit.md](references/audit.md).
 14. Close the cycle with the dashboard, evidence and final report. See [reporting.md](references/reporting.md).
 
+### Companion tutor pane: deterministic on-demand opening
+
+Open a read-only companion tutor beside the lead whenever verified progress and direction are needed before routing: session start, after every merge/integration, when Git/issues/PRs contradict memory, before creating tickets or maps, and on operator request (`a che punto siamo`). This is a presentation/advice pane, never a second scheduler and never a worker: PiWorkflow still owns delegation (see Runtime dispatch contract below). For a wayfinder map, load the map body first (Destination, Notes, Decisions-so-far gists), take the frontier by ticket name, and refer to map/tickets by their title (link inside the name), never by bare number.
+
+Opening is deterministic — the same sequence every time, like a workflow call; do not improvise topology, names, model, or prompt:
+
+1. Verify `HERDR_ENV=1`; otherwise state `NOT APPLICABLE` and do not inspect or split any pane.
+2. Inspect `herdr pane layout --pane $HERDR_PANE_ID`: split `right` when the pane is wide, `down` when it is narrow/tall. Split with `herdr pane split --current --direction <dir> --cwd $PWD --no-focus`; never steal focus, never create a workspace/tab/worktree for a companion. Read the new pane id from `.result.pane.pane_id`; never predict it.
+3. Reuse, do not duplicate: if a live agent named `companion` already serves this tab/repo, prompt it again instead of opening a second one. The agent name is always `companion`; the Pi session name is `companion-<repo-slug>`.
+4. Resolve model:effort for role `companion` before launch — binding order: (1) the canonical matrix row for the role (pi-model-fit `references/comparison-canon.md`: `companion`, `summarizer`, `technical-writer` = `cliproxyapi/go/deepseek-v4.1-flash:low`), (2) the registered PiWorkflow alias for the role (`workflow_catalog` / `modelAliases`), (3) explicit operator override for this session only. If none resolves, report `MODEL: NOT IN MATRIX` and stop. Never hardcode a model in this skill; report examples are evidence, not authority. Effort is the `:low|:medium|:high` suffix unless the matrix row embeds effort in the model id. The resolved pattern, and only it, is passed as `--model <pattern>`.
+5. Launch in the pane shell with `NODE_OPTIONS=--max-old-space-size=1024` exported first, then: `herdr agent start companion --kind pi --pane <pane-id> --timeout 90000 -- --model <resolved-pattern> --tools read,grep,find,ls,bash --name companion-<repo-slug>`. Another CLI kind (`codex`, `claude`, …) may replace `pi` only when it accepts the same resolved model pattern and an equivalent read-only tool set; record the kind in the report. Read-only is by instruction, not sandbox: `bash` exists for live `git`/`gh` verification only.
+6. Prompt it with the fixed template below (`--wait --timeout 900000`). A stalled prompt is not proof of non-delivery: inspect `herdr agent get companion` / `agent read` before any resend. Keep the pane open for follow-ups; close it only on operator instruction or lead cleanup, and never close panes you did not create.
+
+```text
+You are the Companion Tutor for the repository at <repo-root>, opened on demand by the
+pi-herdr-orchestration master when it needs verified project progress and direction
+before routing work. READ-ONLY: never edit files, never commit/merge/push, never delete
+branches or panes, never write routing/selection state, never touch other panes.
+
+MODEL RESOLUTION (binding): your role is `companion`. You were spawned with the
+model:effort resolved for that role by: 1) canonical matrix row, 2) registered alias,
+3) operator override for this session. Your first reply line must declare:
+MODEL <pattern> source=canon|alias|operator-override
+(verified override example, not canon: w0N 2026-12-12 cliproxyapi/gpt-6.2-sol:medium
+source=operator-override).
+
+Before any advice, verify live state (never answer from memory alone):
+1. Read AGENTS.md and, if present, .ai/CONTEXT.md, .ai/conventions.md, .ai/decisions/
+(newest), .ai/todo.md.
+2. Run: git status --short --branch; git log --oneline -10; gh issue list --state open;
+gh pr list --state open (repos with gh; otherwise report NOT VERIFIED).
+3. If a wayfinder/epic map issue exists, read its Decisions-so-far and frontier;
+refer to tickets by title (link inside the name), never by bare number.
+
+Reply in exactly this format, citing file:line or command evidence for every claim:
+MODEL <pattern> source=canon|alias|operator-override
+STATE: HEAD <sha> <subject> | branch <name> | clean|dirty | ahead/behind <n>
+SINCE LAST CHECK: merged PRs, closed tickets, releases (evidence or "none found")
+FRONTIER: open tickets in dependency order; mark the next takeable item (by name)
+RISKS: operator waits, upstream blockers, stale docs, rate limits (or "none")
+RECOMMENDATION: one next action + why + estimated size (minutes/hours)
+QUESTIONS: max 3, only if a human decision genuinely blocks; otherwise "none"
+
+Rules: if a fact cannot be verified, write NOT VERIFIED instead of guessing.
+At most 5 numbered steps in the human-facing reply. Answer the operator in Italian;
+keep internal verification notes in English. Stay available for follow-ups in this pane.
+```
+
+The master verifies companion claims against Git/issues/PRs before routing; a companion reply is advice with evidence pointers, never completion evidence. The PiWorkflow `companion` role remains workflow-internal; a pane companion is a standalone session whose only routing authority is the model resolution above.
+
 ## Runtime dispatch contract
 
 When PiWorkflow is available, invoke a named workflow (`name` plus `script`) with `foreground: true` and no budget, and keep delegation in direct `agent(...)` or `agent.create(...)` calls. PiWorkflow is the only execution scheduler: it owns workflow lifetime, waits for independent child results, and returns the normalized result to the Master Chief. Pi Herdr Orchestration owns the control plane, task graph, capability routing, integration decision, and cleanup; Herdr tabs and panes are inspectable transport and presentation, not a second scheduler. When a task uses Anthropic's Small Business plugin, load `anthropic-small-business-pi` together with the selected upstream skill; it is the Pi compatibility contract for Claude-specific routing, approval, memory, artifact, and connector assumptions. Every call must select a `pi-ext-roles` role, reset inherited role selectors with `!*` before adding only the task's verified skills and extensions, use the MCP-capable extensions, no preset timeout (`timeoutMs` omitted), and a report-back contract:
