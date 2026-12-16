@@ -40,6 +40,7 @@
       "items": { "$ref": "#/$defs/check" }
     },
     "budget_ref": { "$ref": "#/$defs/budget_ref" },
+    "signature": { "type": "string", "description": "HMAC-SHA256 hex over canonical record minus signature; loader requires both a supervisor-pinned signing key (ORCH_MISSION_HMAC_KEY) and a valid signature, fail-closed" },
     "authorized_branches": {
       "type": "array",
       "items": { "type": "string", "minLength": 1, "maxLength": 256 }
@@ -55,14 +56,15 @@
   },
   "$defs": {
     "repository": {
+      "description": "Canonical repository slug: owner/repo for github.com remotes; <host>/owner/repo for any other host (e.g. other-host/owner/repo). Compared exactly against the worktree origin remote's canonical slug.",
       "oneOf": [
-        { "type": "string", "minLength": 3, "pattern": "^[^/\\s]+/[^/\\s]+$" },
+        { "type": "string", "minLength": 3, "pattern": "^[^/\\s]+/[^/\\s]+(/[^/\\s]+)?$" },
         {
           "type": "object",
           "required": ["slug"],
           "additionalProperties": true,
           "properties": {
-            "slug": { "type": "string", "minLength": 3, "pattern": "^[^/\\s]+/[^/\\s]+$" }
+            "slug": { "type": "string", "minLength": 3, "pattern": "^[^/\\s]+/[^/\\s]+(/[^/\\s]+)?$" }
           }
         }
       ]
