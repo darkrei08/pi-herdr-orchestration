@@ -474,10 +474,10 @@ node scripts/init-repo.mjs --dir /path/to/my-repo --apply --bootstrap
 node scripts/init-repositories.mjs --parent /path/to/repos --apply --bootstrap
 ```
 
-The recursive command only covers the supplied parent and its deduplicated Git roots; a checkout is on the baseline when its branch is main, or its HEAD is detached at refs/remotes/origin/main; anything else is not the baseline and is refused before mutation. Its bootstrap is not evidence for Windows or Proxmox/LXC; run those authorized runtime checks separately. A conflicting `.pi/workflow-owner.json` is reported as `BLOCKED` and is never overwritten. Invalid PiWorkflow settings block `--bootstrap` before mutations, and the standalone bootstrap requires `enableFullyInspectableMode: true`.
+The recursive command only covers the supplied parent and its deduplicated Git roots; a checkout is on the baseline when its branch is main, or its HEAD is detached at refs/remotes/origin/main; anything else is not the baseline and is refused before mutation. Direct repository initialization also accepts the configured `dev` integration branch, but recursive discovery and standalone bootstrap do not; `--bootstrap` starts from the release baseline so it can create or reuse the external `dev` worktree. Its bootstrap is not evidence for Windows or Proxmox/LXC; run those authorized runtime checks separately. A conflicting `.pi/workflow-owner.json` is reported as `BLOCKED` and is never overwritten. Invalid PiWorkflow settings block `--bootstrap` before mutations, and the standalone bootstrap requires `enableFullyInspectableMode: true`.
 
 This command automatically configures:
-- **Git Baseline:** Uses the baseline definition above and creates `.worktrees/`.
+- **Git Baseline:** Uses the caller-specific baseline definitions above and creates `.worktrees/`.
 - **Gitignore Rules:** Appends `.worktrees/`, `.codegraph/`, and `.atl/` to `.gitignore`.
 - **PiWorkflow + Herdr transport:** Writes trusted `.pi/pi-extensible-workflows/settings.json` with `extensionSettings.herdr.enableFullyInspectableMode: true`, preserving existing workflow settings and unrelated keys so workflow agents launch as ordered numbered tabs.
 - **Engram Memory Identity:** Generates `.git/engram-project-identity.json` for isolated, persistent repository memory.
