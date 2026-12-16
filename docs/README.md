@@ -7,6 +7,8 @@ document; follow the link for status and detail.
 ## Contracts and runbooks (root)
 
 - [context-window-policy.md](context-window-policy.md) — Context window policy.
+- [MIGRATION-HANDOFF.md](MIGRATION-HANDOFF.md) — Emergency consolidation and server-migration handoff (recovery refs, verification, portability).
+- [RECOVERY-MANIFEST.json](RECOVERY-MANIFEST.json) — Machine-readable inventory of every preserved ref, worktree, stash and backup.
 - [development-flow.md](development-flow.md) — Development flow.
 - [durable-recovery.md](durable-recovery.md) — Durable recovery matrix (ORCH-09, #292).
 - [governance-cli.md](governance-cli.md) — pi-harness-governance CLI — Pi Harness Governance (EAHG).

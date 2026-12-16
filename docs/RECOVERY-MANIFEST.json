@@ -1,0 +1,609 @@
+{
+  "schema": "pi-herdr-orchestration/recovery-manifest/v1",
+  "generated_at": "2026-12-16T16:13:12.921Z",
+  "mission": "Emergency repository consolidation, disaster recovery and server migration readiness",
+  "repository": {
+    "name": "pi-herdr-orchestration",
+    "name_with_owner": "darkrei08/pi-herdr-orchestration",
+    "remote": "https://github.com/darkrei08/pi-herdr-orchestration",
+    "default_branch": "main",
+    "integration_branch": "dev",
+    "public": true
+  },
+  "dev": {
+    "baseline_sha": "12d57127d605c8310c70f237320894b4cf4cb36d",
+    "baseline_subject": "Merge pull request #411 from darkrei08/fix/came07-skillfit-dispatch",
+    "consolidation_branch": "prestaged/dev-20261216-163226",
+    "final_dev_sha": "recorded after the consolidation pull request merges; the merge commit becomes the dev head and this field is updated on the consolidation branch",
+    "consolidation_base_sha": "12d57127d605c8310c70f237320894b4cf4cb36d"
+  },
+  "verification": {
+    "branch": "origin/dev at 12d5712, re-run on the consolidation branch head",
+    "command_results": {
+      "lint": "PASS",
+      "check": "PASS",
+      "test": "PASS",
+      "rust-fmt-check": "BLOCKED",
+      "rust-check": "PASS"
+    },
+    "notes": [
+      "lint: node scripts/lint.mjs",
+      "check: node scripts/check.mjs",
+      "test: node --test over the 18 suites listed in package.json \"test\" (318 tests)",
+      "rust-check: cargo check on rust/orchestrator-core",
+      "rust-fmt-check BLOCKED: rustfmt component is not installed for toolchain stable-x86_64-unknown-linux-gnu"
+    ],
+    "not_run": [
+      "GitHub Actions Validate matrix on macOS/Windows for the consolidation commit (runs on the pull request)",
+      "npm run check:mcp, check:anthropic-small-business, test:roster, factory (need a live Pi/Herdr host)",
+      "container-test-matrix rows (Docker is intentionally stopped on the unstable host)"
+    ]
+  },
+  "recovery_refs": {
+    "remote_prefix": "prestaged/",
+    "total_prestaged_refs": 113,
+    "stashes": [
+      {
+        "origin": "stash@{0}",
+        "local_sha": "80951b886151d8bc7e79ba4c0aaae857ff5965dc",
+        "remote_ref": "prestaged/stash/pi-herdr-orchestration--0-20261216-154500",
+        "remote_sha": "80951b886151d8bc7e79ba4c0aaae857ff5965dc",
+        "preserved": true
+      },
+      {
+        "origin": "stash@{1}",
+        "local_sha": "e61702e126cae39d532829dfa269d171306016fa",
+        "remote_ref": "prestaged/stash/pi-herdr-orchestration--1-20261216-154500",
+        "remote_sha": "e61702e126cae39d532829dfa269d171306016fa",
+        "preserved": true
+      }
+    ],
+    "worktree_snapshots": [
+      {
+        "worktree": "/root/git/personale/pi.dev/pi-herdr-orchestration",
+        "branch_at_snapshot": "feat/production-lifecycle-transport",
+        "head_at_snapshot": "a364282eba99a3a206afc211e2ceca835bb03bcd",
+        "recovery_ref": "prestaged/worktree/root-20261216-163226",
+        "snapshot_commit": "e890d182273ac95a3b8203a7bc6229d6a5b110ad",
+        "changed_files": 3
+      },
+      {
+        "worktree": "/root/.herdr/worktrees/pi-herdr-orchestration/archify-readme",
+        "branch_at_snapshot": "docs/archify-readme-description",
+        "head_at_snapshot": "54067175004b70f329fdd5ca7b7b35939021ca5d",
+        "recovery_ref": "prestaged/worktree/herdr-archify-readme-20261216-163226",
+        "snapshot_commit": "7e935990eb98ecf5e45962ddd42c3043fefa4e85",
+        "changed_files": 2
+      },
+      {
+        "worktree": "/root/.herdr/worktrees/pi-herdr-orchestration/came02-cliop",
+        "branch_at_snapshot": "fix/came02-cli-operation",
+        "head_at_snapshot": "705dac574d7207f77f8209035448d789baa730b6",
+        "recovery_ref": "prestaged/worktree/herdr-came02-cliop-20261216-163226",
+        "snapshot_commit": "eca695982aabbdb04ce5ced6f3de4dbe4dae9834",
+        "changed_files": 3
+      },
+      {
+        "worktree": "/root/.herdr/worktrees/pi-herdr-orchestration/dev",
+        "branch_at_snapshot": "dev",
+        "head_at_snapshot": "54067175004b70f329fdd5ca7b7b35939021ca5d",
+        "recovery_ref": "prestaged/worktree/herdr-dev-20261216-163226",
+        "snapshot_commit": "2b92fc7c74e466d35ec788b9c56fe9d4000cfc4f",
+        "changed_files": 2
+      },
+      {
+        "worktree": "/root/.herdr/worktrees/pi-herdr-orchestration/docs-archify-readme",
+        "branch_at_snapshot": "docs/archify-readme",
+        "head_at_snapshot": "54067175004b70f329fdd5ca7b7b35939021ca5d",
+        "recovery_ref": "prestaged/worktree/herdr-docs-archify-readme-20261216-163226",
+        "snapshot_commit": "3e86f80f33bd0a28e14c6db9d5e75d21aed12a20",
+        "changed_files": 2
+      },
+      {
+        "worktree": "/root/.herdr/worktrees/pi-herdr-orchestration/eahg-01",
+        "branch_at_snapshot": "research/eahg-01-ownership",
+        "head_at_snapshot": "cefa8f6aafd1af6563d075969f093d37c32a503c",
+        "recovery_ref": "prestaged/worktree/herdr-eahg-01-20261216-163226",
+        "snapshot_commit": "52befd7942cd9d2e25b651374254c48891d044d4",
+        "changed_files": 2
+      },
+      {
+        "worktree": "/root/.herdr/worktrees/pi-herdr-orchestration/eahg-02",
+        "branch_at_snapshot": "research/eahg-02-contract",
+        "head_at_snapshot": "901fd85be28b19a85418b2c9408b3a46a4c7bfc0",
+        "recovery_ref": "prestaged/worktree/herdr-eahg-02-20261216-163226",
+        "snapshot_commit": "742b0d2baad9c76f396c2dcfc395d9eeb18dafaa",
+        "changed_files": 2
+      },
+      {
+        "worktree": "/root/.herdr/worktrees/pi-herdr-orchestration/eahg-05",
+        "branch_at_snapshot": "research/eahg-05-inventory",
+        "head_at_snapshot": "199b8ec87187b1aa25db4571d3ea4eb4998e4520",
+        "recovery_ref": "prestaged/worktree/herdr-eahg-05-20261216-163226",
+        "snapshot_commit": "d0741d4d5cebf0d77fd628aec6d508354ff4eea7",
+        "changed_files": 2
+      },
+      {
+        "worktree": "/root/.herdr/worktrees/pi-herdr-orchestration/init-dev-baseline",
+        "branch_at_snapshot": "fix/init-dev-baseline",
+        "head_at_snapshot": "91b84a38e9bc8e84a2f5474f3fcd60db6f2f83b7",
+        "recovery_ref": "prestaged/worktree/herdr-init-dev-baseline-20261216-163226",
+        "snapshot_commit": "771e19a0f3d1cfb2b5396275e35fd2620a78e2dd",
+        "changed_files": 7
+      },
+      {
+        "worktree": "/root/.herdr/worktrees/pi-herdr-orchestration/master-orchestration-reconciliation",
+        "branch_at_snapshot": "feat/master-orchestration-reconciliation",
+        "head_at_snapshot": "4c75ee781737cf3d95cdb64be54dc0fe5679a664",
+        "recovery_ref": "prestaged/worktree/herdr-master-orchestration-reconciliation-20261216-163226",
+        "snapshot_commit": "28387258939920b2254231e730ce4d395955a37c",
+        "changed_files": 13
+      },
+      {
+        "worktree": "/root/.herdr/worktrees/pi-herdr-orchestration/release-1.10.0",
+        "branch_at_snapshot": "chore/release-1.10.0",
+        "head_at_snapshot": "6cd4d36917db121297e6faf3b3898575054bda22",
+        "recovery_ref": "prestaged/worktree/herdr-release-1.10.0-20261216-163226",
+        "snapshot_commit": "1c95a114cea665fd114fe89de137f79a7e925d32",
+        "changed_files": 2
+      },
+      {
+        "worktree": "/root/.herdr/worktrees/pi-herdr-orchestration/ticket-241-args-guard",
+        "branch_at_snapshot": "ticket/241-args-guard",
+        "head_at_snapshot": "1f290273bf861b0033c6e6606d67bbe286eb7621",
+        "recovery_ref": "prestaged/worktree/herdr-ticket-241-args-guard-20261216-163226",
+        "snapshot_commit": "3f279d47035d49f9eb3fd07904506e339e7f24dc",
+        "changed_files": 2
+      },
+      {
+        "worktree": "/root/.herdr/worktrees/pi-herdr-orchestration/ticket-242-review-scope",
+        "branch_at_snapshot": "ticket/242-review-scope",
+        "head_at_snapshot": "227a4453556354c838963826cd41c1950de59e15",
+        "recovery_ref": "prestaged/worktree/herdr-ticket-242-review-scope-20261216-163226",
+        "snapshot_commit": "6c50a787f0387aa021cfc9a5d9522c837fca3f6c",
+        "changed_files": 2
+      },
+      {
+        "worktree": "/root/.herdr/worktrees/pi-herdr-orchestration/ticket-243-execution-graph-observability",
+        "branch_at_snapshot": "ticket/243-execution-graph-observability",
+        "head_at_snapshot": "c0b7f590997da019459ba983748beb6b453b536e",
+        "recovery_ref": "prestaged/worktree/herdr-ticket-243-execution-graph-observability-20261216-163226",
+        "snapshot_commit": "ff01eb4bb9436c23c0d117583297b087da9ae81d",
+        "changed_files": 2
+      },
+      {
+        "worktree": "/root/.herdr/worktrees/pi-herdr-orchestration/ticket-244-repo-memory",
+        "branch_at_snapshot": "ticket/244-repo-memory",
+        "head_at_snapshot": "42d9af99adcfc96fe37b67562b2616e37037ea70",
+        "recovery_ref": "prestaged/worktree/herdr-ticket-244-repo-memory-20261216-163226",
+        "snapshot_commit": "0ba71d32c0ca2d3d94983eb374d91778d63fe490",
+        "changed_files": 2
+      },
+      {
+        "worktree": "/root/.herdr/worktrees/pi-herdr-orchestration/ticket-245-supervision-attach",
+        "branch_at_snapshot": "ticket/245-supervision-attach",
+        "head_at_snapshot": "6013d7fa1278b72143ae7210a583ee7ccdf4c920",
+        "recovery_ref": "prestaged/worktree/herdr-ticket-245-supervision-attach-20261216-163226",
+        "snapshot_commit": "0add811b31b31c3efae10ce4df29d8e07139be38",
+        "changed_files": 2
+      },
+      {
+        "worktree": "/root/.herdr/worktrees/pi-herdr-orchestration/ticket-246-live-visibility",
+        "branch_at_snapshot": "fix/live-visibility-remote-state",
+        "head_at_snapshot": "61b6056bc83a4d0dd8515f71e8b656321ee28180",
+        "recovery_ref": "prestaged/worktree/herdr-ticket-246-live-visibility-20261216-163226",
+        "snapshot_commit": "396994cb594f896213a4325f07c324615860a9ee",
+        "changed_files": 2
+      },
+      {
+        "worktree": "/root/.herdr/worktrees/pi-herdr-orchestration/ticket-247-run-history",
+        "branch_at_snapshot": "ticket/247-run-history",
+        "head_at_snapshot": "a268dee2dc9c71847d8291e931153357a5002505",
+        "recovery_ref": "prestaged/worktree/herdr-ticket-247-run-history-20261216-163226",
+        "snapshot_commit": "618a542e44f77f58d098a7702a7455d3742d4101",
+        "changed_files": 2
+      },
+      {
+        "worktree": "/root/.herdr/worktrees/pi-herdr-orchestration/ticket-260-test-changed",
+        "branch_at_snapshot": "ticket/260-test-changed",
+        "head_at_snapshot": "f615281f926a47a734a495349a6e2649e6d223fa",
+        "recovery_ref": "prestaged/worktree/herdr-ticket-260-test-changed-20261216-163226",
+        "snapshot_commit": "79a360d16043f79847553c1d78bfe3f04b9ff7da",
+        "changed_files": 2
+      },
+      {
+        "worktree": "/root/.herdr/worktrees/pi-herdr-orchestration/ticket-261-withworktree-capability",
+        "branch_at_snapshot": "ticket/261-withworktree-capability",
+        "head_at_snapshot": "bc8d2184efe648ba3e97e47109581fa237b6b379",
+        "recovery_ref": "prestaged/worktree/herdr-ticket-261-withworktree-capability-20261216-163226",
+        "snapshot_commit": "6bd256ec9ac0b84fceb3dae59d90cdd83b0bbbbf",
+        "changed_files": 2
+      },
+      {
+        "worktree": "/root/.herdr/worktrees/pi-herdr-orchestration/worktree-calm-cloud-51c9",
+        "branch_at_snapshot": "worktree/calm-cloud-51c9",
+        "head_at_snapshot": "cc7fc0543df221f528467da3767c070fe25899f5",
+        "recovery_ref": "prestaged/worktree/herdr-worktree-calm-cloud-51c9-20261216-163226",
+        "snapshot_commit": "607846ea0bfdf5e813bfda7cf5f901ee9e565eb8",
+        "changed_files": 4
+      },
+      {
+        "worktree": "/root/.herdr/worktrees/pi-herdr-orchestration/worktree-calm-forest-0819",
+        "branch_at_snapshot": "worktree/calm-forest-0819",
+        "head_at_snapshot": "ddf150e19024f9e3359e67d2dad0bff1bae9a565",
+        "recovery_ref": "prestaged/worktree/herdr-worktree-calm-forest-0819-20261216-163226",
+        "snapshot_commit": "0069de9e2a31b34337e5dc0062d1ace4b1f31ed5",
+        "changed_files": 4
+      },
+      {
+        "worktree": "/root/.herdr/worktrees/pi-herdr-orchestration/worktree-dev-new",
+        "branch_at_snapshot": "worktree/dev-new-reconciled",
+        "head_at_snapshot": "12d57127d605c8310c70f237320894b4cf4cb36d",
+        "recovery_ref": "prestaged/worktree/herdr-worktree-dev-new-20261216-163226",
+        "snapshot_commit": "b62d68ea5e30319e41385cf7660bb1722338a19b",
+        "changed_files": 1
+      },
+      {
+        "worktree": "/root/.herdr/worktrees/pi-herdr-orchestration/worktree-out-tipe",
+        "branch_at_snapshot": "feat/remove-serena",
+        "head_at_snapshot": "9bc6aabf32e7a51522a84a3a172d405042f722e7",
+        "recovery_ref": "prestaged/worktree/herdr-worktree-out-tipe-20261216-163226",
+        "snapshot_commit": "e7a81aec09ffec6306e01e134a1c3f1179956734",
+        "changed_files": 4
+      },
+      {
+        "worktree": "/root/.herdr/worktrees/pi-herdr-orchestration/worktree-skill-repository-governance",
+        "branch_at_snapshot": "worktree/skill-repository-governance",
+        "head_at_snapshot": "a364282eba99a3a206afc211e2ceca835bb03bcd",
+        "recovery_ref": "prestaged/worktree/herdr-worktree-skill-repository-governance-20261216-163226",
+        "snapshot_commit": "51caef89c59becbfa3ccf1c543788965ff3d7836",
+        "changed_files": 9
+      },
+      {
+        "worktree": "/root/git/personale/pi.dev/pi-herdr-orchestration/.worktrees/context-window-supervision-175/.worktrees/ticket-map-20261129",
+        "branch_at_snapshot": "docs/ticket-map-20261129",
+        "head_at_snapshot": "c60bf71aeaa564672cb30f6532ac4d01000c662d",
+        "recovery_ref": "prestaged/worktree/main-.worktrees-ticket-map-20261129-20261216-163226",
+        "snapshot_commit": "f07a17f6d50210b48337ea27a898828e135f6fe3",
+        "changed_files": 5
+      },
+      {
+        "worktree": "/root/git/personale/pi.dev/pi-herdr-orchestration/.worktrees/fix-release-tag-validation",
+        "branch_at_snapshot": "fix/release-tag-validation",
+        "head_at_snapshot": "ddf150e19024f9e3359e67d2dad0bff1bae9a565",
+        "recovery_ref": "prestaged/worktree/main-.worktrees-fix-release-tag-validation-20261216-163226",
+        "snapshot_commit": "3240d6106da4bc0165542e4966d48df78d8ca42a",
+        "changed_files": 3
+      },
+      {
+        "worktree": "/root/git/personale/pi.dev/pi-herdr-orchestration/.worktrees/herdr-cross-platform-clients",
+        "branch_at_snapshot": "worktree/herdr-cross-platform-clients",
+        "head_at_snapshot": "ce942ca052c9a3b96d56e6ef940f3e97a5045821",
+        "recovery_ref": "prestaged/worktree/main-.worktrees-herdr-cross-platform-clients-20261216-163226",
+        "snapshot_commit": "c7d6d742127869bb2fc684d633baed02ab461687",
+        "changed_files": 6
+      },
+      {
+        "worktree": "/root/git/personale/pi.dev/pi-herdr-orchestration/.worktrees/release-full-v1.3.0",
+        "branch_at_snapshot": "release/full-v1.3.0",
+        "head_at_snapshot": "c2615f2e02052113d218261fd866cd114eb8502e",
+        "recovery_ref": "prestaged/worktree/main-.worktrees-release-full-v1.3.0-20261216-163226",
+        "snapshot_commit": "623047e1a992313cb67614e757592c63399428e6",
+        "changed_files": 6
+      },
+      {
+        "worktree": "/root/git/personale/pi.dev/pi-herdr-orchestration/.worktrees/research-decisions",
+        "branch_at_snapshot": "docs/external-repository-decisions",
+        "head_at_snapshot": "91b84a38e9bc8e84a2f5474f3fcd60db6f2f83b7",
+        "recovery_ref": "prestaged/worktree/main-.worktrees-research-decisions-20261216-163226",
+        "snapshot_commit": "f9341b2266f6a535498c5a0163f99d6ebdffe289",
+        "changed_files": 1
+      },
+      {
+        "worktree": "/root/git/personale/pi.dev/pi-herdr-orchestration/.worktrees/telegram-evidence-report",
+        "branch_at_snapshot": "feat/telegram-evidence-report",
+        "head_at_snapshot": "ddcb2f4c675d2e9aead093d1834d13cd0ebfe3a0",
+        "recovery_ref": "prestaged/worktree/main-.worktrees-telegram-evidence-report-20261216-163226",
+        "snapshot_commit": "aaa34989caa8b045aac2c33330f187fbde5ae591",
+        "changed_files": 10
+      },
+      {
+        "worktree": "/root/git/personale/pi.dev/pi-herdr-orchestration/.worktrees/unblock-local",
+        "branch_at_snapshot": "fix/local-unblock-20261123",
+        "head_at_snapshot": "d934ea605de7ddbf923abc3735846e80e44935a3",
+        "recovery_ref": "prestaged/worktree/main-.worktrees-unblock-local-20261216-163226",
+        "snapshot_commit": "2fcfe229102368c8110edfcdeb235338944a29cf",
+        "changed_files": 24
+      },
+      {
+        "worktree": "/root/git/personale/pi.dev/pi-herdr-orchestration/.worktrees/wt-research",
+        "branch_at_snapshot": "docs/skill-trigger-standards",
+        "head_at_snapshot": "690de64760d68d7a7485f681560fbbe6c1ad224d",
+        "recovery_ref": "prestaged/worktree/main-.worktrees-wt-research-20261216-163226",
+        "snapshot_commit": "57ec0ef68cc310c32ffe9411fbec0e55e1883735",
+        "changed_files": 1
+      }
+    ],
+    "branch_recoveries": [
+      {
+        "ref": "prestaged/recovery/feat-execution-graph-report-adapter-local-20261216-163226",
+        "sha": "b91bc34bd6b2266d7405968caccde60eba9dcff5"
+      },
+      {
+        "ref": "prestaged/recovery/feat-herdr-pane-nesting-local-20261216-163226",
+        "sha": "597260e34bce0bb68d0a2fe267030c1b400bd76a"
+      },
+      {
+        "ref": "prestaged/recovery/main-local-20261216-163226",
+        "sha": "8ed2fb46ced64e0b6538e1400971616f4696e195"
+      },
+      {
+        "ref": "prestaged/recovery/pi-herdr-orchestration-eahg-01-20261216-160000",
+        "sha": "cefa8f6aafd1af6563d075969f093d37c32a503c"
+      },
+      {
+        "ref": "prestaged/recovery/pi-herdr-orchestration-eahg-02-20261216-160000",
+        "sha": "901fd85be28b19a85418b2c9408b3a46a4c7bfc0"
+      },
+      {
+        "ref": "prestaged/recovery/pi-herdr-orchestration-eahg-03-20261216-160000",
+        "sha": "355b2d4d59e6b17cdcbe98b0d662a63d91831ce7"
+      },
+      {
+        "ref": "prestaged/recovery/pi-herdr-orchestration-eahg-04-20261216-160000",
+        "sha": "e82ab7140130649160be666f41efe03dc876a4f7"
+      },
+      {
+        "ref": "prestaged/recovery/pi-herdr-orchestration-eahg-05-20261216-160000",
+        "sha": "199b8ec87187b1aa25db4571d3ea4eb4998e4520"
+      },
+      {
+        "ref": "prestaged/recovery/pi-herdr-orchestration-eahg-06-20261216-160000",
+        "sha": "cee8f252ef0939472c4d2da3e8f6b711d04a75b1"
+      },
+      {
+        "ref": "prestaged/recovery/pi-herdr-orchestration-eahg-07-20261216-160000",
+        "sha": "e806137065df97361052d38ad483712f79a513a3"
+      },
+      {
+        "ref": "prestaged/recovery/pi-herdr-orchestration-eahg-08-20261216-160000",
+        "sha": "63ea58dd4c1b159be921c4c34c413665329ef57f"
+      },
+      {
+        "ref": "prestaged/recovery/pi-herdr-orchestration-eahg-09-20261216-160000",
+        "sha": "26ac51980436eb9c71bc33f10c6f213ed18de7a9"
+      },
+      {
+        "ref": "prestaged/recovery/pi-herdr-orchestration-eahg-10-20261216-160000",
+        "sha": "e958e324328057d2d8c8350bbc23d5eb58b8db36"
+      },
+      {
+        "ref": "prestaged/recovery/pi-herdr-orchestration-eahg-11-20261216-160000",
+        "sha": "eb335c5a462c594fe2753e88a150ad4424853e39"
+      },
+      {
+        "ref": "prestaged/recovery/pi-herdr-orchestration-eahg-12-20261216-160000",
+        "sha": "cddda013aa40f6ef522b348d81fa28b6c11f5835"
+      },
+      {
+        "ref": "prestaged/recovery/pi-herdr-orchestration-eahg-13-20261216-160000",
+        "sha": "74bccf3b174fc242bb1a3c037a5318f3713fbb02"
+      },
+      {
+        "ref": "prestaged/recovery/pi-herdr-orchestration-eahg-14-20261216-160000",
+        "sha": "b5914984b1e880a7ac2bcb79aa2155cb17bdea7d"
+      },
+      {
+        "ref": "prestaged/recovery/pi-herdr-orchestration-eahg-320-20261216-160000",
+        "sha": "f45e02034ef1f146b75eea7bcc8c5f4374b15a40"
+      },
+      {
+        "ref": "prestaged/recovery/pi-herdr-orchestration-eahg-321-20261216-160000",
+        "sha": "7f4e793652c18e5e770ce7c6e551843d648e724c"
+      },
+      {
+        "ref": "prestaged/recovery/pi-herdr-orchestration-eahg-322-20261216-160000",
+        "sha": "e791bbb793afe7d327d210f4d209dc338fe6295b"
+      },
+      {
+        "ref": "prestaged/recovery/pi-herdr-orchestration-eahg-323-20261216-160000",
+        "sha": "eaed9addfe1a3ac140eeef86cec27133667de4d9"
+      },
+      {
+        "ref": "prestaged/recovery/pi-herdr-orchestration-eahg-324-20261216-160000",
+        "sha": "0c3e9172475981bf5bbec061e64da1635339c9c3"
+      },
+      {
+        "ref": "prestaged/recovery/pi-herdr-orchestration-eahg-325-20261216-160000",
+        "sha": "ddc69b34a4a6e34fb93bb2f41f030b23b97bb1c1"
+      },
+      {
+        "ref": "prestaged/recovery/worktree-pi-180-compat-local-20261216-163226",
+        "sha": "3824fb5350bea171cc87e413d979d3cb9918fd66"
+      }
+    ],
+    "reflog": {
+      "ref": "prestaged/reflog/unreachable-20261216-163226",
+      "commit": null,
+      "recovered_commits": 25,
+      "note": "Synthetic octopus commit whose parents are the commits that existed only in the git reflog. Not a code change: a reachability anchor.",
+      "listed_ref": "refs/heads/prestaged/reflog/unreachable-20261216-163226 commit=216a3b2586c142d4ad2b189becf99b9de0cf6c60 tree=633de136b433ccc0f135090e2b24114e2aee57ae"
+    },
+    "bundle": {
+      "ref": "prestaged/backup/bundle-20261216-163226",
+      "commit": "5dcef2dba25188997277366e442511744e86763c",
+      "file": "pi-herdr-orchestration-20261216-163226.bundle",
+      "sha256": "49afca84ecb5175fabc24b41b7522e78eef3c923b1d784dc900539faf66f3150",
+      "contents": "Every branch, tag and stash known to the source host at bundle time (git bundle create --all, verified).",
+      "restore": "git clone <repo>/<bundle-file> <dir>"
+    }
+  },
+  "preserved_local_state": {
+    "local_branches": 294,
+    "remote_branches_before_preservation": 191,
+    "worktrees": 211,
+    "dirty_worktrees_at_snapshot": 33,
+    "unpushed_branches_pushed": [
+      "docs/agents-execution-contract 7897a2151ca666918d3333911ce31a4537c1323f",
+      "docs/issue127-npm-route 96b9852835127a8092cf904d3567809526a4f5c1",
+      "docs/issue128-attribution dbe0f6fc42820bb97a73b76f91094b79be08f839",
+      "docs/issue129-readme 11e3481cac71a87deaad588c4ff05c0e205112a5",
+      "docs/issue130-131-promotion 464a24554a6e35a68191b26eff66eb14cbfd70d9",
+      "docs/resume-nonblocking-research ba8fc7b6f6052180686d7324b1aeb0eb41ffad25",
+      "docs/skill-trigger-standards 690de64760d68d7a7485f681560fbbe6c1ad224d",
+      "docs/ticket-map-20261129 c60bf71aeaa564672cb30f6532ac4d01000c662d",
+      "docs/ticket-map-reconcile-20261208 ed459c4a1f3741a164c63eb2b7289a6417a41d0d",
+      "feat/agent-engineering-herdr-audit e21cd16b0838b9ddd5a74b494acc151170145652",
+      "feat/flow-source-sync 216d254d0b484c9a3087656e75e8f1baa52248db",
+      "feat/issue-142-lifecycle-runbook 8a75aa7e24b7cde9307ce95cedfc3fcbdd8d73c5",
+      "feat/issue-143-cleanup-gate d9a1462df35122027a6c6d385bcd47f45b691273",
+      "feat/live-production-lifecycle 7b98a3d6bb623e446b35f943240daeddca613ffc",
+      "feat/nested-session-ownership 0223836f8ad9ab5fd888af756eebeb75ead72457",
+      "feat/rust-orchestrator-core 635401e324b88e0bbf00b3bb94a1c47257d8d351",
+      "feat/unified-audit-synthesis 9ddcfc5358cd7f515e4011c18f1284641fc6c94d",
+      "feat/unified-execution-graph 686679a28516934ad870701fc8106c3a337ac2a6",
+      "feat/unified-views-context c154fd2896ce27baeb62f84eec2e0da9f8fc97a0",
+      "feat/unified-workflow-demo 39403e449623135b097bb868281c55113f49a95d",
+      "fix/context-window-276k f269eea8c1f7e25bf6293193aad76d32512efa02",
+      "local/context-window-coverage 57ebff63387703763bc3fc32f68b4ef17c077a62",
+      "main -> prestaged/recovery/main-local-20261216-163226 8ed2fb46ced64e0b6538e1400971616f4696e195",
+      "pi-extensible-workflows/04b24274-1f24-4789-a4cc-b3ef67b6d593/035d484e3f4286cd 5098d2110298760f3d11fda1b12c22496ce04158",
+      "pi-extensible-workflows/36aaffd2-9fc8-432e-850d-56ed29bfbcc1/45d2ea3f86e80f93 1f9a23654b92def7cc7c663afd2645dee73e8b84",
+      "pi-extensible-workflows/cfd8f7c6-3537-46f9-91ea-6cbe3ff8b758/648ef3dcde598e92 c695f892c86379c13c861580637d97ee50703124",
+      "side 809dcfeb69f9a769e18c822afb5593fd9cb02317",
+      "ticket/134-two-session-rehearsal bf9b703c0f1f180a7753f4cb45ab41c1f4c481b2",
+      "worktree/green-meadow-f0ab 3e1bb10e74c5a7e7564aa2ed07c14a7e5c75544c",
+      "worktree/map-ticket d92224d1190729837f44be61a0aeb5b08715a83d"
+    ],
+    "branches_with_commits_not_in_dev": 88,
+    "notes": [
+      "Branches whose remote counterpart had diverged (cannot fast-forward) were pushed to prestaged/recovery/<branch>-local-<ts> instead of overwriting the remote branch.",
+      "Local main carried one unmerged merge commit (8ed2fb4 \"Merge dev into main\"); it is preserved as prestaged/recovery/main-local-<ts> and main itself was never pushed.",
+      "No branch, stash, worktree or commit was deleted, reset, cleaned or rewritten during this mission."
+    ]
+  },
+  "issues": {
+    "open_count": 45,
+    "total_issues": 255,
+    "wayfinder_maps": [
+      {
+        "number": 393,
+        "title": "Continuous Autonomous Mission Execution and Single-Engine Orchestration",
+        "state": "OPEN",
+        "active": true
+      },
+      {
+        "number": 300,
+        "title": "Evidence-Driven Agent Harness Governance (EAHG)",
+        "state": "OPEN",
+        "active": false
+      },
+      {
+        "number": 283,
+        "title": "Workflow-First Multi-Agent Orchestration",
+        "state": "OPEN",
+        "active": false
+      },
+      {
+        "number": 202,
+        "title": "Chart external repository reuse for orchestration design decisions",
+        "state": "OPEN",
+        "active": false
+      },
+      {
+        "number": 138,
+        "title": "Branch, Worktree, Session, Agent and Ticket Lifecycle Map",
+        "state": "OPEN",
+        "active": false
+      },
+      {
+        "number": 90,
+        "title": "Chart integration of task maps and Kanban progress into Pi Agent and Herdr apps",
+        "state": "OPEN",
+        "active": false
+      }
+    ],
+    "open_issue_numbers": [
+      406,
+      403,
+      402,
+      401,
+      400,
+      398,
+      397,
+      396,
+      395,
+      393,
+      390,
+      389,
+      384,
+      379,
+      378,
+      361,
+      360,
+      356,
+      336,
+      334,
+      332,
+      331,
+      330,
+      328,
+      315,
+      300,
+      283,
+      282,
+      263,
+      262,
+      252,
+      251,
+      250,
+      249,
+      202,
+      196,
+      138,
+      134,
+      133,
+      131,
+      130,
+      126,
+      112,
+      111,
+      90
+    ],
+    "note": "Issues were left open during preservation; status reconciliation lives in MIGRATION-HANDOFF.md."
+  },
+  "blockers": [
+    {
+      "id": "BLK-RUSTFMT",
+      "status": "BLOCKED",
+      "detail": "cargo fmt --check cannot run: rustfmt is not installed for the stable toolchain on this host.",
+      "next_action": "rustup component add rustfmt, then npm run check:rust"
+    },
+    {
+      "id": "BLK-DOCKER",
+      "status": "NOT RUN",
+      "detail": "container-test-matrix rows were not executed; Docker is stopped to protect an unstable host.",
+      "next_action": "Run npm run factory and the container matrix on the replacement server."
+    },
+    {
+      "id": "BLK-LIVE-RUNTIME",
+      "status": "NOT VERIFIED",
+      "detail": "Herdr/Pi live transport, MCP reachability, agent roster and PEW runtime acceptance need a live Pi host.",
+      "next_action": "Run node skills/pi-herdr-orchestrator/scripts/check-mcp.mjs --json and the CAME-13 acceptance after migration."
+    }
+  ],
+  "resume": {
+    "commands": [
+      "git clone https://github.com/darkrei08/pi-herdr-orchestration.git",
+      "cd pi-herdr-orchestration && git switch dev && git pull --ff-only",
+      "git worktree list   # recover any worktree from its prestaged/... ref: git worktree add <path> <ref>",
+      "node scripts/check.mjs && node scripts/lint.mjs && npm test",
+      "cargo check --manifest-path rust/orchestrator-core/Cargo.toml"
+    ],
+    "next_recommended_issue": {
+      "number": 397,
+      "title": "CAME-04: deferred decisions, blocker records and recovery semantics",
+      "reason": "CAME-02 (#395, PR #407), CAME-03 (#396, PR #408) and CAME-07 (#400, PR #411) are merged into dev; CAME-04 is the next unblocked unit of map #393."
+    }
+  }
+}
